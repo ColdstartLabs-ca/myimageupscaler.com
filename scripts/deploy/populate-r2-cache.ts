@@ -304,8 +304,11 @@ export async function populateR2Cache(): Promise<void> {
 
   const totalBytes = assets.reduce((sum, a) => sum + a.size, 0);
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
+  // A key scoped to the cache bucket (R2_CACHE_*) uses the S3 API, which has no REST rate limit.
+  // The media key cannot write this bucket, so it only reaches the slow wrangler fallback below.
+  const accessKeyId = process.env.R2_CACHE_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY_ID;
+  const secretAccessKey =
+    process.env.R2_CACHE_SECRET_ACCESS_KEY || process.env.R2_SECRET_ACCESS_KEY;
 
   console.log(
     `  → ${assets.length} cache objects (${formatBytes(totalBytes)}) → r2://${bucketConfig.bucket}/${prefix}`

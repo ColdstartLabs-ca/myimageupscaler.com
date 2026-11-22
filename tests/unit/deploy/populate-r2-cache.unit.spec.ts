@@ -5,10 +5,13 @@ import path from 'node:path';
 import { env } from 'node:process';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
-const transport = vi.hoisted(() => ({ fetch: vi.fn(), spawn: vi.fn() }));
+const transport = vi.hoisted(() => ({ fetch: vi.fn(), spawn: vi.fn(), clients: vi.fn() }));
 vi.mock('aws4fetch', () => {
   class AwsClient {
     fetch = transport.fetch;
+    constructor(options: unknown) {
+      transport.clients(options);
+    }
   }
   return { AwsClient, default: { AwsClient } };
 });
@@ -231,6 +234,23 @@ describe('cache credential scope', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await run;
     expect(transport.spawn).toHaveBeenCalledTimes(3);
+  });
+  test('prefers the cache-bucket S3 key over the media key and skips the slow wrangler path', async () => {
+    vi.stubEnv('R2_CACHE_ACCESS_KEY_ID', 'cache-key');
+    vi.stubEnv('R2_CACHE_SECRET_ACCESS_KEY', 'cache-secret');
+    transport.fetch.mockResolvedValue(new Response(null, { status: 200 }));
+    await populateR2Cache();
+    expect(transport.clients).toHaveBeenCalledWith(
+      expect.objectContaining({ accessKeyId: 'cache-key', secretAccessKey: 'cache-secret' })
+    );
+    expect(transport.spawn).not.toHaveBeenCalled();
+  });
+  test('falls back to the media key when no cache key is configured', async () => {
+    transport.fetch.mockResolvedValue(new Response(null, { status: 200 }));
+    await populateR2Cache();
+    expect(transport.clients).toHaveBeenCalledWith(
+      expect.objectContaining({ accessKeyId: 'media-key', secretAccessKey: 'media-secret' })
+    );
   });
   test('keeps non-permission S3 failures fatal', async () => {
     transport.fetch.mockResolvedValue(new Response('BadRequest', { status: 400 }));
