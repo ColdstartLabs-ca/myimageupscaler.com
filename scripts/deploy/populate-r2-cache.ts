@@ -30,8 +30,15 @@ const R2_BINDING_NAME = 'NEXT_INC_CACHE_R2_BUCKET';
 const R2_PREFIX_ENV_NAME = 'NEXT_INC_CACHE_R2_PREFIX';
 
 const DEFAULT_CONCURRENCY = 64;
-/** Objects per `wrangler r2 bulk put` call; a failed call retries only its own chunk. */
-const WRANGLER_CHUNK_SIZE = 500;
+/**
+ * `wrangler r2 bulk put` does not pace itself: 500 objects go out in ~6 s, and the
+ * Cloudflare REST API (1200 requests / 5 min per user) then refuses every request until
+ * the window resets. Pace 200-object chunks to one per minute (1000 / 5 min) and wait a
+ * full window before retrying a refused chunk.
+ */
+const WRANGLER_CHUNK_SIZE = 200;
+const WRANGLER_CHUNK_MIN_MS = 60_000;
+const WRANGLER_RETRY_WAIT_MS = 5 * 60_000;
 const WRANGLER_CHUNK_ATTEMPTS = 3;
 const WRANGLER_CONCURRENCY = 50;
 const MAX_ATTEMPTS = 4;
@@ -222,12 +229,14 @@ async function uploadViaS3(
  * Wrangler path, used when no R2 S3 credentials are configured. Same 1100-objects-per-5
  * -minutes throttle OpenNext hits, but stdio is inherited so the progress is visible.
  */
-function uploadViaWrangler(
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function uploadViaWrangler(
   assets: ICacheAsset[],
   bucketConfig: IR2BucketConfig,
   prefix: string,
   useOAuth = false
-): void {
+): Promise<void> {
   const objectList = assets.map(asset => ({
     key: computeCacheKey(asset.key, {
       prefix,
@@ -246,6 +255,7 @@ function uploadViaWrangler(
   // Upload in chunks and retry only the chunk that failed (re-putting an object is idempotent).
   try {
     for (let start = 0; start < objectList.length; start += WRANGLER_CHUNK_SIZE) {
+      if (start > 0) await wait(WRANGLER_CHUNK_MIN_MS);
       const chunk = objectList.slice(start, start + WRANGLER_CHUNK_SIZE);
       const listFile = path.join(listDir, `bulk-list-${start}.json`);
       fs.writeFileSync(listFile, JSON.stringify(chunk));
@@ -267,6 +277,7 @@ function uploadViaWrangler(
       while (spawnSync('npx', args, { stdio: 'inherit', env: childEnv }).status !== 0) {
         if (attempt >= WRANGLER_CHUNK_ATTEMPTS) throw new Error('wrangler r2 bulk put failed');
         attempt++;
+        await wait(WRANGLER_RETRY_WAIT_MS);
         console.log(
           `  ⚠ Cache chunk ${start}-${start + chunk.length} failed; retry ${attempt}/${WRANGLER_CHUNK_ATTEMPTS}`
         );
@@ -305,7 +316,7 @@ export async function populateR2Cache(): Promise<void> {
       '  ⚠ R2 S3 credentials not set (CLOUDFLARE_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY).'
     );
     console.log('  ⚠ Falling back to wrangler, which is rate limited to 1100 objects / 5 min.');
-    uploadViaWrangler(assets, bucketConfig, prefix);
+    await uploadViaWrangler(assets, bucketConfig, prefix);
     return;
   }
 
@@ -321,7 +332,7 @@ export async function populateR2Cache(): Promise<void> {
   } catch (error) {
     if (!(error instanceof R2CacheAccessDeniedError)) throw error;
     console.log('  ⚠ Media S3 credentials cannot write the cache; using Wrangler OAuth.');
-    uploadViaWrangler(assets, bucketConfig, prefix, true);
+    await uploadViaWrangler(assets, bucketConfig, prefix, true);
   }
 }
 

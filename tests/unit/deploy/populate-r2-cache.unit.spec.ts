@@ -172,6 +172,7 @@ describe('cache credential scope', () => {
     transport.spawn.mockReturnValue({ status: 0 });
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     fs.rmSync(fixture, { recursive: true, force: true });
@@ -188,21 +189,47 @@ describe('cache credential scope', () => {
     expect(env.CLOUDFLARE_API_TOKEN).toBe('worker-only-token');
     expect(env.R2_ACCESS_KEY_ID).toBe('media-key');
   });
-  test('blocks deployment when the OAuth cache upload fails', async () => {
+  // Real file reads run before the wrangler wait, so wait for each spawn before moving the clock.
+  const spawned = (calls: number) =>
+    vi.waitFor(() => expect(transport.spawn).toHaveBeenCalledTimes(calls));
+  const refuseCacheS3 = () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
     transport.fetch.mockResolvedValue(new Response('AccessDenied', { status: 403 }));
+  };
+  test('blocks deployment after 3 refused attempts on the same chunk', async () => {
+    refuseCacheS3();
     transport.spawn.mockReturnValue({ status: 1 });
-    await expect(populateR2Cache()).rejects.toThrow('wrangler r2 bulk put failed');
+    const run = expect(populateR2Cache()).rejects.toThrow('wrangler r2 bulk put failed');
+    for (const calls of [1, 2]) {
+      await spawned(calls);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    }
+    await run;
+    expect(transport.spawn).toHaveBeenCalledTimes(3);
   });
-  test('retries a transient wrangler bulk put failure instead of aborting the deploy', async () => {
-    transport.fetch.mockResolvedValue(new Response('AccessDenied', { status: 403 }));
+  test('waits out the API rate-limit window before retrying a refused chunk', async () => {
+    refuseCacheS3();
     transport.spawn.mockReturnValueOnce({ status: 1 }).mockReturnValue({ status: 0 });
-    await expect(populateR2Cache()).resolves.toBeUndefined();
+    const run = populateR2Cache();
+    await spawned(1);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(transport.spawn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(run).resolves.toBeUndefined();
     expect(transport.spawn).toHaveBeenCalledTimes(2);
   });
-  test('gives up after 3 attempts on the same chunk', async () => {
-    transport.fetch.mockResolvedValue(new Response('AccessDenied', { status: 403 }));
-    transport.spawn.mockReturnValue({ status: 1 });
-    await expect(populateR2Cache()).rejects.toThrow('wrangler r2 bulk put failed');
+  test('paces chunks so the upload stays under 1000 requests per 5 minutes', async () => {
+    const dir = path.join(fixture, '.open-next', 'cache', BUILD_ID);
+    for (let i = 0; i < 400; i++) fs.writeFileSync(path.join(dir, `p${i}.cache`), 'x');
+    refuseCacheS3();
+    const run = populateR2Cache();
+    await spawned(1);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(transport.spawn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await spawned(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await run;
     expect(transport.spawn).toHaveBeenCalledTimes(3);
   });
   test('keeps non-permission S3 failures fatal', async () => {
