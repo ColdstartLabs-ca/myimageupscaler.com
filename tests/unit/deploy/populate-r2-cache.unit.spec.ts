@@ -193,6 +193,18 @@ describe('cache credential scope', () => {
     transport.spawn.mockReturnValue({ status: 1 });
     await expect(populateR2Cache()).rejects.toThrow('wrangler r2 bulk put failed');
   });
+  test('retries a transient wrangler bulk put failure instead of aborting the deploy', async () => {
+    transport.fetch.mockResolvedValue(new Response('AccessDenied', { status: 403 }));
+    transport.spawn.mockReturnValueOnce({ status: 1 }).mockReturnValue({ status: 0 });
+    await expect(populateR2Cache()).resolves.toBeUndefined();
+    expect(transport.spawn).toHaveBeenCalledTimes(2);
+  });
+  test('gives up after 3 attempts on the same chunk', async () => {
+    transport.fetch.mockResolvedValue(new Response('AccessDenied', { status: 403 }));
+    transport.spawn.mockReturnValue({ status: 1 });
+    await expect(populateR2Cache()).rejects.toThrow('wrangler r2 bulk put failed');
+    expect(transport.spawn).toHaveBeenCalledTimes(3);
+  });
   test('keeps non-permission S3 failures fatal', async () => {
     transport.fetch.mockResolvedValue(new Response('BadRequest', { status: 400 }));
     await expect(populateR2Cache()).rejects.toThrow('400');

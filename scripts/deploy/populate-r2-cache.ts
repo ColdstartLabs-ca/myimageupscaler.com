@@ -30,6 +30,10 @@ const R2_BINDING_NAME = 'NEXT_INC_CACHE_R2_BUCKET';
 const R2_PREFIX_ENV_NAME = 'NEXT_INC_CACHE_R2_PREFIX';
 
 const DEFAULT_CONCURRENCY = 64;
+/** Objects per `wrangler r2 bulk put` call; a failed call retries only its own chunk. */
+const WRANGLER_CHUNK_SIZE = 500;
+const WRANGLER_CHUNK_ATTEMPTS = 3;
+const WRANGLER_CONCURRENCY = 50;
 const MAX_ATTEMPTS = 4;
 class R2CacheAccessDeniedError extends Error {}
 
@@ -233,32 +237,43 @@ function uploadViaWrangler(
     file: asset.fullPath,
   }));
 
-  const listFile = path.join(
-    fs.mkdtempSync(path.join(process.cwd(), '.open-next', 'r2-')),
-    'bulk-list.json'
-  );
-  fs.writeFileSync(listFile, JSON.stringify(objectList));
+  const listDir = fs.mkdtempSync(path.join(process.cwd(), '.open-next', 'r2-'));
+  const childEnv = { ...hostEnvironment };
+  if (useOAuth) delete childEnv.CLOUDFLARE_API_TOKEN;
 
+  // `wrangler r2 bulk put` aborts the whole run on one failed object and has no retry,
+  // so one transient "Failed to fetch" in ~5 GB restarted the deploy from zero.
+  // Upload in chunks and retry only the chunk that failed (re-putting an object is idempotent).
   try {
-    const args = [
-      'wrangler',
-      'r2',
-      'bulk',
-      'put',
-      bucketConfig.bucket,
-      '--remote',
-      '--filename',
-      listFile,
-      '--concurrency',
-      '50',
-    ];
-    if (bucketConfig.jurisdiction) args.push('--jurisdiction', bucketConfig.jurisdiction);
-    const childEnv = { ...hostEnvironment };
-    if (useOAuth) delete childEnv.CLOUDFLARE_API_TOKEN;
-    const result = spawnSync('npx', args, { stdio: 'inherit', env: childEnv });
-    if (result.status !== 0) throw new Error('wrangler r2 bulk put failed');
+    for (let start = 0; start < objectList.length; start += WRANGLER_CHUNK_SIZE) {
+      const chunk = objectList.slice(start, start + WRANGLER_CHUNK_SIZE);
+      const listFile = path.join(listDir, `bulk-list-${start}.json`);
+      fs.writeFileSync(listFile, JSON.stringify(chunk));
+      const args = [
+        'wrangler',
+        'r2',
+        'bulk',
+        'put',
+        bucketConfig.bucket,
+        '--remote',
+        '--filename',
+        listFile,
+        '--concurrency',
+        String(WRANGLER_CONCURRENCY),
+      ];
+      if (bucketConfig.jurisdiction) args.push('--jurisdiction', bucketConfig.jurisdiction);
+
+      let attempt = 1;
+      while (spawnSync('npx', args, { stdio: 'inherit', env: childEnv }).status !== 0) {
+        if (attempt >= WRANGLER_CHUNK_ATTEMPTS) throw new Error('wrangler r2 bulk put failed');
+        attempt++;
+        console.log(
+          `  ⚠ Cache chunk ${start}-${start + chunk.length} failed; retry ${attempt}/${WRANGLER_CHUNK_ATTEMPTS}`
+        );
+      }
+    }
   } finally {
-    fs.rmSync(path.dirname(listFile), { recursive: true, force: true });
+    fs.rmSync(listDir, { recursive: true, force: true });
   }
 }
 
