@@ -10,6 +10,17 @@ Maintenance rules:
 - Full pre-rollup detail for 2026-05 → 2026-10-19 stays in git: `git show 3bdb8f1e:docs/SEO/maintenance/seo-changes-backlog.md`.
 - Link related reports, PRDs, or follow-up backlog files instead of pasting long analysis.
 
+## 2026-11-22
+
+### Traffic recovery rounds 1+2 deployed; indexing requested for 5 pages; two backlog URLs closed as noindex
+
+Deployed from local `master` `14238994` at 2026-11-22 06:19 UTC (Worker version `e791abe8`), after rounds 1+2 (`cf3a5617`, `36df5e0b`) and two deploy-script fixes (`edb2505a`, `14238994`: chunked, rate-paced R2 cache upload).
+
+- **Live-checked after deploy:** homepage FAQ shows the 2×/4×/8×, HEIC and regional free-credit answers; `/blog/windows-11-snap-layouts` and `/blog/4-k-youtube-to-mp-4` serve `noindex, follow`; a zero-click translated twin (`/de/alternatives/vs-gigapixel`) serves `noindex`; the tool pages render `gradient-cta`.
+- **GSC manual indexing requested 2026-11-22 (5):** `format-scale/heic-upscale-8x`, `industry-insights/travel-tourism-enhancement`, `platform-format/canva-upscaler-bmp`, `use-cases/cartoon-image-upscaler`, `blog/topaz-labs-free-trial`.
+- **Closed, not requested (2):** `platform-format/midjourney-upscaler-webp` and `platform-format/photoshop-upscaler-webp` carry `noindex: true` from the PRD-01 pruning; the GSC live test confirms "Excluded by 'noindex' tag". The old backlog entries were stale.
+- **Follow-up (post-deploy):** In GSC, check the five requested URLs reach "URL is on Google" within about 7 days. Read signups and clicks for the homepage and tool pages 7 days after deploy (2026-11-29). Confirm GA4 `sign_up` and async-upscale events carry the visitor `client_id` (GA4 DebugView). Add `accounts.google.com` and `checkout.stripe.com` to GA4 unwanted referrals (needs the GA4 admin UI).
+
 ## 2026-11-21
 
 ### pSEO prune, hreflang twins, ImageObject, homepage deferral, publishing freeze (PRD-TR-2026-11-02/03)
