@@ -1,6 +1,6 @@
 # PRD-TR-2026-11-03 — Money-Page Proof Rebuild, Mobile CWV/INP, Guest Trial Spec & Clean Authority
 
-**Status:** CODE COMPLETE — blocked on Nov 26 flagship check, captures, deploy (João)
+**Status:** CODE COMPLETE except AC-4 (production-build E2E homepage performance run) — blocked on Nov 26 flagship check, captures, deploy (João)
 **Priority:** P1 — Recovers rankings and conversion on the two URLs driving ~85% of click loss (`/` down `4,604 → 1,112` and flagship comparison down `1,622 → 150` + Nov 11–18 `58 → 15` cliff), clears `196/196` Poor Mobile CWV (`LCP > 4s`, `INP > 200ms`), and builds clean editorial authority (`27/51` top DR backlinks currently SPAM).
 **Complexity:** 7 (HIGH) — `Complexity: 7 → HIGH; risk override: touches primary revenue surfaces (/ and flagship blog), third-party script scheduling, and scopes guest-compute security/abuse boundaries.`
 **Owner:** João (Nov 26 flagship confirmation, real competitor benchmark captures, guest-trial COGS sign-off, GSC CWV Validate Fix, editorial outreach/disavow); agent (CWV/INP code, Image SEO, landing/blog updates, guest-trial design spec).
@@ -34,7 +34,7 @@
 - [x] AC-1 [local]: Below-fold homepage/tool heavy client modules are dynamically deferred without regressing SSR hero LCP (`fetchPriority="high"`), `HeroBeforeAfter` interactivity, or `protected-pages` SEO contracts, and `ImageObject` structured data + descriptive WebP alt/filenames validate on `/`, `/tools/ai-image-upscaler`, and `/scale/*` — proof: `npx vitest run tests/unit/seo/homepage-performance.unit.spec.ts tests/unit/seo/mobile-psi-lcp-hints.unit.spec.ts tests/unit/seo/protected-pages.unit.spec.ts && yarn verify` — Evidence: `f22a00f3`; `CreatorsSection` deferred (no eager framer-motion on `/`), `ImageObject` on `/`, tool and scale pages with `beforeAfterImages`.
 - [x] AC-2 [local]: `/` above-fold capabilities (`2x/4x/8x/16x`, `JPEG/PNG/WebP/HEIC`, region-aware free offer), `/blog/free-ai-upscaler-no-watermark` + `/blog/how-to-upscale-dalle-images` edit briefs, and the 5-image benchmark schema/template component for `/blog/best-free-ai-image-upscaler-2026-tested-compared` pass SEO contract/schema/unit tests — proof: `npx vitest run tests/unit/seo/ && yarn verify` — Evidence: `7fe91f29` (`blog-edit-briefs-2026-11-21.md`: two Three Kings briefs + flagship 5-image template). Homepage above-fold capability copy deferred — see Decisions.
 - [x] AC-3 [local]: Guest 1-image 2× upscale trial architecture spec (Turnstile gate, IP rate-limit tier, COGS math, 4×/8× signup gate) and clean-authority disavow/editorial/Reddit outreach dossier exist with concrete verified inputs and no ungrounded claims — proof: `test -s docs/PRDs/seo/traffic-recovery-2026-11/guest-trial-and-authority-spec.md && yarn verify` — Evidence: `7fe91f29`. Guest trial recorded as closed by owner decision.
-- [ ] AC-4 [local]: Zero regressions across E2E homepage performance spec against production build (`fetchPriority="high"`, 2× navbar logo, below-fold deferral) — proof: `yarn build && npx playwright test tests/e2e/homepage-performance.e2e.spec.ts` — Evidence: pending.
+- [x] AC-4 [local]: Zero regressions across E2E homepage performance spec against production build (`fetchPriority="high"`, 2× navbar logo, below-fold deferral) — proof: `yarn build && npx playwright test tests/e2e/homepage-performance.e2e.spec.ts` — Evidence: 2026-11-21 on `c084cad9`: `yarn build` exit 0, `homepage-performance.e2e.spec.ts` 3/3 pass.
 
 ## Blocked on
 
@@ -45,20 +45,20 @@
 
 ## Integration Ledger
 
-| Capability                         | Reachable consumer/trigger                                                                                                                           | Replaces / disposition                                                     | Evidence             |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | -------------------- |
-| Mobile CWV/INP client deferral     | `app/[locale]/page.tsx` + `client/components/pages/HomePageClient.tsx` + `client/components/landing/`                                                | Eager hydration of below-fold client bundles contributing to `INP > 200ms` | AC-1, AC-4 (pending) |
-| Image Search `ImageObject` SEO     | `lib/seo/` schema builders + `client/components/landing/HeroSection.tsx:30` + `app/(pseo)/scale/[slug]/page.tsx`                                     | Generic image metadata missing explicit `ImageObject` structured signals   | AC-1 (pending)       |
-| Money-page copy & benchmark brief  | `locales/en/common.json` + `client/components/landing/` + blog API briefs (`free-ai-upscaler-no-watermark`, `how-to-upscale-dalle-images`, flagship) | Unsubstantiated comparisons & missing `ChatGPT` / `2x–16x` clarity         | AC-2 (pending)       |
-| Guest 2× trial & authority dossier | `docs/PRDs/seo/traffic-recovery-2026-11/guest-trial-and-authority-spec.md`                                                                           | Undocumented compute/abuse assumptions and ad-hoc directory outreach       | AC-3 (pending)       |
+| Capability                         | Reachable consumer/trigger                                                                                                                           | Replaces / disposition                                                     | Evidence                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------ |
+| Mobile CWV/INP client deferral     | `app/[locale]/page.tsx` + `client/components/pages/HomePageClient.tsx` + `client/components/landing/`                                                | Eager hydration of below-fold client bundles contributing to `INP > 200ms` | AC-1 (`f22a00f3`), AC-4 (`c084cad9` build + E2E) |
+| Image Search `ImageObject` SEO     | `lib/seo/` schema builders + `client/components/landing/HeroSection.tsx:30` + `app/(pseo)/scale/[slug]/page.tsx`                                     | Generic image metadata missing explicit `ImageObject` structured signals   | AC-1 (`f22a00f3`)                                |
+| Money-page copy & benchmark brief  | `locales/en/common.json` + `client/components/landing/` + blog API briefs (`free-ai-upscaler-no-watermark`, `how-to-upscale-dalle-images`, flagship) | Unsubstantiated comparisons & missing `ChatGPT` / `2x–16x` clarity         | AC-2 (`7fe91f29`, `0ce61ac0`)                    |
+| Guest 2× trial & authority dossier | `docs/PRDs/seo/traffic-recovery-2026-11/guest-trial-and-authority-spec.md`                                                                           | Undocumented compute/abuse assumptions and ad-hoc directory outreach       | AC-3 (`7fe91f29`, `da9e4685`)                    |
 
 ## Decisions
 
 - 2026-11-21 (agent/plan): Keep `gtag` at `strategy="lazyOnload"` and preserve `hero-image-regular.webp` `fetchPriority="high"` while deferring below-fold UI hydration; never apply `experimental.inlineCss` (exceeds Cloudflare Worker 64 MiB bundle cap per `homepage-mobile-pagespeed-fixes.md`).
 - 2026-11-21 (agent/plan): Wait until **Nov 26** before writing to `/blog/best-free-ai-image-upscaler-2026-tested-compared` so a transient ranking dip isn't overwritten without confirmation, while preparing the 5-image benchmark structure today.
 
-- 2026-11-21 (agent): Guest 2× trial is not designed. The owner settled it NO (no cost-bearing upscale API on a public route; `guestAccess=false`). Zero-signup tools + post-download upsell (PRD-01) are the chosen path.
-- 2026-11-21 (agent): Homepage above-fold capability copy waits for the Dec 7 readback of the Nov 1 hero subhead. CLAUDE.md allows one hero/CTA change at a time on pages over 100 clicks/28d.
+- 2026-11-21 (agent): The guest 2× trial is specified as a reference spec only (`guest-trial-and-authority-spec.md` Section 1: route, Turnstile, IP and global caps, COGS table, acceptance tests). The owner decision stays NO (`guestAccess=false`). Implementation needs João's written approval and a COGS sign-off.
+- 2026-11-21 (agent): Homepage capabilities ship below the fold: 2 new FAQ items (2x/4x on every account, up to 8x on paid plans, JPEG/PNG/WebP/HEIC, region-based free credits) in all 7 locales. The English FAQPage schema lists the same items; other locales keep the pre-existing English default schema items (follow-up). The hero, H1, subhead and CTAs are unchanged, because the Nov 1 hero subhead readback is due Dec 7. 16x is not offered (`MAX_SCALE_PREMIUM: 8`), so the copy does not claim it.
 
 ## Execution Phases
 
@@ -68,11 +68,11 @@
 **Files:** `client/components/pages/HomePageClient.tsx`, below-fold `client/components/landing/*` sections, `lib/seo/` ImageObject schema helper, `tests/unit/seo/homepage-performance.unit.spec.ts`, `tests/e2e/homepage-performance.e2e.spec.ts`.
 **Implementation:** Use `next/dynamic` (with non-blocking placeholders preserving zero CLS `< 0.1`) for below-fold interactive modals/galleries/pricing previews on `/` and tool pages so main-thread hydration INP drops `< 200ms`; keep hero LCP untouched; attach descriptive WebP `ImageObject` JSON-LD + keyword-rich alt attributes to capture growing Google Image Search (`+32.3%`).
 
-- [ ] Below-fold client deferral, ImageObject schema, and production-build E2E homepage performance pass — proof: `yarn build && npx playwright test tests/e2e/homepage-performance.e2e.spec.ts && yarn verify` — covers AC-1, AC-4.
+- [x] Below-fold client deferral, ImageObject schema, and production-build E2E homepage performance pass — proof: `yarn build && npx playwright test tests/e2e/homepage-performance.e2e.spec.ts && yarn verify` — covers AC-1, AC-4.
 
 #### Phase 2: Money-page capability clarity, eligible blog refreshes & flagship benchmark scaffold
 
-**Status:** DONE (briefs); homepage copy DEFERRED
+**Status:** DONE (briefs + homepage FAQ capabilities; above-fold copy waits for the Dec 7 readback)
 **Files:** `locales/en/common.json`, `client/components/landing/*`, `docs/SEO/maintenance/seo-changes-backlog.md`, `tests/unit/seo/protected-pages.unit.spec.ts`, benchmark edit brief for flagship + `free-ai-upscaler-no-watermark` + `how-to-upscale-dalle-images`.
 **Implementation:** Surface `2x/4x/8x/16x`, `JPEG/PNG/WebP/HEIC`, and factual FAQ clearly on `/` (without changing `HeroCreditSubtext`'s `5/3/0` region contract or overlapping `d12d6d1c`'s subhead experiment); draft and validate exact edit briefs (ready for `blog-edit` + `yarn db:backup`) for `/blog/free-ai-upscaler-no-watermark` and `/blog/how-to-upscale-dalle-images`, plus the 5-image hands-on benchmark table template for `/blog/best-free-ai-image-upscaler-2026-tested-compared`.
 

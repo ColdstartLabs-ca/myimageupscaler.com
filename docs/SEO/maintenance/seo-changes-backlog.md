@@ -36,6 +36,22 @@ Maintenance rules:
 - **Validation:** new RED-first assertions for redirect parity, no chains, guarded targets, blocked sets, noindex helper and list filtering; `tests/unit/seo/` 1,710/1,710 pass; `tsc --noEmit` clean.
 - **Follow-up:** After deploy, confirm 301 responses for the 66 sources and `noindex` on the 14 rendered posts in GSC URL Inspection.
 
+### Translated pSEO twins need clicks to stay indexable; homepage FAQ states capabilities; tool CTAs
+
+- **Why:** PRD-TR-2026-11-02 Phase 3 (zero-click translated templates) and PRD-TR-2026-11-03 Phase 2 (homepage capability clarity).
+- **Changes:** `lib/seo/page-eligibility.ts` `hasDemand`: non-English twins need clicks > 0, not only impressions. This drops 30 zero-click `alternatives` twins (108 impressions total) from sitemaps, adds `noindex`, and removes them from hreflang. The homepage FAQ adds "What scale factors and file formats are supported?" and "Is there a free option?" in 7 locales (visible FAQ) and in the English FAQPage schema. Non-English homepages keep the pre-existing default FAQPage items (follow-up). Hero, H1 and CTAs are unchanged. Every tool widget shows the gradient AI-upscaler upsell after a result.
+- **Files:** `lib/seo/page-eligibility.ts`, `client/components/pages/HomePageClient.tsx`, `locales/*/common.json`, `app/(pseo)/_components/tools/*`.
+- **Validation:** `translated-zero-click-noindex`, `homepage-faq-capabilities`, `tool-page-ctas` (all red-first), plus the full `tests/unit/seo/` suite.
+- **Follow-up (post-deploy):** In GSC, check that `/fr/alternatives/vs-canva` and `/it/alternatives/vs-imgupscaler` drop out of the localized sitemaps. Track the homepage FAQ rich result. Track `post_tool_upsell_clicked` by `tool`.
+
+### Off-topic blog posts with 0 GA4 conversions leave the index
+
+- **Why:** Phase 2 of the index-bloat PRD: off-topic posts that convert nothing should stop consuming crawl and index space.
+- **Changes:** `audit-index-bloat.cjs` now reads `inputs/2026-11-21-index-bloat/ga4-blog-landing-90d.json`, adds `ga4Sessions90` and `ga4Conversions90` to every blog row, and noindexes off-topic posts with 0 GA4 conversions in 90 days, after the guarded rule and before the clicks KEEP rule. Regenerated the manifest and consolidation file (noindex 14 → 16).
+- **Files:** `scripts/seo/audit-index-bloat.cjs`, `docs/SEO/reports/2026-11-21-index-bloat-manifest.json`, `shared/constants/blog-consolidation.json`, `tests/unit/seo/bloat-audit-manifest.unit.spec.ts`, `tests/unit/seo/blog-redirects-blocked-from-sitemap.unit.spec.ts`.
+- **Validation:** new RED-first rule-order and real-slug assertions; 3 targeted SEO specs 50/50 pass; `tsc --noEmit` clean.
+- **Follow-up:** After deploy, confirm `noindex` on `4-k-youtube-to-mp-4` and `windows-11-snap-layouts` in GSC URL Inspection.
+
 ### SERP snippet repair for 5 pSEO pages and plain-link llms.txt
 
 - **Why:** Remove broken English and false promises from high-impression snippets, and align llms.txt with real product facts.

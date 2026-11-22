@@ -125,6 +125,15 @@ function isWithinGracePeriod(lastUpdated: string | undefined, now: Date): boolea
 }
 
 /**
+ * English pages stay indexable on impressions. Translated twins must earn clicks
+ * (PRD-TR-2026-11-02): zero-click locale templates only spend crawl budget.
+ */
+function hasDemand(performance: IPagePerformance, locale: string): boolean {
+  if (performance.clicks > 0) return true;
+  return locale === 'en' && performance.impressions > 0;
+}
+
+/**
  * Decide whether a pSEO page should be present in a sitemap.
  *
  * `lastUpdated` is optional for callers that only have the identity. Sitemap
@@ -157,9 +166,25 @@ export function shouldSubmit(
   // Genuinely new pages still receive the same bounded grace period.
   if (!performance) return isWithinGracePeriod(effectiveLastUpdated, effectiveNow);
 
-  if (performance && (performance.impressions > 0 || performance.clicks > 0)) return true;
+  if (hasDemand(performance, normalizedLocale)) return true;
 
   return isWithinGracePeriod(effectiveLastUpdated, effectiveNow);
+}
+
+/**
+ * Whether a locale twin may be named as a hreflang alternate (HTML and sitemap).
+ * Uses the snapshot record only, with no grace period: a translated twin joins
+ * hreflang once it earns demand, so an alternate never names a page that
+ * renders noindex. Leaving a new indexable twin out of hreflang is harmless.
+ */
+export function isHreflangEligible(category: string, slug: string, locale: string): boolean {
+  if (locale === 'en') return true;
+  const pageKey = `${category}/${slug}`;
+  if (category === 'blog' || PINNED_SLUGS.has(pageKey) || REDIRECT_OWNER_KEYS.has(pageKey)) {
+    return true;
+  }
+  const performance = getPerformanceRecord(category, slug, locale);
+  return performance !== undefined && hasDemand(performance, locale);
 }
 
 export function getPagePerformance(
@@ -186,7 +211,7 @@ export function getEligibilityReason(
     return isWithinGracePeriod(lastUpdated, now) ? 'grace-period' : 'untracked';
   }
 
-  if (performance && (performance.impressions > 0 || performance.clicks > 0)) {
+  if (hasDemand(performance, locale || 'en')) {
     return 'impressions';
   }
 
