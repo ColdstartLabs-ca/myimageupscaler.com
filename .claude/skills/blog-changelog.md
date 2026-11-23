@@ -1,5 +1,12 @@
 # Blog Changelog
 
+## 2026-11-23
+
+### Verification: TikTok overlapping rewrite invalidates rung-2 measurement; Topaz crawl confirmed
+
+**Affected:** tiktok-profile-picture-ideas, topaz-labs-free-trial
+**Changes:** No production blog write/revert. TikTok's authenticated API timestamp `2026-11-22T00:12:23.939533+00:00`, changed title/description/body and normal rendered article prove another writer interrupted the Nov 10–23 description window; actor/source unproven. Ledger retains original Nov 9 rung 2/date/backup/exact prior values and adds the observed replacement hashes plus `measurementInvalidation.status=confounded`. Checker gates next-rung/rollback/judgment rather than manufacturing a Nov 27 outcome. Current description SHA256 `83b96e6819d3e4347593db69260ab841e2b99937d70920438cb9e698931a8ba3`, body `4b4881d625aa109ed54d60b91168b666d0d7e612f1fd7e2cac45caa7b4d91113`. New-copy diagnostic baseline Nov 24–Dec 7, final review Dec 11; explicit rebaseline required before another rung. Topaz original API timestamp/body hash and normal public evidence module remain unchanged; Nov 23 inspection reports successful post-write crawl `2026-11-19T20:01:39Z`, Submitted and indexed/allowed/matching canonicals. Its Nov 22 recorded request remains checked and Dec 7 verdict gate unchanged. TikTok's successful post-overwrite crawl is `2026-11-23T10:41:38Z`, same healthy indexing/canonical states. Updated both existing indexing rows in place, 0 pending/143 unique URLs, no new request. Final GSC Jul 23–Nov 19: 0 EDIT_NOW / 0 REGRESSION / 1 HOLD / 6 GATED / 1 STOP / 4 VERDICT / 0 NO_DATA. No fresh backup required without a production write, no deploy/purge/product change. Verification results are in the canonical SEO backlog.
+
 ## 2026-11-19
 
 ### Verification: Topaz rung-3 and Photoshop jump repairs now exposed publicly

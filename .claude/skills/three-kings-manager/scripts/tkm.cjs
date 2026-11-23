@@ -33,6 +33,10 @@ function classify(entry, metrics, today) {
   if (entry.stopRule) {
     return { verdict: 'STOP', reason: `stop rule fired ${entry.stopRule.date}: ${entry.stopRule.reason}`, nextRung: null };
   }
+  const invalidation = entry.history?.[entry.history.length - 1]?.measurementInvalidation;
+  if (invalidation?.status === 'confounded') {
+    return { verdict: 'GATED', reason: `measurement confounded: ${invalidation.reason} Explicit rebaseline required; do not judge, roll back or advance the ladder.`, nextRung: null };
+  }
   if (entry.history?.[entry.history.length - 1]?.liveVerification?.status === 'pending') {
     return { verdict: 'HOLD', reason: 'API write is verified but public HTML still serves prior copy; verify live exposure and start 14 complete GSC days from that confirmation before judging or editing', nextRung: null };
   }
@@ -119,7 +123,7 @@ function marketRatio(siteRows, preEnd, postEnd, days, pre, post) {
 function judgeEdits(entry, rows, dataEnd, siteRows) {
   const wd = entry.windowDays || WINDOW_DAYS;
   for (const h of entry.history) {
-    if (h.outcome || h.liveVerification?.status === 'pending') continue;
+    if (h.outcome || h.liveVerification?.status === 'pending' || h.measurementInvalidation?.status === 'confounded') continue;
     // The edit date itself is not a complete post-edit GSC day. Measure the
     // following 14 calendar days and do not judge until all are final.
     const postEnd = shift(h.date, wd);
@@ -164,7 +168,7 @@ function parseArgs(argv) {
 }
 
 function isActionableRegression(latest) {
-  return latest?.liveVerification?.status !== 'pending' && latest?.field !== 'rollback' && latest?.outcome?.verdict === 'LOSS';
+  return latest?.measurementInvalidation?.status !== 'confounded' && latest?.liveVerification?.status !== 'pending' && latest?.field !== 'rollback' && latest?.outcome?.verdict === 'LOSS';
 }
 
 function cmdCheck(args) {
@@ -214,6 +218,9 @@ function cmdRecordEdit(args) {
   const entry = ledger.entries.find((e) => e.url === args.url);
   if (!entry) throw new Error(`no ledger entry for ${args.url}`);
   if (entry.stopRule) throw new Error(`stop rule active for ${entry.url}: ${entry.stopRule.reason}`);
+  if (entry.history?.[entry.history.length - 1]?.measurementInvalidation?.status === 'confounded') {
+    throw new Error(`measurement confounded for ${entry.url}; explicit rebaseline required before another rung`);
+  }
   const date = args.date || new Date().toISOString().slice(0, 10);
   const rung = parseInt(args.rung, 10);
   if (![1, 2, 3].includes(rung)) throw new Error('--rung must be 1 (title), 2 (meta), or 3 (body)');

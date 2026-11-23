@@ -12,16 +12,17 @@ Autonomous owner of ladder discipline for MIU content edits. On invocation it ru
 **Every 3 days (`check` writes closed-window outcomes to the ledger, nothing else):**
 
 0. Reconcile any history row with `liveVerification.status: "pending"` before judging it. Read the authenticated API field and the **normal public URL's rendered article**, not script/RSC text or a cache-busting URL. If public HTML is still old, retain HOLD, skip indexing and do not judge the GSC window. If the recorded field/hash and public copy match, retain the original DB date as `dbEditDate`, set the history `date` and entry `lastEdit` to the first confirmed public-exposure date (conservatively today if the earlier date is unknown), and set `liveVerification.status: "verified"` with confirmation date. Then require 14 complete post-confirmation GSC days. API success alone is not evidence of search exposure; do not deploy unrelated dirty work or purge site-wide caches to force a one-page change.
-1. Refresh the correlator export (final GSC data, 3-day holdback):
+1. Before judging open experiments, compare current authenticated API fields/body hashes and normal public HTML with their recorded exposure evidence. If another writer replaced the experimental field or changed title/body inside the window, preserve the original dates/rung/backup/prior values and attach `measurementInvalidation: {status: "confounded", detectedOn, reason, observedApiUpdatedAt, observedDescriptionSHA256, observedBodySHA256, publicExposureConfirmedOn, earliestDiagnosticReview}` to the affected history row. The checker gates it, skips contaminated judgments, refuses next-rung recording, and suppresses rollback from invalidated outcomes. Do not guess the actor, restore overlapping work, relabel stale public HTML, or silently reset the original experiment. Any later copy gets a separate 14-complete-day observational baseline plus final-data holdback; an explicit rebaseline decision is required before ladder resumption.
+2. Refresh the correlator export (final GSC data, 3-day holdback):
    ```bash
    node ./.claude/skills/gsc-causation-correlation/scripts/gsc-daily-correlate.cjs --output=/tmp/gsc-daily.json
    ```
-2. Run the check:
+3. Run the check:
    ```bash
    node ./.claude/skills/three-kings-manager/scripts/tkm.cjs check \
      --gsc=/tmp/gsc-daily.json --ledger=docs/SEO/maintenance/three-kings-ledger.json
    ```
-3. Act on the verdicts:
+4. Act on the verdicts:
 
 | Verdict    | Meaning                                               | Action                                                                                         |
 | ---------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |

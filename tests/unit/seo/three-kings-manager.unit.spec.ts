@@ -486,6 +486,68 @@ describe('three-kings-manager pending public exposure', () => {
   });
 });
 
+describe('three-kings-manager invalidated measurement', () => {
+  const invalidation = {
+    status: 'confounded',
+    detectedOn: '2026-11-23',
+    reason:
+      'A concurrent title, description and body overwrite interrupted the one-variable window.',
+  };
+
+  it('gates an externally overwritten experiment even after the original window closes', () => {
+    const result = tkm.classify(
+      { ...baseEntry, history: [{ measurementInvalidation: invalidation }] },
+      { current: healthyCurrent, prior: healthyPrior },
+      '2026-12-20'
+    );
+    expect(result.verdict).toBe('GATED');
+    expect(result.nextRung).toBeNull();
+    expect(result.reason).toContain('confounded');
+  });
+
+  it('does not judge contaminated pre/post data as a win or loss', () => {
+    const entry = {
+      history: [{ date: '2026-08-01', outcome: null, measurementInvalidation: invalidation }],
+    };
+    const rows = mkRows([
+      ['2026-07-20', 20, 1000, 7],
+      ['2026-08-10', 1, 1000, 7],
+    ]);
+    tkm.judgeEdits(entry, rows, '2026-09-01');
+    expect(entry.history[0].outcome).toBeNull();
+  });
+
+  it('never rolls back from an invalidated outcome', () => {
+    expect(
+      tkm.isActionableRegression({
+        field: 'seo_description',
+        outcome: { verdict: 'LOSS' },
+        measurementInvalidation: invalidation,
+      })
+    ).toBe(false);
+  });
+
+  it('refuses recording the next rung until an explicit rebaseline resolves the gate', () => {
+    const file =
+      require('fs').mkdtempSync(path.join(require('os').tmpdir(), 'tkm-confounded-')) +
+      '/ledger.json';
+    require('fs').writeFileSync(
+      file,
+      JSON.stringify({
+        entries: [
+          {
+            ...baseEntry,
+            history: [{ measurementInvalidation: invalidation }],
+          },
+        ],
+      })
+    );
+    expect(() =>
+      tkm.cmdRecordEdit({ ledger: file, url: '/blog/x', rung: '2', date: '2026-12-20' })
+    ).toThrow(/confounded/);
+  });
+});
+
 describe('three-kings-manager constants', () => {
   it('uses a 14-day window and 3 rungs', () => {
     expect(tkm.WINDOW_DAYS).toBe(14);

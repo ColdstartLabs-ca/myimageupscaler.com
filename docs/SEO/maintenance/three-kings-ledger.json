@@ -856,6 +856,20 @@
           "note": "Rung 2: replaced vague brand/click promise with the existing eight-style PFP choices and crop/clarity preparation. Only seo_description changed; preserve title/body and sole query ownership.",
           "outcome": null,
           "previousValue": "Level up your brand with these 8 TikTok profile picture ideas for 2026. Learn how to create crisp, high-res PFPs that get noticed and drive clicks.",
+          "measurementInvalidation": {
+            "status": "confounded",
+            "detectedOn": "2026-11-23",
+            "reason": "Authenticated API and normal public HTML show a concurrent seo_title, seo_description, hero description and body overwrite at 2026-11-22T00:12:23.939533+00:00, before the Nov 10-23 rung-2 window completed. Actor/source not established. Preserve original dates/rung/backup/prior values; no isolated Nov 27 verdict, automatic rollback or rung advance. Current final GSC export ends Nov 19 and cannot measure the overwritten copy. No production write by this run.",
+            "observedApiUpdatedAt": "2026-11-22T00:12:23.939533+00:00",
+            "publicExposureConfirmedOn": "2026-11-23",
+            "observedTitle": "8 TikTok Profile Picture Ideas to Stand Out in 2026",
+            "observedDescription": "Discover eight tested TikTok profile picture ideas that hold up after upload. Target a 720×720 source file so your avatar stays sharp inside the circular crop.",
+            "observedDescriptionSHA256": "83b96e6819d3e4347593db69260ab841e2b99937d70920438cb9e698931a8ba3",
+            "observedBodySHA256": "4b4881d625aa109ed54d60b91168b666d0d7e612f1fd7e2cac45caa7b4d91113",
+            "diagnosticWindow": "2026-11-24 through 2026-12-07; observational only, not the original description experiment",
+            "earliestDiagnosticReview": "2026-12-11",
+            "indexingEvidence": "Submitted and indexed, successful post-overwrite crawl 2026-11-23T10:41:38Z, indexing allowed, Google/user canonical agree. Existing checked row annotated in place; no new manual request."
+          },
           "dbEditDate": "2026-11-09",
           "backup": {
             "schema": "backups/backup_2026-11-09_09-17-02.schema.sql.gz",
