@@ -2,6 +2,13 @@
 
 ## 2026-11-23
 
+### Repair: clear-photo body link points directly to the consolidated owner; public delivery HOLD
+
+**Affected:** how-to-clear-up-a-photo → best-app-for-unblurring-photos
+**Why:** Nov 22 consolidation is already deployed, so the source's existing `why-are-my-photos-blurry` body link now incurs a confirmed 308. Both source and owner are 200/self-canonical/index-follow and GSC Submitted and indexed. Fresh final GSC Oct 24–Nov 20: source 13 clicks / 2,167 impressions / position 20.55; owner 34 / 4,794 / 9.87. GA4 Oct 26–Nov 22 Organic Search pagePath sessions: source 13 (previous 15), owner 45 (previous 28); key events are not signup counts. Source API unchanged since Apr 26; manifest KEEP, destination DEFER_GUARDED; no destination or experiment edits.
+**Changes:** Only one href in production `content` now links directly to `/blog/best-app-for-unblurring-photos`. Anchor/prose/title/meta/CTAs/media unchanged. Fresh `backups/backup_2026-11-23_10-35-21.{schema,data}.sql.gz` passed export/test extraction, `yarn db:backups` and `gzip -t` before PATCH at `2026-11-23T17:38:36.31237+00:00`. Authenticated GET exactly matches SHA256 `74f48ab47d6508a2eef308d9e8b08a57479af698a1634543960449643118aafe`; inverse href replacement reproduces original `ae09f72ddebfbf9ac9010fc7288164acc57ce3f9cf0b0c5a1af573e1fc81389e`. Only content/updated_at changed. Guarded/idempotent helper + tests/state commit `d8c22b8a`.
+**Delivery/next:** Four ordinary GETs through `17:46:02.896Z` still expose the old href; API success is **not** live navigation improvement. Source crawl `2026-11-19T01:31:43Z` predates the write; owner crawl `2026-11-21T21:21:35Z` is healthy. Reopened the existing source row in place, retaining Oct 12 accepted-request/Oct 19 inspection history: **1 pending / 143 unique URLs**. No new manual request, repeat PATCH, purge, deploy or measurement reset. **Nov 26** check normal HTML and post-write crawl; if still stale, continue the shared blog-delivery investigation, not another content edit. TikTok Dec 11 diagnostic and Topaz Dec 7 gates unchanged; new-post freeze respected. 17/17 affected tests and `yarn verify` pass; full SEO 1,812 pass / same 5 existing unrelated failures in locale-sitemap-handler/pseo-noindex. Aggregate `yarn test` timed out after 300 seconds while installing Playwright Chromium, before test results. No full-suite-green or traffic-lift claim.
+
 ### Verification: TikTok overlapping rewrite invalidates rung-2 measurement; Topaz crawl confirmed
 
 **Affected:** tiktok-profile-picture-ideas, topaz-labs-free-trial
