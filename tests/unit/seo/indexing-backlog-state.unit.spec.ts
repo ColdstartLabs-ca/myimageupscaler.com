@@ -23,10 +23,27 @@ describe('indexing backlog state', () => {
     ]) {
       const matches = rowFor(slug);
       expect(matches, slug).toHaveLength(1);
-      expect(matches[0], slug).toMatch(/^- \[x\]/);
+      expect(matches[0], slug).toMatch(
+        slug === 'how-to-clear-up-a-photo' ? /^- \[ \]/ : /^- \[x\]/
+      );
       expect(matches[0], slug).toContain('indexing requested 2026-10-12');
       expect(matches[0], slug).toContain('confirmed "URL was added to a priority crawl queue"');
     }
+  });
+
+  it('holds the November 23 clear-photo link repair until public exposure without duplicating its row', () => {
+    const matches = rowFor('how-to-clear-up-a-photo');
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatch(/^- \[ \]/);
+    expect(matches[0]).toContain('Reopened 2026-11-23');
+    expect(matches[0]).toContain('2026-11-23T17:38:36.31237+00:00');
+    expect(matches[0]).toContain(
+      '74f48ab47d6508a2eef308d9e8b08a57479af698a1634543960449643118aafe'
+    );
+    expect(matches[0]).toContain('HOLD measurement and indexing');
+    expect(matches[0]).toContain('2026-11-19T01:31:43Z');
+    expect(matches[0]).toContain('2026-11-26');
+    expect(matches[0]).toContain('no new manual request');
   });
 
   it('resolves only the November 2 verified post-change crawls without inventing UI requests', () => {
