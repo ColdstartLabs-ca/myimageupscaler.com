@@ -801,6 +801,7 @@ export type IAnalyticsEventName =
   // Free interactive pSEO tools → AI upscaler handoff
   | 'interactive_tool_processed'
   | 'interactive_tool_downloaded'
+  | 'post_tool_upsell_shown'
   | 'post_tool_upsell_clicked'
   // Onboarding events (PRD: first-time-user-activation)
   | 'onboarding_started'

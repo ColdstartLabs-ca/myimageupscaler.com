@@ -37,6 +37,7 @@ import { ExifRemover } from '@/app/(pseo)/_components/tools/ExifRemover';
 import { ImageToText } from '@/app/(pseo)/_components/tools/ImageToText';
 import { PdfToImageConverter } from '@/app/(pseo)/_components/tools/PdfToImageConverter';
 import { ImageCropper } from '@/app/(pseo)/_components/tools/ImageCropper';
+import { PostToolUpsell } from '@/app/(pseo)/_components/tools/PostToolUpsell';
 
 /** In-page anchor on the tool widget; page CTAs link to `#tool`. */
 export const TOOL_ANCHOR_ID = 'tool';
@@ -105,32 +106,8 @@ function getToolProps(componentName: string, config?: IToolConfig): Record<strin
   }
 }
 
-/**
- * Cross-sell CTA shown after the interactive tool widget
- * Phase 9: Post-tool cross-sell for AI upscaling
- */
-function PostToolCTA({ slug }: { slug: string }): ReactElement | null {
-  // Skip for pages that already are about AI enhancement
-  const aiPages = ['ai-photo-enhancer', 'photo-restoration', 'photo-quality-enhancer'];
-  if (aiPages.includes(slug)) return null;
-
-  return (
-    <div className="mt-8 p-5 rounded-2xl border border-accent/30 bg-gradient-to-br from-accent/10 via-surface to-tertiary/10 shadow-lg shadow-accent/10 flex flex-col sm:flex-row items-start sm:items-center gap-4">
-      <div className="flex-1">
-        <p className="text-sm font-semibold text-primary">Want sharper, larger images?</p>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          After processing, upscale your image 2–4× with AI for print-quality results.
-        </p>
-      </div>
-      <a
-        href="/?signup=1"
-        className="gradient-cta shine-effect shrink-0 inline-flex items-center gap-2 px-5 py-2.5 text-white text-sm font-semibold rounded-xl"
-      >
-        Try AI Upscaler Free →
-      </a>
-    </div>
-  );
-}
+/** Pages that already are about AI enhancement skip the page-level upscaler upsell. */
+const AI_TOOL_SLUGS = ['ai-photo-enhancer', 'photo-restoration', 'photo-quality-enhancer'];
 
 interface IInteractiveToolPageTemplateProps {
   data: IToolPage;
@@ -189,8 +166,12 @@ export function InteractiveToolPageTemplate({
             <FadeIn delay={0.1}>
               <div id={TOOL_ANCHOR_ID} className="py-4 scroll-mt-24">
                 <ToolComponent {...getToolProps(data.toolComponent!, data.toolConfig)} />
-                {/* Phase 9: Post-tool cross-sell CTA */}
-                <PostToolCTA slug={data.slug} />
+                {/* Tracked page-level upsell: impressions and clicks reach analytics. */}
+                {!AI_TOOL_SLUGS.includes(data.slug) && (
+                  <div className="mt-8">
+                    <PostToolUpsell toolId={data.slug} placement="below_tool" />
+                  </div>
+                )}
               </div>
             </FadeIn>
           )}

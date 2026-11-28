@@ -85,14 +85,11 @@ describe('tool page CTAs', () => {
     }
   );
 
-  test('page-level PostToolCTA uses the gradient CTA style', () => {
+  test('the page-level upsell below the tool is tracked, not a bare signup link', () => {
     const source = read(TEMPLATE);
-    const cta = source.slice(
-      source.indexOf('function PostToolCTA'),
-      source.indexOf('interface IInteractiveToolPageTemplateProps')
-    );
-    expect(cta).toContain('gradient-cta');
-    expect(cta).toContain('href="/?signup=1"');
+    expect(source).not.toContain('function PostToolCTA');
+    expect(source).not.toContain('href="/?signup=1"');
+    expect(source).toMatch(/<PostToolUpsell[^>]*placement="below_tool"/);
   });
 });
 
@@ -111,6 +108,7 @@ describe('PostToolUpsell without an image result', () => {
     expect(mockPrepare).toHaveBeenCalledWith('tool_upsell', { returnTo: '/dashboard' });
     expect(mockTrack).toHaveBeenCalledWith('post_tool_upsell_clicked', {
       tool: 'image-to-text',
+      placement: 'result',
       outputType: 'none',
       outputBytes: 0,
     });
@@ -128,5 +126,46 @@ describe('PostToolUpsell without an image result', () => {
   test('keeps the free-offer framing', () => {
     render(<PostToolUpsell toolId="image-to-pdf" />);
     expect(screen.getByText(/free to start, no credit card required/i)).toBeVisible();
+  });
+});
+
+describe('PostToolUpsell below the tool widget', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authState.isAuthenticated = false;
+  });
+
+  test.each(['remove-bg', 'image-cutout-tool', 'resize-image-for-discord', 'webp-to-png'])(
+    '%s keeps a pre-result headline before any image is processed',
+    toolId => {
+      render(<PostToolUpsell toolId={toolId} placement="below_tool" />);
+      expect(screen.getByText('Want it sharper and bigger?')).toBeVisible();
+      expect(screen.queryByText(/removed|resized|converted|compressed/i)).toBeNull();
+    }
+  );
+
+  test('image-to-text is not labeled as a conversion', () => {
+    render(<PostToolUpsell toolId="image-to-text" />);
+    expect(screen.queryByText(/converted/i)).toBeNull();
+  });
+
+  test('tracks impression and click with the below_tool placement', async () => {
+    render(<PostToolUpsell toolId="remove-bg" placement="below_tool" />);
+
+    expect(mockTrack).toHaveBeenCalledWith('post_tool_upsell_shown', {
+      tool: 'remove-bg',
+      placement: 'below_tool',
+      outputType: 'none',
+      outputBytes: 0,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /upscale your images with ai/i }));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/?signup=1'));
+    expect(mockTrack).toHaveBeenCalledWith('post_tool_upsell_clicked', {
+      tool: 'remove-bg',
+      placement: 'below_tool',
+      outputType: 'none',
+      outputBytes: 0,
+    });
   });
 });

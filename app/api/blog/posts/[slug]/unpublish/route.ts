@@ -51,7 +51,7 @@ export async function POST(
 
     // Trigger on-demand revalidation to remove from public listings
     try {
-      revalidateBlogPaths(slug);
+      await revalidateBlogPaths(slug);
       logger.info('Revalidated blog paths', { slug });
     } catch (revalidateError) {
       // Log but don't fail the request if revalidation fails

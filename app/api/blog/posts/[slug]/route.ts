@@ -87,7 +87,7 @@ export async function PATCH(
     logger.info('Blog post updated successfully', { slug, id: post.id });
 
     try {
-      revalidateBlogPaths(slug);
+      await revalidateBlogPaths(slug);
       logger.info('Revalidated blog paths', { slug });
     } catch (revalidateError) {
       logger.warn('Failed to revalidate blog paths', { slug, error: revalidateError });
@@ -156,6 +156,13 @@ export async function DELETE(
     await deleteBlogPost(slug);
 
     logger.info('Blog post deleted successfully', { slug });
+
+    try {
+      await revalidateBlogPaths(slug);
+      logger.info('Revalidated blog paths', { slug });
+    } catch (revalidateError) {
+      logger.warn('Failed to revalidate blog paths', { slug, error: revalidateError });
+    }
 
     return NextResponse.json({
       success: true,

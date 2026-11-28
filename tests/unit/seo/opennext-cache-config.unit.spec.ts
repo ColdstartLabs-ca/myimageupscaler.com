@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { QueueMessage } from '@opennextjs/aws/types/overrides';
 import doQueue from '@opennextjs/cloudflare/overrides/queue/do-queue';
+import { getTagsFromValue } from '@opennextjs/aws/utils/cache.js';
 import cloudflareConfig from '../../../open-next.config';
 import packageJson from '../../../package.json';
 import wranglerConfig from '../../../wrangler.json';
@@ -235,6 +236,69 @@ describe('OpenNext incremental cache configuration', () => {
     if (bypass) {
       expect(cdnInvalidation).toBeDefined();
       expect(cdnInvalidation).not.toBe('dummy');
+    }
+  });
+
+  it('should keep _N_T_ purge tags on the per-colo copy after the interceptor reads them', async () => {
+    // Regression (2026-11-28): on an R2 hit the regional cache hands cacheInterceptor the
+    // same `value` object it persists to the per-colo copy in ctx.waitUntil, and
+    // getTagsFromValue deletes x-next-cache-tags from it in place. Any tag read that lands
+    // after that delete stores cache-tag `/en/blog/<slug>`, which the
+    // `_N_T_/en/blog/<slug>` purge from revalidatePath never matches.
+    const KEY = '/en/blog/how-to-clear-up-a-photo';
+    const TAGS = '_N_T_/layout,_N_T_/en/layout,_N_T_/en/blog/how-to-clear-up-a-photo';
+    const stored = {
+      type: 'app',
+      html: '<html></html>',
+      revalidate: 86400,
+      meta: { status: 200, headers: { 'x-next-cache-tags': TAGS } },
+    };
+    const puts: Response[] = [];
+    const persisted: (typeof stored)[] = [];
+    const pending: Promise<unknown>[] = [];
+    const cfContextKey = Symbol.for('__cloudflare-context__');
+    const scope = globalThis as Record<PropertyKey, unknown>;
+    const previousContext = scope[cfContextKey];
+    const previousCaches = scope.caches;
+    scope[cfContextKey] = {
+      env: {
+        NEXT_INC_CACHE_R2_BUCKET: {
+          get: async () => ({
+            json: async () => {
+              const copy = JSON.parse(JSON.stringify(stored)) as typeof stored;
+              persisted.push(copy);
+              return copy;
+            },
+            uploaded: new Date(0),
+          }),
+        },
+      },
+      ctx: { waitUntil: (promise: Promise<unknown>) => pending.push(promise) },
+    };
+    scope.caches = {
+      open: async () => ({
+        match: async () => undefined,
+        put: async (_url: string, response: Response) => puts.push(response),
+      }),
+    };
+    try {
+      const cache = (
+        cloudflareConfig.default?.override?.incrementalCache as () => {
+          get: (key: string, type: 'cache') => Promise<{ value: Record<string, unknown> } | null>;
+        }
+      )();
+      const entry = await cache.get(KEY, 'cache');
+      // Same order as cacheInterceptor.js: tags are read (and deleted) right after get().
+      expect(getTagsFromValue(entry?.value as never)).toEqual(TAGS.split(','));
+      await Promise.all(pending);
+
+      // The object the regional cache persists must not lose its tags to the interceptor.
+      expect(persisted[0]?.meta.headers['x-next-cache-tags']).toBe(TAGS);
+      expect(puts).toHaveLength(1);
+      expect(puts[0]?.headers.get('cache-tag')).toBe(TAGS);
+    } finally {
+      scope[cfContextKey] = previousContext;
+      scope.caches = previousCaches;
     }
   });
 });

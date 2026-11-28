@@ -38,7 +38,7 @@ export async function POST(
     if (existingPost.status === 'published') {
       logger.info('Blog post already published', { slug, id: existingPost.id });
       try {
-        revalidateBlogPaths(slug);
+        await revalidateBlogPaths(slug);
         logger.info('Revalidated blog paths', { slug });
       } catch (revalidateError) {
         logger.warn('Failed to revalidate paths', { error: revalidateError });
@@ -62,7 +62,7 @@ export async function POST(
 
     // Trigger on-demand revalidation for instant visibility
     try {
-      revalidateBlogPaths(slug);
+      await revalidateBlogPaths(slug);
       logger.info('Revalidated blog paths', { slug });
     } catch (revalidateError) {
       // Log but don't fail the request if revalidation fails

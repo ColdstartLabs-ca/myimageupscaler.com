@@ -23,10 +23,14 @@ vi.mock('@shared/config/env', () => ({
   },
 }));
 
+// Synthetic slugs are absent from pseo-performance.json, so they rely on the
+// GRACE_PERIOD_DAYS (90) window. A fixed date rots once that window passes.
+const RECENT_DATE = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
 describe('generateLocaleCategorySitemapResponse', () => {
   const mockPages: ILocaleSitemapPage[] = [
-    { slug: 'page-one', lastUpdated: '2026-08-25T00:00:00.000Z', title: 'Page One' },
-    { slug: 'page-two', lastUpdated: '2026-08-25T00:00:00.000Z', title: 'Page Two' },
+    { slug: 'page-one', lastUpdated: RECENT_DATE, title: 'Page One' },
+    { slug: 'page-two', lastUpdated: RECENT_DATE, title: 'Page Two' },
   ];
 
   it('should return a valid XML response', () => {
@@ -99,7 +103,7 @@ describe('generateLocaleCategorySitemapResponse', () => {
     const pagesWithImages: ILocaleSitemapPage[] = [
       {
         slug: 'with-image',
-        lastUpdated: '2026-08-25T00:00:00.000Z',
+        lastUpdated: RECENT_DATE,
         title: 'Page With Image',
         ogImage: '/images/test.png',
       },
@@ -123,7 +127,7 @@ describe('generateLocaleCategorySitemapResponse', () => {
     const pagesWithCustomPath: ILocaleSitemapPage[] = [
       {
         slug: 'image-resizer',
-        lastUpdated: '2026-08-25T00:00:00.000Z',
+        lastUpdated: RECENT_DATE,
         customPath: '/tools/resize/image-resizer',
       },
     ];

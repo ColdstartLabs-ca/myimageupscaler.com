@@ -32,7 +32,7 @@ import { buildFallbackBlogFaq, buildFaqJsonLd } from '@lib/blog/blog-faq';
 
 // Blog content is public and cacheable; keep database-backed pages off the request path.
 export const dynamic = 'force-static';
-export const revalidate = 604800; // Edits revalidate on demand. This is the safety net.
+export const revalidate = 86400; // Edits purge on demand. This caps any purge miss at one day.
 
 // Convert MDX Callout components to blockquotes with type markers
 function preprocessContent(content: string): string {

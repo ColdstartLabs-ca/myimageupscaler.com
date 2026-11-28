@@ -52,6 +52,7 @@ export function InteractiveTool({
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isResultStale, setIsResultStale] = useState(false);
+  const [hasDownloaded, setHasDownloaded] = useState(false);
 
   const resolvedToolId = useMemo(
     () =>
@@ -84,6 +85,7 @@ export function InteractiveTool({
       setFile(selectedFile);
       setProcessedBlob(null);
       setIsResultStale(false);
+      setHasDownloaded(false);
 
       // Create preview URL
       const url = URL.createObjectURL(selectedFile);
@@ -102,6 +104,7 @@ export function InteractiveTool({
       const result = await onProcess(file);
       setProcessedBlob(result);
       setIsResultStale(false);
+      setHasDownloaded(false);
       analytics.track('interactive_tool_processed', {
         tool: resolvedToolId,
         outputType: result.type,
@@ -150,6 +153,7 @@ export function InteractiveTool({
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    setHasDownloaded(true);
   }, [processedBlob, resolvedToolId, getOutputFileName]);
 
   const handleReset = useCallback(() => {
@@ -160,6 +164,7 @@ export function InteractiveTool({
     setPreviewUrl(null);
     setProcessedBlob(null);
     setIsResultStale(false);
+    setHasDownloaded(false);
     setError(null);
   }, [previewUrl]);
 
@@ -248,6 +253,7 @@ export function InteractiveTool({
                   blob={processedBlob}
                   fileName={getOutputFileName(processedBlob) ?? 'image-processed.jpg'}
                   toolId={resolvedToolId}
+                  hasDownloaded={hasDownloaded}
                 />
               </div>
             )}

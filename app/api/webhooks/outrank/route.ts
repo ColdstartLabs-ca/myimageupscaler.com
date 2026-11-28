@@ -85,7 +85,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         logger.info('Blog post updated', { slug });
 
         try {
-          revalidateBlogPaths(slug);
+          await revalidateBlogPaths(slug);
           logger.info('Revalidated blog paths', { slug });
         } catch (revalidateError) {
           logger.warn('Failed to revalidate blog paths', { slug, error: revalidateError });
@@ -138,7 +138,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       // Trigger on-demand revalidation so the post is visible immediately
       try {
-        revalidateBlogPaths(slug);
+        await revalidateBlogPaths(slug);
         logger.info('Revalidated blog paths', { slug });
       } catch (revalidateError) {
         logger.warn('Failed to revalidate blog paths', { slug, error: revalidateError });

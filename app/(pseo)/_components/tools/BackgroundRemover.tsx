@@ -83,6 +83,7 @@ export function BackgroundRemover(): React.ReactElement {
       maxFileSizeMB={10}
       acceptedFormats={['image/jpeg', 'image/png', 'image/webp']}
       onProcess={handleRemoveBackground}
+      toolId="background-remover"
     >
       {({ file, previewUrl, processedBlob, isProcessing }) => (
         <div className="space-y-6">
@@ -125,7 +126,7 @@ export function BackgroundRemover(): React.ReactElement {
               <label className="text-sm font-medium mb-2 block text-muted-foreground">
                 Original
               </label>
-              <div className="relative aspect-square border rounded-lg overflow-hidden bg-surface-light">
+              <div className="relative aspect-square max-h-72 sm:max-h-80 w-full border rounded-lg overflow-hidden bg-surface-light">
                 {previewUrl && (
                   <Image
                     src={previewUrl}
@@ -144,7 +145,7 @@ export function BackgroundRemover(): React.ReactElement {
                 Background Removed
               </label>
               <div
-                className="relative aspect-square border rounded-lg overflow-hidden"
+                className="relative aspect-square max-h-72 sm:max-h-80 w-full border rounded-lg overflow-hidden"
                 style={{
                   // Checkerboard pattern to show transparency
                   backgroundImage: `

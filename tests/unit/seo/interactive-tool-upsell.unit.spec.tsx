@@ -1,4 +1,6 @@
 import React from 'react';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -60,6 +62,9 @@ async function processImage(outputType = 'image/png') {
 describe('interactive tool upsell handoff', () => {
   beforeEach(() => {
     authState.isAuthenticated = false;
+    mockTrack.mockClear();
+    mockPush.mockClear();
+    mockSave.mockReset().mockResolvedValue(undefined);
   });
 
   test('upsell hides while the result is stale and uses the gradient CTA style', async () => {
@@ -98,6 +103,7 @@ describe('interactive tool upsell handoff', () => {
     );
     expect(mockTrack).toHaveBeenCalledWith('post_tool_upsell_clicked', {
       tool: TOOL_ID,
+      placement: 'result',
       outputType: 'image/png',
       outputBytes: 3,
     });
@@ -141,6 +147,105 @@ describe('interactive tool upsell handoff', () => {
       outputType: 'application/pdf',
       outputBytes: 3,
     });
+  });
+});
+
+describe('interactive tool upsell funnel telemetry', () => {
+  beforeEach(() => {
+    authState.isAuthenticated = false;
+    mockTrack.mockClear();
+    mockPush.mockClear();
+    mockSave.mockReset().mockResolvedValue(undefined);
+  });
+
+  const shownCalls = () =>
+    mockTrack.mock.calls.filter(([event]) => event === 'post_tool_upsell_shown');
+
+  test('fires post_tool_upsell_shown once per mounted result', async () => {
+    await processImage();
+    await screen.findByRole('button', { name: UPSELL_NAME });
+
+    expect(shownCalls()).toEqual([
+      [
+        'post_tool_upsell_shown',
+        { tool: TOOL_ID, placement: 'result', outputType: 'image/png', outputBytes: 3 },
+      ],
+    ]);
+
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Download Result' }));
+    anchorClick.mockRestore();
+
+    expect(shownCalls()).toHaveLength(1);
+  });
+
+  test('highlights the upsell after the user downloads the result', async () => {
+    await processImage();
+    expect(screen.queryByText(/downloaded — sharpen & upscale this result 4× with ai/i)).toBeNull();
+
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Download Result' }));
+    anchorClick.mockRestore();
+
+    expect(
+      screen.getByText(/downloaded — sharpen & upscale this result 4× with ai/i)
+    ).toBeVisible();
+    expect(screen.getByText(/free to start, no credit card required/i)).toBeVisible();
+  });
+
+  test('renders the upsell directly beneath the action row', async () => {
+    await processImage();
+    const actionRow = screen.getByRole('button', { name: 'Download Result' }).parentElement!;
+    const upsellSlot = actionRow.nextElementSibling!;
+
+    expect(upsellSlot.contains(screen.getByRole('button', { name: UPSELL_NAME }))).toBe(true);
+  });
+
+  test('tracks the click and still navigates when the IndexedDB handoff fails', async () => {
+    mockSave.mockRejectedValue(new Error('IndexedDB blocked'));
+    await processImage();
+
+    fireEvent.click(screen.getByRole('button', { name: UPSELL_NAME }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/?signup=1'));
+    expect(mockTrack).toHaveBeenCalledWith(
+      'post_tool_upsell_clicked',
+      expect.objectContaining({ tool: TOOL_ID, placement: 'result' })
+    );
+  });
+});
+
+describe('PostToolUpsell contextual copy', () => {
+  test.each([
+    ['background-remover', /background removed/i],
+    ['image-cutout', /background removed/i],
+    ['resize-your-image', /resized/i],
+    ['crop-your-image', /resized/i],
+    ['convert-image-format', /converted/i],
+    ['convert-heic-to-jpeg-or-png', /converted/i],
+    ['remove-metadata-from-photo', /metadata removed/i],
+    ['compress-your-image', /compressed/i],
+  ])('%s gets its own headline', async (toolId, headline) => {
+    const { PostToolUpsell } = await import('@/app/(pseo)/_components/tools/PostToolUpsell');
+    render(<PostToolUpsell toolId={toolId} blob={new Blob(['x'], { type: 'image/png' })} />);
+
+    expect(screen.getByText(headline)).toBeVisible();
+    expect(screen.getByText(/free to start, no credit card required/i)).toBeVisible();
+  });
+});
+
+describe('BackgroundRemover keeps the result, download and upsell in view', () => {
+  const source = readFileSync(
+    path.join(process.cwd(), 'app/(pseo)/_components/tools/BackgroundRemover.tsx'),
+    'utf8'
+  );
+
+  test('passes an explicit tool id', () => {
+    expect(source).toMatch(/<InteractiveTool[\s\S]*?toolId="background-remover"/);
+  });
+
+  test('caps both preview heights', () => {
+    expect(source.match(/aspect-square[^"]*max-h-72 sm:max-h-80/g)).toHaveLength(2);
   });
 });
 

@@ -9,6 +9,12 @@ import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '@/i18n/config';
 
 const BASE_URL = `https://${clientEnv.PRIMARY_DOMAIN}`;
 
+/**
+ * Bump when the static pages change. A per-request timestamp tells crawlers every
+ * page changed on every fetch, so they learn to ignore this sitemap's lastmod.
+ */
+const STATIC_SITEMAP_LASTMOD = '2026-11-28T00:00:00.000Z';
+
 const localeHomepagePages = SUPPORTED_LOCALES.filter(locale => locale !== DEFAULT_LOCALE).map(
   locale => ({
     path: `/${locale}`,
@@ -32,7 +38,7 @@ const staticPages = [
 ];
 
 export async function GET() {
-  const lastmod = new Date().toISOString();
+  const lastmod = STATIC_SITEMAP_LASTMOD;
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

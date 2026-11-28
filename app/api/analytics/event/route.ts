@@ -102,6 +102,7 @@ const ALLOWED_EVENTS = [
   // Free interactive pSEO tools → AI upscaler handoff
   'interactive_tool_processed',
   'interactive_tool_downloaded',
+  'post_tool_upsell_shown',
   'post_tool_upsell_clicked',
   // Homepage activation events
   'hero_upload_cta_clicked',

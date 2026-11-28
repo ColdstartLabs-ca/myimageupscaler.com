@@ -17,6 +17,10 @@ vi.mock('@shared/config/env', () => ({
   },
 }));
 
+// Synthetic slugs are absent from pseo-performance.json, so they rely on the
+// GRACE_PERIOD_DAYS (90) window. A fixed date rots once that window passes.
+const RECENT_DATE = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
 describe('pSEO Per-Page Noindex', () => {
   let generateMetadata: (typeof import('@/lib/seo/metadata-factory'))['generateMetadata'];
 
@@ -34,7 +38,7 @@ describe('pSEO Per-Page Noindex', () => {
       intro: 'Test intro',
       primaryKeyword: 'test',
       secondaryKeywords: [],
-      lastUpdated: '2026-08-25',
+      lastUpdated: RECENT_DATE,
       noindex: true,
     };
     const metadata = generateMetadata(page as any, 'compare');
@@ -51,7 +55,7 @@ describe('pSEO Per-Page Noindex', () => {
       intro: 'Test intro',
       primaryKeyword: 'test',
       secondaryKeywords: [],
-      lastUpdated: '2026-08-25',
+      lastUpdated: RECENT_DATE,
     };
     const metadata = generateMetadata(page as any, 'compare');
     expect((metadata.robots as any).index).toBe(true);
@@ -67,7 +71,7 @@ describe('pSEO Per-Page Noindex', () => {
       intro: 'Test intro',
       primaryKeyword: 'test',
       secondaryKeywords: [],
-      lastUpdated: '2026-08-25',
+      lastUpdated: RECENT_DATE,
       noindex: false,
     };
     const metadata = generateMetadata(page as any, 'compare');
@@ -107,7 +111,7 @@ describe('pSEO Category-Level Noindex (NOINDEX_CATEGORIES)', () => {
       intro: 'Test',
       primaryKeyword: 'test',
       secondaryKeywords: [],
-      lastUpdated: '2026-08-25',
+      lastUpdated: RECENT_DATE,
     };
     const metadata = generateMetadata(page as any, 'compare');
     expect((metadata.robots as any).index).toBe(true);
@@ -124,7 +128,7 @@ describe('pSEO Category-Level Noindex (NOINDEX_CATEGORIES)', () => {
       intro: 'Test',
       primaryKeyword: 'test',
       secondaryKeywords: [],
-      lastUpdated: '2026-08-25',
+      lastUpdated: RECENT_DATE,
       noindex: true,
     };
     const metadata = generateMetadata(page as any, 'compare');

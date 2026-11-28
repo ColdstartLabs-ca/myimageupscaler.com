@@ -20,17 +20,34 @@ const nonBlockingDoQueue: typeof doQueue = {
   },
 };
 
+const regionalCache = withRegionalCache(r2IncrementalCache, {
+  mode: 'long-lived',
+  // Pages with revalidate = false would otherwise leave the per-colo copy after 30 minutes.
+  defaultLongLivedTtlSec: 2592000,
+  // Regional hits skip the tag DO; revalidatePath purges them by cache-tag via cachePurge below.
+  bypassTagCacheOnCacheHit: true,
+  // cachePurge flips this default to false; keep refreshing each region from R2 on hits
+  // so timed ISR revalidation reaches every data center, not only the one that rendered.
+  shouldLazilyUpdateOnCacheHit: true,
+});
+
+// On an R2 hit the regional cache returns the same `value` it writes to the per-colo copy
+// in ctx.waitUntil. cacheInterceptor's getTagsFromValue then deletes x-next-cache-tags from
+// it in place, so a late tag read stores cache-tag `/en/blog/<slug>` and the `_N_T_` purge
+// from revalidatePath never matches. Hand the interceptor its own headers object instead.
+const regionalGet = regionalCache.get.bind(regionalCache);
+regionalCache.get = (async (key: string, cacheType?: 'cache' | 'fetch' | 'composable') => {
+  const entry = await regionalGet(key, cacheType);
+  const value = entry?.value as { meta?: { headers?: Record<string, unknown> } } | undefined;
+  if (!value?.meta?.headers) return entry;
+  return {
+    ...entry,
+    value: { ...value, meta: { ...value.meta, headers: { ...value.meta.headers } } },
+  };
+}) as typeof regionalCache.get;
+
 export default defineCloudflareConfig({
-  incrementalCache: withRegionalCache(r2IncrementalCache, {
-    mode: 'long-lived',
-    // Pages with revalidate = false would otherwise leave the per-colo copy after 30 minutes.
-    defaultLongLivedTtlSec: 2592000,
-    // Regional hits skip the tag DO; revalidatePath purges them by cache-tag via cachePurge below.
-    bypassTagCacheOnCacheHit: true,
-    // cachePurge flips this default to false; keep refreshing each region from R2 on hits
-    // so timed ISR revalidation reaches every data center, not only the one that rendered.
-    shouldLazilyUpdateOnCacheHit: true,
-  }),
+  incrementalCache: regionalCache,
   // Required by bypassTagCacheOnCacheHit; needs CACHE_PURGE_API_TOKEN + CACHE_PURGE_ZONE_ID Worker secrets.
   cachePurge: purgeCache({ type: 'direct' }),
   // The queue handles expiry; revalidatePath needs a persistent tag store too.

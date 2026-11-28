@@ -10,6 +10,16 @@ Maintenance rules:
 - Full pre-rollup detail for 2026-05 → 2026-10-19 stays in git: `git show 3bdb8f1e:docs/SEO/maintenance/seo-changes-backlog.md`.
 - Link related reports, PRDs, or follow-up backlog files instead of pasting long analysis.
 
+## 2026-11-28
+
+### PRD-TR-2026-11-04 — blog cache invalidation, tracked tool upsell, sitemap/test hygiene (local, awaiting deploy)
+
+- **Blog cache:** `revalidateBlogPaths(slug)` is now async. It keeps the per-locale `revalidatePath` calls and also deletes `/<locale>/blog/<slug>` + `/blog/<slug>` from the OpenNext incremental cache (R2 + this colo's regional copy; non-fatal). `DELETE /api/blog/posts/[slug]` now revalidates; PATCH/publish/unpublish/Outrank `await` it. Blog post fallback `revalidate` **604800 → 86400**. `open-next.config.ts` wraps the regional cache `get()` so cacheInterceptor's `getTagsFromValue` deletes `x-next-cache-tags` from a copy, not from the entry being written to the per-colo cache. **Root cause of the `/blog/how-to-clear-up-a-photo` stale delivery is not proven:** in Node the regional `putToCache` reads tags before the interceptor's delete, so the aliasing is a hazard, not a reproduced miss. Other colos still depend on the tag purge, now capped at 24h.
+- **Tool funnel:** `PostToolUpsell` emits `post_tool_upsell_shown` (new event, registered in `server/analytics/types.ts` + `/api/analytics/event`) once per result, tracks `post_tool_upsell_clicked` (now with `placement`) before the IndexedDB handoff, and navigates even if the handoff fails. Headline per tool id; post-download highlight "Downloaded — sharpen & upscale this result 4× with AI". BackgroundRemover passes `toolId="background-remover"` (**GA4 `tool` value changes from `remove-background`**) and caps previews at `max-h-72 sm:max-h-80`. The untracked `PostToolCTA` `<a href="/?signup=1">` on tool pages is replaced by a tracked `PostToolUpsell placement="below_tool"`. Free-offer copy kept.
+- **Hygiene:** `sitemap-static.xml` `lastmod` is the constant `STATIC_SITEMAP_LASTMOD = 2026-11-28T00:00:00.000Z` (bump when static pages change). `pseo-noindex` / `locale-sitemap-handler` fixtures use a date 7 days before now, which restores the 5 failures noted on Nov 23.
+- **Verification:** RED→GREEN specs `tests/unit/seo/{opennext-cache-config,blog-revalidation,interactive-tool-upsell,tool-page-ctas,sitemap-static}`. Full `tests/unit/seo/` 168 files / 1,845 tests pass. The page-level `below_tool` upsell keeps the neutral headline "Want it sharper and bigger?" because it renders before any upload. No deploy, purge, GSC or GA4 action.
+- **Next trigger (João):** after deploy, PATCH one blog post and confirm the next ordinary GET shows the change (re-check `/blog/how-to-clear-up-a-photo`). After 7–14 days, read GA4 `post_tool_upsell_shown` / `post_tool_upsell_clicked` by `placement` and `/tools/*` `sign_up`.
+
 ## 2026-11-23
 
 ### Blog growth operator — direct canonical body link saved; public delivery still blocked
