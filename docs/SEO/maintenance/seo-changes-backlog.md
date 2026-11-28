@@ -20,6 +20,12 @@ Maintenance rules:
 - **Verification:** RED→GREEN specs `tests/unit/seo/{opennext-cache-config,blog-revalidation,interactive-tool-upsell,tool-page-ctas,sitemap-static}`. Full `tests/unit/seo/` 168 files / 1,845 tests pass. The page-level `below_tool` upsell keeps the neutral headline "Want it sharper and bigger?" because it renders before any upload. No deploy, purge, GSC or GA4 action.
 - **Next trigger (João):** after deploy, PATCH one blog post and confirm the next ordinary GET shows the change (re-check `/blog/how-to-clear-up-a-photo`). After 7–14 days, read GA4 `post_tool_upsell_shown` / `post_tool_upsell_clicked` by `placement` and `/tools/*` `sign_up`.
 
+### GA4 referral exclusions, GSC indexing requests, and sitemap/CWV check
+
+- **GA4 unwanted referrals (`G-P0G0S658L5` Version 2 live):** Published `List unwanted referrals` with `Referral domain contains` matching `accounts.google.com` and `checkout.stripe.com` (`2026-11-28`), closing the `2026-11-22` GA4 referral follow-up (`accounts.google.com.*` omitted because `contains` already matches country variants).
+- **GSC Request Indexing:** Submitted priority indexing requests in URL Inspection for `/tools/make-image-transparent`, `/alternatives/vs-iloveimg`, and `/alternatives/vs-adobe-express`; confirmed `/tools/image-cutout-tool` already recrawled `2026-11-24` post-deploy and updated `docs/SEO/maintenance/gsc-request-indexing-backlog.md`.
+- **Sitemap & Mobile CWV check (read-only):** Verified `/sitemap-static.xml` warning-free in GSC (`Success`, 15 discovered pages). Mobile CWV shows `LCP > 4s` Passed (`0` URLs), `LCP > 2.5s` Started (`194` URLs), and **`INP > 200ms` Failed (`194` URLs)** — needs a dedicated future mobile INP code-fix lane.
+
 ## 2026-11-23
 
 ### Blog growth operator — direct canonical body link saved; public delivery still blocked

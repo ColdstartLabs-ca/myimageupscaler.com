@@ -62,7 +62,7 @@ The Nov 2 pending-deployment state is superseded by normal public readback, not 
 ### Three Kings refresh — live verified, ready to request
 
 - [x] `https://myimageupscaler.com/blog/poster-size-dimensions-pixels` — **API-resolved 2026-10-05, not a manual request:** `Submitted and indexed`, successful crawl `2026-09-27T09:53:32Z` after the 2026-09-21 write, matching Google/user canonical. Normal public article now exposes the effective-PPI module; API body hash verified. Earlier public exposure is unknown: measurement conservatively starts 2026-10-05; earliest final-data verdict 2026-10-23.
-- [x] `https://myimageupscaler.com/alternatives/vs-adobe-express` — indexing requested 2026-09-04, confirmed "added to a priority crawl queue" — 2026-09-03 Three Kings refresh; production HTML and sitemap `lastmod` verified after deploy.
+- [x] `https://myimageupscaler.com/alternatives/vs-adobe-express` — indexing requested 2026-09-04, confirmed "added to a priority crawl queue" — 2026-09-03 Three Kings refresh; production HTML and sitemap `lastmod` verified after deploy. — **Requested 2026-11-28 via GSC URL Inspection UI, confirmed "URL was added to a priority crawl queue"** for the 2026-11-22 rewrite; last crawl before the request was 2026-11-21 (pre-deploy).
 - [x] `https://myimageupscaler.com/blog/photoshop-upscale-image` — **API-resolved 2026-11-19, not a manual request:** Submitted and indexed, indexing allowed, successful post-repair crawl `2026-11-19T12:24:21Z`, matching Google/user canonicals. **Reopened 2026-11-16:** content-only repair at `2026-11-16T17:37:03.466358+00:00`; authenticated GET still matches SHA256 `9d9b92103fc566f838b221d065ac527a30825f0e2212a762ad88d6a0fa0132d2`. First confirmed normal public HTML exposure **2026-11-19**: all **5/5** first-screen method jump links now resolve to real unchanged heading IDs, including repaired Neural Filters/batch/print targets; old three dead targets absent. HTTP 200 / one self-canonical / index-follow. Earlier four stale GETs are superseded, not evidence of earlier exposure. No repeat PATCH, cache-buster, purge, deployment, new measurement window or manual indexing request. Earlier indexing requested **2026-09-04**, visibly accepted in the priority crawl queue, for the Sep 3 refresh; retain that history.
 
 ### Three Kings ladder actions — request after current live HTML is verified
@@ -141,6 +141,14 @@ Keep all 33 requests unchecked until URL Inspection confirms the post-change cra
 - [x] `https://myimageupscaler.com/blog/how-to-upscale-youtube-thumbnails` — **API-resolved 2026-11-05, not a manual request:** `Submitted and indexed`, indexing allowed, successful post-rollback crawl `2026-11-03T09:37:41Z`, matching Google/user canonicals. Resolves the **Reopened 2026-10-26** rung-3 LOSS rollback: normal rendered article still omits the diagnostic proof module and retains the corrected opening, official upload guidance, guest/DPI/fidelity repairs and R2 image migration (200, one self-canonical, index/follow). Authenticated API content hash remains `05d4b6fc56e336a85ac7d9e93e450c6cbf9d21f61499aaea77e25cdcbd3177fe`, updated_at `2026-10-26T16:23:25.345793+00:00`. Prior Oct 5 write was API-resolved Oct 8; the Oct 24 crawl previously reported was pre-rollback. Native browser timed out twice; no manual request claimed, new edit or experiment reset. Cooling-off Oct 27–Nov 9; earliest final-data verdict **2026-11-13**.
 - [x] `https://myimageupscaler.com/blog/image-upscaler-8x`
 - [x] `https://myimageupscaler.com/blog/photo-restoration-program` — 2026-09-10 regression rollback removed the failed comparison expansion while retaining truthful metadata and credit copy; request indexing after live HTML exposes the repair. — **API-resolved 2026-11-13, not a manual request:** Submitted and indexed, last crawl 2026-11-06T05:02:24Z.
+
+### Nov 22 rewritten pages — GSC UI check 2026-11-28
+
+- [x] `https://myimageupscaler.com/tools/make-image-transparent` — **Requested 2026-11-28 via GSC URL Inspection UI, confirmed "URL was added to a priority crawl queue".** Last crawl before the request: 2026-11-19 (pre-deploy).
+- [x] `https://myimageupscaler.com/alternatives/vs-iloveimg` — **Requested 2026-11-28 via GSC URL Inspection UI, confirmed "URL was added to a priority crawl queue".** Last crawl before the request: 2026-11-14 (pre-deploy).
+- [x] `https://myimageupscaler.com/tools/image-cutout-tool` — **UI-resolved 2026-11-28, not a manual request:** URL is on Google, page indexed, last crawl 2026-11-24 (after the 2026-11-22 deploy). No request needed.
+
+`/sitemap-static.xml` (checked 2026-11-28): GSC shows "Sitemap processed successfully", last read 2026-11-18, 15 discovered pages, no warning.
 
 ## Completed
 
