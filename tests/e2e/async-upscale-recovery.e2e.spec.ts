@@ -138,4 +138,45 @@ test.describe('Async upscale recovery', () => {
     expect(calls.admissionPosts).toHaveLength(0);
     expect(calls.outputPosts).toHaveLength(1);
   });
+
+  test('shows a streamed opaque result without a checkerboard and saves it as a file upload', async ({
+    page,
+  }) => {
+    await preparePage(page);
+    await mockDurableJob(page);
+    // Force the optional WebP optimization to fail, as full-size decodes can.
+    await page.addInitScript(() => {
+      window.createImageBitmap = () => Promise.reject(new Error('decode failed'));
+    });
+    const galleryPosts: Array<{ contentType: string; body: string }> = [];
+    await page.route('**/api/gallery', async route => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.continue();
+      galleryPosts.push({
+        contentType: request.headers()['content-type'] ?? '',
+        body: request.postDataBuffer()?.toString('latin1') ?? '',
+      });
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { id: 'saved-1' },
+          usage: { current_count: 1, max_allowed: 10 },
+        }),
+      });
+    });
+
+    await page.goto('/workspace');
+    const enhanced = page.locator('img[alt="Enhanced image result"]');
+    await expect(enhanced).toBeVisible();
+    await expect(enhanced).toHaveAttribute('src', /^blob:/);
+    await expect(enhanced.locator('xpath=..')).not.toHaveClass(/bg-checkerboard/);
+    await page.screenshot({ path: test.info().outputPath('opaque-blob-result.png') });
+
+    await page.locator('[data-driver="save-gallery-button"]').click();
+    await expect.poll(() => galleryPosts.length).toBe(1);
+    expect(galleryPosts[0].contentType).toContain('multipart/form-data');
+    expect(galleryPosts[0].body).not.toContain('blob:');
+  });
 });

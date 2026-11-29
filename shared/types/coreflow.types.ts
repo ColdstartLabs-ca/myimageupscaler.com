@@ -553,6 +553,8 @@ export interface IBatchItem {
   error?: string;
   /** True when the durable job needs an explicit authoritative status check. */
   asyncStatusCheckAvailable?: boolean;
+  /** True only for results that are intentionally transparent (background removal). */
+  hasTransparency?: boolean;
 }
 
 export interface IProcessedImage {

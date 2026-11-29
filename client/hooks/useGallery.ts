@@ -4,7 +4,7 @@ import { useState, useCallback } from 'react';
 import { useToastStore } from '@client/store/toastStore';
 import { analytics } from '@client/analytics/analyticsClient';
 import { createClient } from '@shared/utils/supabase/client';
-import { GALLERY_QUERY_CONFIG } from '@shared/config/gallery.config';
+import { GALLERY_QUERY_CONFIG, GALLERY_STORAGE_CONFIG } from '@shared/config/gallery.config';
 import type {
   IGalleryStats,
   IGalleryListResponse,
@@ -161,6 +161,47 @@ function getImageFetchUrlForConversion(imageUrl: string): string {
   }
 
   return imageUrl;
+}
+
+/** A save failure with a bounded stage/reason safe for telemetry. */
+class GallerySaveError extends Error {
+  constructor(
+    message: string,
+    readonly stage: 'payload_validation' | 'upload',
+    readonly reason: 'file_too_large' | 'unsupported_file_type' | 'server_rejected'
+  ) {
+    super(message);
+  }
+}
+
+function isRemoteImageUrl(imageUrl: string): boolean {
+  return /^https?:\/\//i.test(imageUrl);
+}
+
+/**
+ * Browser-held results (blob:/data:) cannot use the JSON remote-URL contract,
+ * so the fallback uploads the original bytes instead of the optimized WebP.
+ */
+async function readOriginalImageFile(imageUrl: string, filename: string): Promise<File> {
+  const blob = await (await fetch(imageUrl)).blob();
+  const mime = blob.type.split(';')[0].trim().toLowerCase();
+  if (!(GALLERY_STORAGE_CONFIG.allowedMimeTypes as readonly string[]).includes(mime)) {
+    throw new GallerySaveError(
+      'This image type cannot be saved to Gallery. Download it instead.',
+      'payload_validation',
+      'unsupported_file_type'
+    );
+  }
+  if (blob.size > GALLERY_STORAGE_CONFIG.maxFileSizeBytes) {
+    const limitMb = Math.round(GALLERY_STORAGE_CONFIG.maxFileSizeBytes / 1024 / 1024);
+    throw new GallerySaveError(
+      `This image is larger than the ${limitMb} MB Gallery limit. Download it instead.`,
+      'payload_validation',
+      'file_too_large'
+    );
+  }
+  const baseName = filename.replace(/\.[^.]+$/, '') || 'image';
+  return new File([blob], `${baseName}.${mime.split('/')[1]}`, { type: mime });
 }
 
 async function canvasToWebpBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -350,27 +391,30 @@ export function useGallery(): IUseGalleryReturn {
       try {
         const authHeaders = await getAuthHeaders();
         let response: Response;
-
-        try {
-          const converted = await convertImageUrlToWebpFile(input.imageUrl, input.filename);
+        const uploadFile = (file: File, width?: number, height?: number) => {
           const formData = new FormData();
-          formData.append('file', converted.file);
-          formData.append('filename', converted.file.name);
-          formData.append('width', converted.width.toString());
-          formData.append('height', converted.height.toString());
+          formData.append('file', file);
+          formData.append('filename', file.name);
+          if (width) formData.append('width', width.toString());
+          if (height) formData.append('height', height.toString());
           if (input.modelUsed) formData.append('modelUsed', input.modelUsed);
           if (input.processingMode) formData.append('processingMode', input.processingMode);
+          return fetch('/api/gallery', { method: 'POST', headers: authHeaders, body: formData });
+        };
 
-          response = await fetch('/api/gallery', {
-            method: 'POST',
-            headers: authHeaders,
-            body: formData,
-          });
+        let converted: Awaited<ReturnType<typeof convertImageUrlToWebpFile>> | undefined;
+        try {
+          converted = await convertImageUrlToWebpFile(input.imageUrl, input.filename);
         } catch (conversionError) {
-          console.warn(
-            '[useGallery] WebP conversion failed, falling back to URL save:',
-            conversionError
-          );
+          console.warn('[useGallery] WebP conversion failed, saving original:', conversionError);
+        }
+
+        if (converted) {
+          response = await uploadFile(converted.file, converted.width, converted.height);
+        } else if (!isRemoteImageUrl(input.imageUrl)) {
+          const original = await readOriginalImageFile(input.imageUrl, input.filename);
+          response = await uploadFile(original, input.width, input.height);
+        } else {
           response = await fetch('/api/gallery', {
             method: 'POST',
             headers: {
@@ -422,7 +466,11 @@ export function useGallery(): IUseGalleryReturn {
             return false;
           }
 
-          throw new Error(getApiErrorMessage(data, 'Failed to save image'));
+          throw new GallerySaveError(
+            getApiErrorMessage(data, 'Failed to save image'),
+            'upload',
+            'server_rejected'
+          );
         }
 
         // Update usage stats from response (API returns { success, data, usage })
@@ -457,6 +505,10 @@ export function useGallery(): IUseGalleryReturn {
         const errorMessage = err instanceof Error ? err.message : 'Failed to save image';
         setError(errorMessage);
         console.error('[useGallery] Error saving image:', err);
+        analytics.track('gallery_save_failed', {
+          stage: err instanceof GallerySaveError ? err.stage : 'upload',
+          reason: err instanceof GallerySaveError ? err.reason : 'request_failed',
+        });
 
         showToast({
           message: errorMessage,

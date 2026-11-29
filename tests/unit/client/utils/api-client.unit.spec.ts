@@ -921,4 +921,23 @@ describe('upscale API response handling', () => {
       );
     });
   });
+
+  it('marks client-side background removal results as intentionally transparent', async () => {
+    vi.doMock('@/client/utils/bg-removal', () => ({
+      processBackgroundRemoval: vi.fn(async () => ({
+        imageUrl: 'blob:https://app.test/cutout',
+        creditsUsed: 1,
+      })),
+    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(Response.json({ creditsRemaining: 9, creditsUsed: 1 }))
+    );
+    const file = new File([new Uint8Array([1])], 'cutout.png', { type: 'image/png' });
+
+    const result = await processImage(file, { ...config, qualityTier: 'bg-removal' }, vi.fn());
+
+    expect(result.hasTransparency).toBe(true);
+    vi.doUnmock('@/client/utils/bg-removal');
+  });
 });

@@ -296,6 +296,7 @@ export const PreviewArea: React.FC<IPreviewAreaProps> = ({
             }
             isSavingToGallery={savingGalleryItemId === activeItem.id}
             isSavedToGallery={savedGalleryItemIds?.has(activeItem.id) ?? false}
+            hasTransparency={activeItem.hasTransparency === true}
           />
 
           {/* Waiting for next batch item overlay */}

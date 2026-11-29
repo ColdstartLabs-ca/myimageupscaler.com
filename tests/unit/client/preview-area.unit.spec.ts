@@ -48,8 +48,12 @@ vi.mock('@client/components/ui/Button', () => ({
 }));
 
 // Mock ImageComparison component
+const imageComparisonProps = vi.fn();
 vi.mock('@client/components/features/image-processing/ImageComparison', () => ({
-  default: () => null,
+  default: (props: Record<string, unknown>) => {
+    imageComparisonProps(props);
+    return null;
+  },
 }));
 
 describe('PreviewArea', () => {
@@ -130,5 +134,32 @@ describe('PreviewArea', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
     expect(onCheckStatus).toHaveBeenCalledWith(item);
+  });
+
+  it.each([
+    ['an opaque server upscale', undefined, false],
+    ['an explicitly transparent background removal', true, true],
+  ])('passes the completed item transparency for %s', async (_label, itemFlag, expected) => {
+    const { PreviewArea } = await import('@/client/components/features/workspace/PreviewArea');
+    render(
+      createElement(PreviewArea, {
+        activeItem: {
+          id: 'item-1',
+          file: null,
+          fileName: 'photo.jpg',
+          previewUrl: 'blob:https://example.com/before',
+          processedUrl: 'blob:https://example.com/after',
+          status: 'COMPLETED',
+          progress: 100,
+          ...(itemFlag === undefined ? {} : { hasTransparency: itemFlag }),
+        } as never,
+        onDownload: vi.fn(),
+        onRetry: vi.fn(),
+      })
+    );
+
+    expect(imageComparisonProps).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hasTransparency: expected })
+    );
   });
 });
