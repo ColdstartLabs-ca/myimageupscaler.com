@@ -15,7 +15,7 @@ interface IImageComparisonProps {
   onSaveToGallery?: (dimensions?: IImageDimensions) => void;
   isSavingToGallery?: boolean;
   isSavedToGallery?: boolean;
-  /** Whether the after image has transparency (e.g., from bg-removal). Auto-detected from blob: URLs if not provided. */
+  /** Whether the after image is intentionally transparent (e.g., bg-removal). Defaults to opaque. */
   hasTransparency?: boolean;
   /** Scale factor applied to the image (e.g., 2, 4, 8). Used for analytics tracking. */
   upscaleFactor?: number;
@@ -46,9 +46,9 @@ export const ImageComparison: React.FC<IImageComparisonProps> = ({
   const comparisonStartTimeRef = useRef<number | null>(null);
   const hasTrackedViewRef = useRef(false);
 
-  // Auto-detect transparency from blob URL if not explicitly provided
-  // Blob URLs indicate client-side processing (e.g., bg-removal) which produces transparent PNGs
-  const showTransparency = hasTransparency ?? afterUrl.startsWith('blob:');
+  // Server upscales are also streamed into blob: URLs, so the URL scheme says
+  // nothing about alpha. Only an explicit per-result flag shows the checkerboard.
+  const showTransparency = hasTransparency === true;
 
   // Start the comparison timer on mount so we can measure time-to-interaction
   // This must happen before any mousedown to make the >1s threshold meaningful

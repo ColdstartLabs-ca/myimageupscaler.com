@@ -582,6 +582,8 @@ export interface IProcessImageResult {
   modelDisplayName?: string;
   /** The source exceeded the selected model's size limit, so a tiled model ran instead */
   dimensionPreservingFallback?: boolean;
+  /** True only when the result is intentionally transparent (background removal). */
+  hasTransparency?: boolean;
 }
 
 /**
@@ -707,6 +709,7 @@ export const processImage = async (
         imageData: undefined,
         creditsRemaining: deductData.creditsRemaining,
         creditsUsed: deductData.creditsUsed,
+        hasTransparency: true,
       };
     }
 

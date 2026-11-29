@@ -1,6 +1,6 @@
 /**
  * Unit tests for ImageComparison component
- * Tests transparency detection and checkerboard background handling
+ * Tests explicit transparency and checkerboard background handling
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -19,6 +19,11 @@ vi.mock('lucide-react', () => ({
 
 vi.mock('next-intl', () => ({
   useTranslations: () => (key: string) => key,
+}));
+
+const trackMock = vi.fn();
+vi.mock('@client/analytics/analyticsClient', () => ({
+  analytics: { track: (...args: unknown[]) => trackMock(...args) },
 }));
 
 // Mock Button component
@@ -51,22 +56,28 @@ describe('ImageComparison', () => {
   });
 
   describe('transparency handling', () => {
-    it('should detect blob URLs as having transparency', async () => {
+    // The enhanced image's own wrapper carries the transparency treatment. The
+    // outer frame always has a checkerboard that the opaque surface covers.
+    const enhancedLayer = (container: HTMLElement) =>
+      container.querySelector('img[alt="Enhanced image result"]')!.parentElement!;
+
+    it('does not treat an opaque result delivered as a blob: URL as transparent', async () => {
       const { ImageComparison } =
         await import('@/client/components/features/image-processing/ImageComparison');
 
       const { container } = render(
         <ImageComparison
-          beforeUrl="https://example.com/before.jpg"
+          beforeUrl="blob:https://example.com/before"
           afterUrl="blob:https://example.com/abc123"
           onDownload={() => {}}
         />
       );
 
-      // The component should apply bg-checkerboard when showTransparency is true
-      // Look for the bg-checkerboard class in the container
-      const checkerboardElements = container.querySelectorAll('.bg-checkerboard');
-      expect(checkerboardElements.length).toBeGreaterThan(0);
+      // API-backed upscales are streamed into blob: URLs; the URL scheme says
+      // nothing about alpha, so no checkerboard may be painted behind them.
+      expect(enhancedLayer(container).className).not.toContain('bg-checkerboard');
+      expect(enhancedLayer(container).parentElement!.className).toContain('bg-surface-light');
+      expect(trackMock).toHaveBeenCalledWith('image_preview_viewed', { hasTransparency: false });
     });
 
     it('should not apply checkerboard for regular URLs when hasTransparency is false', async () => {
@@ -100,9 +111,7 @@ describe('ImageComparison', () => {
         />
       );
 
-      // The component should apply bg-checkerboard when hasTransparency is true
-      const checkerboardElements = container.querySelectorAll('.bg-checkerboard');
-      expect(checkerboardElements.length).toBeGreaterThan(0);
+      expect(enhancedLayer(container).className).toContain('bg-checkerboard');
     });
 
     it('should export ImageComparison component', async () => {

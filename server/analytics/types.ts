@@ -873,6 +873,7 @@ export type IAnalyticsEventName =
   | 'gallery_page_viewed'
   | 'gallery_upgrade_clicked'
   | 'gallery_save_initiated'
+  | 'gallery_save_failed'
   | 'gallery_image_viewed'
   | 'gallery_image_downloaded'
   // Amplitude identity events (server-side only)

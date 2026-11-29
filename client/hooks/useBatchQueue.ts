@@ -387,6 +387,7 @@ export const useBatchQueue = (): IUseBatchQueueReturn => {
             updateItemStatus(itemId, {
               status: ProcessingStatus.COMPLETED,
               processedUrl: result.imageUrl || result.imageData || '',
+              hasTransparency: false,
               progress: 100,
               stage: undefined,
               error: undefined,
@@ -705,6 +706,7 @@ export const useBatchQueue = (): IUseBatchQueueReturn => {
       updateItemStatus(item.id, {
         status: ProcessingStatus.COMPLETED,
         processedUrl: result.imageUrl || result.imageData || '',
+        hasTransparency: result.hasTransparency === true,
         progress: 100,
         stage: undefined, // Clear stage on completion
         asyncJobId: undefined,
