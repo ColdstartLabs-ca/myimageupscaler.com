@@ -16,6 +16,21 @@ describe('indexing backlog state', () => {
     expect(new Set(urls).size).toBe(urls.length);
   });
 
+  it('queues the November 30 format-guide repair once, only after normal public exposure', () => {
+    const matches = rowFor('best-high-resolution-image-format');
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatch(/^- \[ \]/);
+    expect(matches[0]).toContain('2026-11-30T17:37:01.552252+00:00');
+    expect(matches[0]).toContain(
+      '51f89430a0fc96c983df0f67d8536ee97b82d3dd4c77edfd192531959dd6c25c'
+    );
+    expect(matches[0]).toContain('old body href 0 / direct followed owner link 1');
+    expect(matches[0]).toContain('2026-11-26T10:14:36Z');
+    expect(matches[0]).toContain('not a manual request');
+    expect(matches[0]).toContain('2026-12-03');
+    expect(matches[0]).toContain('2026-12-18');
+  });
+
   it('records the accepted October 12 UI requests without duplicating earlier requests', () => {
     for (const slug of [
       'best-free-ai-image-upscaler-2026-tested-compared',

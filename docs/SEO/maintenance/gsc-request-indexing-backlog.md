@@ -12,6 +12,10 @@ Note: On 2026-06-12, `https://myimageupscaler.com/sitemap.xml` and `https://myim
 
 ## Pending
 
+### Format guide → canonical print workflow — live verified 2026-11-30
+
+- [ ] `https://myimageupscaler.com/blog/best-high-resolution-image-format` — **Request indexing; not a manual request yet.** Content-only repair replaces the single `/blog/best-file-type-for-printing-photos` (308) link with `/blog/upscale-image-for-print-300-dpi-guide`, updating just its sentence/anchor to match the destination's pixel-dimension workflow. PATCH/authenticated GET at `2026-11-30T17:37:01.552252+00:00`, body SHA256 `51f89430a0fc96c983df0f67d8536ee97b82d3dd4c77edfd192531959dd6c25c`. First ordinary public GET verified `2026-11-30T17:37:23.992933+00:00`: 200 / one self-canonical / index-follow; old body href 0 / direct followed owner link 1. Pre-write inspection: Submitted and indexed, allowed/successful/matching canonicals, crawl `2026-11-26T10:14:36Z` does not resolve this new write. Owner already indexed, crawl `2026-11-24T14:31:32Z`; do not duplicate its completed request. Browser redirected to the unauthenticated GSC about page; no UI request claimed. Inspect for a successful post-write crawl **2026-12-03**, resolve in place only with qualifying crawl or accepted UI evidence. Measure Dec 1–14, earliest conservative final-data readback **2026-12-18**; escalate only a ≥30% click loss with stable demand/rank, not a raw low-volume fluctuation. Source helper/tests commit `b7f1a613`. Queue: **1 pending / 147 unique URLs**; older checked rows and Topaz Dec 7 / TikTok Dec 11 gates unchanged.
+
 > **2026-11-13:** daily Request-indexing quota reached after 11 accepted; continue with the unchecked rows on the next day.
 
 ### Sitemap/noindex submission cleanup — live reconciled and resubmitted 2026-11-16

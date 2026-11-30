@@ -1,5 +1,14 @@
 # Blog Changelog
 
+## 2026-11-30
+
+### Repair: format guide links directly to the canonical print workflow — live verified
+
+**Affected:** best-high-resolution-image-format → upscale-image-for-print-300-dpi-guide
+**Why:** The Nov 23 backlog explicitly left this consolidation hop unresolved. Normal public GET confirmed the old `best-file-type-for-printing-photos` body link now returns 308 to the existing 300-DPI guide; source/owner are indexed, self-canonical, indexable 200s. Fresh final GSC Oct 31–Nov 27: source 2 clicks / 1,955 impressions / position 8.18; owner 14 / 1,063 / 6.96. GA4 Nov 2–29 organic pagePath sessions: source 7→6, owner 37→27 (key events are not signups). Source last changed Sep 18, manifest KEEP, no active experiment; no title/meta or guarded-owner rewrite.
+**Changes:** Replaced one link-support sentence with `The [300 DPI print preparation guide](https://myimageupscaler.com/blog/upscale-image-for-print-300-dpi-guide) explains how to calculate required pixel dimensions before enlarging an image.` Anchor/context now match the surviving destination. Only content/updated_at changed. Fresh `backups/backup_2026-11-30_10-34-11.{schema,data}.sql.gz` passed export/test extraction, `yarn db:backups` and `gzip -t` before PATCH at `2026-11-30T17:37:01.552252+00:00`. Authenticated GET exactly matches SHA256 `51f89430a0fc96c983df0f67d8536ee97b82d3dd4c77edfd192531959dd6c25c`; inverse sentence replacement reproduces original `4dcf90024132723637e94769ec0335524bb939a6ff3389a048a07d9751f09be8`. Helper/test commit `b7f1a613`; rejects concurrent/unreviewed/partial edits, idempotent after repair.
+**Delivery/next:** The first ordinary public GET at `17:37:23.992933Z` exposes exactly one followed direct body link and zero retired hrefs, 200 / one self-canonical / index-follow. This removes one redirect hop, not proof of traffic lift or global cache propagation. No Worker deploy/push or additional purge. Added the previously absent source indexing row once; GSC browser has no signed-in session, no request claimed. Pre-write source crawl Nov 26 cannot close this write. Crawl follow-up **Dec 3**; measure Dec 1–14, earliest final-data review **Dec 18**. Respect freeze, Topaz Dec 7 and TikTok Dec 11; clear-photo Nov 28 accepted request remains closed. Canonical SEO backlog holds final test counts and queue state.
+
 ## 2026-11-23
 
 ### Repair: clear-photo body link points directly to the consolidated owner; public delivery HOLD
