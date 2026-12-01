@@ -35,6 +35,15 @@ step_deploy() {
     fi
     log_success "Main worker deployed"
 
+    # Prune old build caches only after the new Worker is live, keeping the current build
+    # plus one previous build for rollback.
+    log_info "Pruning stale incremental cache builds..."
+    if npx tsx scripts/deploy/prune-r2-cache.ts; then
+        log_success "Stale incremental cache builds pruned"
+    else
+        log_warn "Incremental cache prune failed (non-blocking)"
+    fi
+
     # Cron worker
     if [[ -d "workers/cron" ]]; then
         log_info "Deploying cron worker..."
