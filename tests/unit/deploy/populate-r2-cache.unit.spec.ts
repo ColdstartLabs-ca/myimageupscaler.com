@@ -168,6 +168,9 @@ describe('cache credential scope', () => {
     );
     vi.spyOn(process, 'cwd').mockReturnValue(fixture);
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'a'.repeat(32));
+    vi.stubEnv('R2_CACHE_ACCESS_KEY_ID', '');
+    vi.stubEnv('R2_CACHE_SECRET_ACCESS_KEY', '');
+    vi.stubEnv('NEXT_INC_CACHE_R2_PREFIX', '');
     vi.stubEnv('R2_ACCESS_KEY_ID', 'media-key');
     vi.stubEnv('R2_SECRET_ACCESS_KEY', 'media-secret');
     vi.stubEnv('CLOUDFLARE_API_TOKEN', 'worker-only-token');
