@@ -13,7 +13,7 @@ const targets = path.join(dir, 'targets.json');
 writeFileSync(
   stub,
   `globalThis.fetch = async (url, opts = {}) => {
-  process.stderr.write('[stub] ' + url + '\\n');
+  process.stderr.write('[stub] ' + Date.now() + ' ' + url + '\\n');
   const mode = process.env.STUB_MODE;
   if (mode === 'hang') {
     return new Promise((_resolve, reject) => {
@@ -29,6 +29,15 @@ writeFileSync(
   if (mode === 'envelope') return new Response(JSON.stringify({ message: 'Forbidden', error: 403 }), { status: 200 });
   if (mode === 'emptyobj') return new Response('{}', { status: 200 });
   if (mode === 'badjson') return new Response('<html>blocked</html>', { status: 200 });
+  if (mode === 'ratelimited') {
+    globalThis.__calls = (globalThis.__calls || 0) + 1;
+    if (globalThis.__calls === 1) {
+      const raw = process.env.STUB_RETRY_AFTER || '';
+      const value = raw.startsWith('date+') ? new Date(Date.now() + Number(raw.slice(5)) * 1000).toUTCString() : raw;
+      return new Response('slow down', { status: 429, headers: { 'retry-after': value } });
+    }
+    return new Response(JSON.stringify({ kind: 'Listing', data: { children: [] } }), { status: 200 });
+  }
   if (mode === 'flaky') {
     globalThis.__calls = (globalThis.__calls || 0) + 1;
     if (globalThis.__calls === 1) return new Response('slow down', { status: 429 });
@@ -45,7 +54,7 @@ writeFileSync(
   })
 );
 
-function run(mode: string, extra: string[] = [], status = '403', targetsFile = targets) {
+function run(mode: string, extra: string[] = [], status = '403', targetsFile = targets, retryAfter = '') {
   const output = path.join(dir, `${mode}-${status}.json`);
   const res = spawnSync(
     process.execPath,
@@ -60,9 +69,10 @@ function run(mode: string, extra: string[] = [], status = '403', targetsFile = t
       `--output=${output}`,
       ...extra,
     ],
-    { encoding: 'utf8', timeout: 15000, env: { ...process.env, STUB_MODE: mode, STUB_STATUS: status } }
+    { encoding: 'utf8', timeout: 15000, env: { ...process.env, STUB_MODE: mode, STUB_STATUS: status, STUB_RETRY_AFTER: retryAfter } }
   );
   const fetches = (res.stderr.match(/^\[stub\]/gm) || []).length;
+  const fetchTimes = [...res.stderr.matchAll(/^\[stub\] (\d+) /gm)].map(m => Number(m[1]));
   let meta: Record<string, any> = {};
   let opportunities: unknown[] = [];
   try {
@@ -72,7 +82,7 @@ function run(mode: string, extra: string[] = [], status = '403', targetsFile = t
   } catch {
     /* export missing: assertions below fail */
   }
-  return { code: res.status, fetches, meta, opportunities, stderr: res.stderr };
+  return { code: res.status, fetches, fetchTimes, meta, opportunities, stderr: res.stderr };
 }
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -138,6 +148,28 @@ describe('reddit-discover source status', () => {
     expect(r.meta.sourceStatus.ok).toBe(1);
     expect(r.meta.sourceStatus.failures).toEqual([]);
     expect(r.meta.sourceStatus.retried.map((a: { status: number }) => a.status)).toEqual([429]);
+  });
+
+  it.each([
+    ['delta-seconds', '120'],
+    ['HTTP-date', 'date+120'],
+  ])('fails closed without an early retry when %s Retry-After exceeds the wait budget', (_kind, retryAfter) => {
+    const r = run('ratelimited', ['--max-retries=1', '--request-timeout-ms=200'], '403', targets, retryAfter);
+    expect(r.fetches).toBe(1);
+    expect(r.code).toBe(2);
+    const failure = r.meta.sourceStatus.failures[0];
+    expect(failure.status).toBe(429);
+    expect(failure.detail).toBe('retry_after_exceeds_budget');
+    expect(failure.retryAfterMs).toBeGreaterThan(100000);
+    expect(r.meta.sourceStatus.retried).toEqual([]);
+  });
+
+  it('waits the full Retry-After even when it is longer than the request timeout', () => {
+    const r = run('ratelimited', ['--max-retries=1', '--request-timeout-ms=200'], '403', targets, '1');
+    expect(r.code).toBe(0);
+    expect(r.fetches).toBe(2);
+    expect(r.fetchTimes[1] - r.fetchTimes[0]).toBeGreaterThanOrEqual(950);
+    expect(r.meta.sourceStatus.retried[0].status).toBe(429);
   });
 
   it('reports zero searched queries as no_queries input, not source unavailability', () => {

@@ -43,6 +43,8 @@ Options:
   --delay-ms=1500                  Delay between Reddit requests
   --max-retries=2                  Retries for 429/5xx responses (0 disables)
   --request-timeout-ms=20000       Abort a stalled Reddit request after this many ms
+  --max-retry-wait-ms=30000        Longest server-requested wait (Retry-After) honored before a retry;
+                                   a longer wait fails the request as rate-limited without retrying
 
 Exit codes: 0 ok (meta.discoveryStatus ok|candidates), 1 error,
   2 source_unavailable (no valid Reddit Listing received), 3 no_queries.
@@ -69,6 +71,7 @@ function parseArgs() {
     delayMs: 1500,
     maxRetries: 2,
     requestTimeoutMs: 20000,
+    maxRetryWaitMs: 30000,
     dryRun: false,
   };
 
@@ -92,6 +95,7 @@ function parseArgs() {
     else if (arg.startsWith("--delay-ms=")) out.delayMs = nonNegative(value(arg), out.delayMs);
     else if (arg.startsWith("--max-retries=")) out.maxRetries = nonNegative(value(arg), out.maxRetries);
     else if (arg.startsWith("--request-timeout-ms=")) out.requestTimeoutMs = nonNegative(value(arg), out.requestTimeoutMs) || out.requestTimeoutMs;
+    else if (arg.startsWith("--max-retry-wait-ms=")) out.maxRetryWaitMs = nonNegative(value(arg), out.maxRetryWaitMs);
     else if (arg === "--dry-run") out.dryRun = true;
   }
 
@@ -105,6 +109,15 @@ function parseArgs() {
 
 function value(arg) {
   return arg.split("=").slice(1).join("=");
+}
+
+// Retry-After is delta-seconds or an HTTP-date; returns ms, or null when absent/unparseable.
+function retryAfterMs(header) {
+  if (header == null || String(header).trim() === "") return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
 }
 
 function nonNegative(raw, fallback) {
@@ -350,7 +363,7 @@ function buildQueries(target, limit) {
 const sourceStatus = { requests: 0, ok: 0, failures: [], retried: [] };
 
 async function fetchRedditSearch(query, args) {
-  const { subreddits, threadsPerQuery, delayMs, maxRetries, requestTimeoutMs } = args;
+  const { subreddits, threadsPerQuery, delayMs, maxRetries, requestTimeoutMs, maxRetryWaitMs } = args;
   const targets = subreddits.length ? subreddits.map(s => `/r/${s}/search.json`) : ["/search.json"];
   const rows = [];
 
@@ -382,10 +395,17 @@ async function fetchRedditSearch(query, args) {
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           if ((status === 429 || status >= 500) && attempt < maxRetries) {
-            const retryAfter = Number(res.headers.get("retry-after") || 0);
-            const waitMs = Math.min(retryAfter ? retryAfter * 1000 : delayMs * (attempt + 3), requestTimeoutMs);
+            // The server's Retry-After is honored in full, never shortened; too long fails closed.
+            const serverWaitMs = retryAfterMs(res.headers.get("retry-after"));
+            const waitMs = serverWaitMs ?? delayMs * (attempt + 3);
+            if (waitMs > maxRetryWaitMs) {
+              const tooLong = new Error(`HTTP ${status}; Retry-After ${waitMs}ms exceeds --max-retry-wait-ms=${maxRetryWaitMs}; not retried`);
+              tooLong.detail = "retry_after_exceeds_budget";
+              tooLong.retryAfterMs = waitMs;
+              throw tooLong;
+            }
             console.error(`[reddit] ${status}; retrying in ${waitMs}ms for ${url}`);
-            sourceStatus.retried.push({ url, attempt, status, at: new Date().toISOString() });
+            sourceStatus.retried.push({ url, attempt, status, waitMs, at: new Date().toISOString() });
             await sleep(waitMs);
             continue;
           }
@@ -410,8 +430,9 @@ async function fetchRedditSearch(query, args) {
           sourceStatus.retried.push({ url, attempt, status: failure, at: new Date().toISOString() });
           continue;
         }
-        sourceStatus.failures.push({ url, status: failure, at: new Date().toISOString() });
-        console.error(`[reddit] ${failure} for ${url}`);
+        const why = err.detail ? { detail: err.detail, retryAfterMs: err.retryAfterMs } : {};
+        sourceStatus.failures.push({ url, status: failure, ...why, at: new Date().toISOString() });
+        console.error(`[reddit] ${failure} for ${url}${err.detail ? ` (${err.message})` : ""}`);
         break;
       }
       sourceStatus.ok += 1;
