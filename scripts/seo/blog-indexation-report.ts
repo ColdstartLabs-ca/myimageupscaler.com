@@ -60,20 +60,12 @@ export const BLOG_INDEXATION_BASELINE_URLS = [
 ] as const;
 export const BLOG_INDEXATION_BASELINE_URL_COUNT = BLOG_INDEXATION_BASELINE_URLS.length;
 export const HISTORICAL_BASELINE_NOT_CURRENTLY_PUBLISHED_SLUGS = [
-  'enhance-pictures-in-photoshop',
   'jpg-vs-png-quality',
   'how-to-upscale-avif-tiff-bmp-image-formats',
   'image-enlarger-vs-image-upscaler',
-  'how-to-fix-resolution',
-  'picture-to-oil-painting-convert',
   'remove-noise-in-photoshop',
-  'best-video-upscaler',
-  'ai-quality-enhancer',
   'what-is-8k-image-resolution',
-  'noise-reduction-in-images',
   'ai-image-extender',
-  'how-to-enhance-a-picture-in-photoshop',
-  'what-is-denoising',
   'image-out-of-focus',
   'enhance-picture-quality-ai',
   'reduce-image-noise',

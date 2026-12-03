@@ -2,7 +2,8 @@
  * 2026-12 marketing turnaround prune waves
  * (docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md, Section 5).
  *
- * Wave 0 (3 off-topic noindex) + Wave 1 (26 zero-click 301s, 20 noindex) must be
+ * Wave 0 (3 off-topic noindex) + Wave 1 (26 zero-click 301s, 20 noindex) + Wave 2
+ * (32 one-to-two-click 301s, 28 zero-conversion noindex) must be
  * blocked from sitemaps/lists, 301 in both plain and locale form, never chain,
  * never overlap the 2026-11-21 consolidation and never touch the 41 protected
  * winners or the experiment-locked posts.
@@ -86,10 +87,10 @@ function loadNextRedirects(): IRedirect[] {
 const waveSlugs = [...Object.keys(waves.redirects), ...waves.noindex];
 
 describe('blog turnaround waves file', () => {
-  it('carries Wave 0 + Wave 1: 26 redirects and 23 noindex slugs, sorted and unique', () => {
+  it('carries Wave 0-2: 58 redirects and 51 noindex slugs, sorted and unique', () => {
     expect(waves.source).toBe('docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md');
-    expect(Object.keys(waves.redirects)).toHaveLength(26);
-    expect(waves.noindex).toHaveLength(23);
+    expect(Object.keys(waves.redirects)).toHaveLength(58);
+    expect(waves.noindex).toHaveLength(51);
     expect(Object.keys(waves.redirects)).toEqual([...Object.keys(waves.redirects)].sort());
     expect(waves.noindex).toEqual([...waves.noindex].sort());
     expect(new Set(waveSlugs).size).toBe(waveSlugs.length);
@@ -160,7 +161,7 @@ describe('blog turnaround waves blocking and robots', () => {
     }
   });
 
-  it('noindexes Wave 0/1 noindex slugs and leaves protected winners indexable', () => {
+  it('noindexes Wave 0-2 noindex slugs and leaves protected winners indexable', () => {
     for (const slug of waves.noindex) expect(isNoindexBlogSlug(slug), slug).toBe(true);
     for (const slug of PROTECTED_WINNERS) expect(isNoindexBlogSlug(slug), slug).toBe(false);
   });

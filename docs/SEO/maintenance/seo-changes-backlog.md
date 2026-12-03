@@ -12,6 +12,13 @@ Maintenance rules:
 
 ## 2026-12-03
 
+### Marketing turnaround — Wave 2 prune shipped early (owner call)
+
+- **What:** 32 one-to-two-click posts 301 (plain + locale) to 6 live owners + `/tools/remove-bg`; 28 two-to-nine-click, zero-conversion posts `noindex, follow` and out of sitemaps/lists. Source: PRD Section 5.3/5.4 Wave 2 rows → `shared/constants/blog-turnaround-waves.json` (now 58 redirects / 51 noindex). All 60 slugs verified `published` on prod; 0 overlap with the 41 winners, the locked format guide or the Nov 21 consolidation; 0 redirect chains. Config-only: no post bodies edited (guardrail 4).
+- **Why early:** João decided on Dec 3 to skip the Dec 18 gate for Wave 2 (~160 clicks/180d, 0 conversions at stake). Trade-off: the Dec 18 stop-loss now reads Waves 1+2 together.
+- **Tests:** `blog-turnaround-waves.unit.spec.ts` red→green on the new counts; `blog-indexation-report` drops 8 now-blocked baseline slugs (19 → 11). Related suites 2,088/2,088 pass; `yarn verify` exit 0.
+- **Gates (durable):** user timers `miu-turnaround-dec18` / `miu-turnaround-jan02` run headless Claude with prompts in `~/.config/miu-turnaround/` and ping João with the result. Rollback = remove the Wave 2 entries from the JSON and redeploy.
+
 ### Marketing turnaround — Wave B revamps (7 unlocked posts), gates scheduled, Shorts clips
 
 - **Wave B (prod API PATCH 2026-12-03 ~20:36–20:41Z):** `4-k-picture-resolution`, `lightroom-super-resolution` → Technical/Comparisons; `image-out-of-focus`, `upscale-logo`, `pictures-with-300-dpi`, `increase-dpi-in-photoshop`, `etsy-pictures-size` → Guides. 1,119–1,388 words each, answer-first tables + FAQ, own hero + alt, 0 `cdnimg.co`/YouTube/"10 free credits". Facts sourced from CTA/ITU (4K), Library of Congress (DPI), Adobe Help (Super Resolution 2× linear → `-Enhanced.dng`; Resample/Preserve Details 2.0) and Etsy Help (listing ≥2000 px, first photo ≥635 px, digital downloads 5 × 20 MB); unverifiable Etsy claims (photo count, 4:3) left out. Real panels only: bicubic (Catrom) vs MIU on PD/CC0 inputs, never Lightroom/Photoshop output. Pre-edit JSON in `backups/turnaround-2026-12-03/`. ⚠️ Blog API caps `seo_title` at 60 chars (Section 6 says 70).
