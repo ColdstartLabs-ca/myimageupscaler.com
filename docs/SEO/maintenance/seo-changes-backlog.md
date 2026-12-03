@@ -12,6 +12,12 @@ Maintenance rules:
 
 ## 2026-12-03
 
+### Marketing turnaround — GSC indexing requests for the revamps (browser, 2026-12-03)
+
+- **Done in the GSC UI (domain property, URL Inspection → Request indexing, "Indexing requested" confirmed):** `4-k-picture-resolution`, `upscale-logo`, `pictures-with-300-dpi`, `lightroom-super-resolution`, `increase-dpi-in-photoshop`, `etsy-pictures-size`, `how-to-enlarge-photo-without-losing-quality`, `image-size-for-web`, `how-to-digitize-photos`, `how-to-fix-blurry-photos-on-android` (10). `lightroom-super-resolution` was "Crawled - currently not indexed" before the request.
+- **Not done:** Google's daily request quota ran out on the 12th attempt. Open: `how-to-enlarge-photos-for-printing`, `jpg-vs-png-quality`, `image-out-of-focus`, `topaz-denoise-ai`, plus a resubmit of `best-batch-photo-editing-software` (confirmation dialog not seen). The quota error was not bypassed. Tracked in `gsc-request-indexing-backlog.md`.
+- **Readback:** the 7-day GSC check of the revamped posts is due Dec 10 (clicks, impressions, indexed state); the Dec 18 gate covers Waves 1+2.
+
 ### Mobile PageSpeed — homepage payload trim + hero credit-line CLS fix
 
 - **What (live, `e1e6f0b2` via `fac9fdc8`):** server-only i18n namespaces (`interactive-tools`, `privacy`, `terms`) no longer ship in `NextIntlClientProvider` (homepage HTML 64.5 → 42 KB compressed); unused DM Sans font + its 37 KB preload removed (it never rendered: Tailwind asks for `DM Sans`, next/font registers `dmSans`).
