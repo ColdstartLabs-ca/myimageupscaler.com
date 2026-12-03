@@ -8,9 +8,9 @@ import { AhrefsAnalytics } from '@client/components/analytics/AhrefsAnalytics';
 import { GoogleAnalytics } from '@client/components/analytics/GoogleAnalytics';
 import { Layout } from '@client/components/layout/Layout';
 import { JsonLd } from '@client/components/seo/JsonLd';
-import { SUPPORTED_LOCALES, isValidLocale } from '@/i18n/config';
+import { SUPPORTED_LOCALES, isValidLocale, pickClientMessages } from '@/i18n/config';
 import { serverEnv } from '@shared/config/env';
-import { inter, dmSans } from '@client/styles/fonts';
+import { inter } from '@client/styles/fonts';
 import '@client/styles/index.css';
 
 const APP_NAME = serverEnv.APP_NAME;
@@ -105,11 +105,7 @@ export default async function LocaleLayout({ children, params }: ILocaleLayoutPr
   };
 
   return (
-    <html
-      lang={locale}
-      className={`${inter.variable} ${dmSans.variable} bg-base`}
-      suppressHydrationWarning
-    >
+    <html lang={locale} className={`${inter.variable} bg-base`} suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://assets.myimageupscaler.com" crossOrigin="" />
         <link rel="preconnect" href="https://xqysaylskffsfwunczbd.supabase.co" crossOrigin="" />
@@ -124,7 +120,7 @@ export default async function LocaleLayout({ children, params }: ILocaleLayoutPr
       <body
         className={`${inter.className} bg-base text-foreground antialiased selection:bg-accent/20 selection:text-white`}
       >
-        <NextIntlClientProvider locale={locale} messages={messages}>
+        <NextIntlClientProvider locale={locale} messages={pickClientMessages(messages)}>
           <GoogleAnalytics />
           <AhrefsAnalytics />
           <ClientProviders>

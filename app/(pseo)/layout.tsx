@@ -7,9 +7,9 @@ import { AhrefsAnalytics } from '@client/components/analytics/AhrefsAnalytics';
 import { GoogleAnalytics } from '@client/components/analytics/GoogleAnalytics';
 import { Layout } from '@client/components/layout/Layout';
 import { JsonLd } from '@client/components/seo/JsonLd';
-import { DEFAULT_LOCALE } from '@/i18n/config';
+import { DEFAULT_LOCALE, pickClientMessages } from '@/i18n/config';
 import { clientEnv } from '@shared/config/env';
-import { inter, dmSans } from '@client/styles/fonts';
+import { inter } from '@client/styles/fonts';
 import '@client/styles/index.css';
 
 interface IPSEOLayoutProps {
@@ -87,11 +87,7 @@ export default async function PSEOLayout({ children }: IPSEOLayoutProps) {
   };
 
   return (
-    <html
-      lang="en"
-      className={`${inter.variable} ${dmSans.variable} bg-base`}
-      suppressHydrationWarning
-    >
+    <html lang="en" className={`${inter.variable} bg-base`} suppressHydrationWarning>
       <head>
         <link rel="dns-prefetch" href="https://www.googletagmanager.com" />
         <link rel="dns-prefetch" href="https://analytics.ahrefs.com" />
@@ -102,7 +98,7 @@ export default async function PSEOLayout({ children }: IPSEOLayoutProps) {
       >
         <JsonLd data={websiteJsonLd} />
         <JsonLd data={organizationJsonLd} />
-        <NextIntlClientProvider locale={DEFAULT_LOCALE} messages={messages}>
+        <NextIntlClientProvider locale={DEFAULT_LOCALE} messages={pickClientMessages(messages)}>
           <GoogleAnalytics />
           <AhrefsAnalytics />
           <ClientProviders>
