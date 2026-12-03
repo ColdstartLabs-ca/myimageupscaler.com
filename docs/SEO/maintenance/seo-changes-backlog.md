@@ -12,6 +12,13 @@ Maintenance rules:
 
 ## 2026-12-03
 
+### Mobile PageSpeed — homepage payload trim + hero credit-line CLS fix
+
+- **What (live, `e1e6f0b2` via `fac9fdc8`):** server-only i18n namespaces (`interactive-tools`, `privacy`, `terms`) no longer ship in `NextIntlClientProvider` (homepage HTML 64.5 → 42 KB compressed); unused DM Sans font + its 37 KB preload removed (it never rendered: Tailwind asks for `DM Sans`, next/font registers `dmSans`).
+- **What (`e76d531d`, layout only, no copy change):** hero credit subtext gets `min-h-8` on phones. The pre-geo text ("Free credits on signup • …") wraps to 2 lines at 412 px and the resolved one ("5 free credits • …") to 1, so the hero copy jumped 16 px (CLS ~0.1 in DevTools + some PSI runs). Free-offer copy untouched.
+- **Validation:** perf-preview A/B, 5 mobile PSI runs each: 78 → 92 median (LCP 4.09 → 3.30 s). DevTools: both subtext variants 32 px in all 7 locales at 412 px (de at 360 px still 48 → 32).
+- **Follow-up (Dec 10):** 7-day readback of homepage signups/clicks (hero-edit rule) and CrUX mobile CLS/LCP.
+
 ### Marketing turnaround — Wave 2 prune shipped early (owner call)
 
 - **What:** 32 one-to-two-click posts 301 (plain + locale) to 6 live owners + `/tools/remove-bg`; 28 two-to-nine-click, zero-conversion posts `noindex, follow` and out of sitemaps/lists. Source: PRD Section 5.3/5.4 Wave 2 rows → `shared/constants/blog-turnaround-waves.json` (now 58 redirects / 51 noindex). All 60 slugs verified `published` on prod; 0 overlap with the 41 winners, the locked format guide or the Nov 21 consolidation; 0 redirect chains. Config-only: no post bodies edited (guardrail 4).
