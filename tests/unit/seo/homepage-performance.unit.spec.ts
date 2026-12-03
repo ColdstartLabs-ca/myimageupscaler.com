@@ -349,6 +349,14 @@ describe('Homepage Performance — CWV remediation', () => {
   });
 });
 
+describe('Homepage Performance — hero credit subtext CLS', () => {
+  it('reserves two lines for the credit subtext on phones so the geo swap does not shift the hero', () => {
+    // Pre-geo "Free credits on signup • …" wraps to two lines at 412px; "5 free credits • …" fits one.
+    const source = readFileSync(join(ROOT, 'client/components/landing/HeroSection.tsx'), 'utf-8');
+    expect(source).toMatch(/<p className="[^"]*\bmin-h-8\b[^"]*\blg:min-h-0\b[^"]*">\s*<Check/);
+  });
+});
+
 describe('Homepage Performance — Mobile LCP fix plan', () => {
   it('uses the CDN image loader for the server-rendered responsive after image', () => {
     const heroPath = join(ROOT, 'client/components/landing/HeroSection.tsx');
