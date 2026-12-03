@@ -53,7 +53,7 @@ When the user says `use reddit-seo-response`, `run reddit-seo-response`, or asks
 7. Run Reddit discovery/scoring for those targets.
 8. If Reddit native JSON search is blocked, rate-limited, or slow, record it and switch to permitted fallbacks. Reddit retired native RSS on November 13, 2026, and old Reddit now requires login, so do not retry Atom feeds or `old.reddit.com`:
    - Keep any candidates already found by the Reddit script.
-   - The script exits `2` with `meta.sourceUnavailable: true` and `meta.sourceStatus` (per-request HTTP status or `timeout`) when no Reddit request succeeded. Report that as "source unavailable", never as zero demand.
+   - Read `meta.discoveryStatus`. Exit `2` / `source_unavailable` means no valid Reddit Listing arrived (HTTP error, `timeout`, `malformed_listing` or `malformed_json`). `meta.sourceStatus.failures` holds the terminal outcome per URL and `meta.sourceStatus.retried` holds retried attempts. Report it as "source unavailable", never as zero demand. Exit `3` / `no_queries` means the targets supplied no query. Only `ok` with zero opportunities is measured zero demand.
    - Run web searches such as `site:reddit.com/r/ "[target query]" reddit`, `site:reddit.com/r/ "[pain point]"`, and `site:reddit.com/r/ "[tool category]"`. Search results and embeds seed candidates; they do not prove current comments, unresolved intent, or complete rules.
    - Prefer exact problem threads over generic keyword matches.
    - Feed manually found candidates into scoring with `--candidates=...` when practical, or manually score the top 5-10 threads.
@@ -229,7 +229,7 @@ Before writing a reply, inspect the thread and subreddit:
 
 If direct Reddit JSON search returns 403s or rate limits, do not abandon the task. Use these fallback paths in order:
 
-- Run the bundled `reddit-discover.cjs` script first under an external bound. Exit `2` means no Reddit response succeeded; inspect `meta.sourceStatus` and `meta.queriesSearched`.
+- Run the bundled `reddit-discover.cjs` script first under an external bound. Exit `2` means no valid Reddit Listing arrived; exit `3` means no query was searched. Inspect `meta.discoveryStatus`, `meta.sourceStatus` and `meta.queriesSearched`.
 - Do not use Reddit RSS/Atom or `old.reddit.com`; both were retired or login-walled in November 2026.
 - Score any existing candidate export with `--candidates=...`.
 - Use web search to find Reddit threads for the selected queries, then feed them as candidates.

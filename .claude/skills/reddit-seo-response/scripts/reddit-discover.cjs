@@ -43,6 +43,9 @@ Options:
   --delay-ms=1500                  Delay between Reddit requests
   --max-retries=2                  Retries for 429/5xx responses (0 disables)
   --request-timeout-ms=20000       Abort a stalled Reddit request after this many ms
+
+Exit codes: 0 ok (meta.discoveryStatus ok|candidates), 1 error,
+  2 source_unavailable (no valid Reddit Listing received), 3 no_queries.
   --dry-run                        Output targets + generated queries only
   --help                           Show this help
 `);
@@ -343,7 +346,8 @@ function buildQueries(target, limit) {
 }
 
 // Live-source provenance: zero opportunities with ok === 0 means "Reddit unavailable", not "no demand".
-const sourceStatus = { requests: 0, ok: 0, failures: [] };
+// failures = terminal outcome per URL; retried = non-terminal attempts that were retried.
+const sourceStatus = { requests: 0, ok: 0, failures: [], retried: [] };
 
 async function fetchRedditSearch(query, args) {
   const { subreddits, threadsPerQuery, delayMs, maxRetries, requestTimeoutMs } = args;
@@ -381,24 +385,37 @@ async function fetchRedditSearch(query, args) {
             const retryAfter = Number(res.headers.get("retry-after") || 0);
             const waitMs = Math.min(retryAfter ? retryAfter * 1000 : delayMs * (attempt + 3), requestTimeoutMs);
             console.error(`[reddit] ${status}; retrying in ${waitMs}ms for ${url}`);
+            sourceStatus.retried.push({ url, attempt, status, at: new Date().toISOString() });
             await sleep(waitMs);
             continue;
           }
           throw new Error(`HTTP ${status}`);
         }
-        json = await res.json();
+        try {
+          json = await res.json();
+        } catch (parseErr) {
+          if (parseErr.name === "SyntaxError") parseErr.code = "malformed_json";
+          throw parseErr;
+        }
+        // An HTTP 200 error envelope or {} is not a measured empty Listing.
+        if (json?.kind !== "Listing" || !Array.isArray(json?.data?.children)) {
+          const shapeErr = new Error(`malformed Listing (HTTP ${status})`);
+          shapeErr.code = "malformed_listing";
+          throw shapeErr;
+        }
       } catch (err) {
+        const failure = err.name === "TimeoutError" ? "timeout" : err.code || status || "network";
         if (!status && attempt < maxRetries) {
           console.error(`[reddit] fetch failed; retrying for "${query}": ${err.message}`);
+          sourceStatus.retried.push({ url, attempt, status: failure, at: new Date().toISOString() });
           continue;
         }
-        const failure = err.name === "TimeoutError" ? "timeout" : status || "network";
         sourceStatus.failures.push({ url, status: failure, at: new Date().toISOString() });
         console.error(`[reddit] ${failure} for ${url}`);
         break;
       }
       sourceStatus.ok += 1;
-      for (const child of json.data?.children || []) {
+      for (const child of json.data.children) {
         const d = child.data || {};
         if (!d.permalink || d.stickied) continue;
         rows.push({
@@ -529,8 +546,12 @@ async function main() {
     }
   }
 
-  // Search mode with no successful Reddit response (all blocked, or zero queries) is not "no demand".
-  const noLiveEvidence = !candidateThreads.length && sourceStatus.ok === 0;
+  // Search mode: zero queries is an input problem; queries with no successful Reddit response is
+  // an unavailable source. Neither is "no demand".
+  const searchMode = !candidateThreads.length;
+  const noQueries = searchMode && queriesSearched === 0;
+  const noLiveEvidence = searchMode && !noQueries && sourceStatus.ok === 0;
+  const discoveryStatus = !searchMode ? "candidates" : noQueries ? "no_queries" : noLiveEvidence ? "source_unavailable" : "ok";
   const rankedOpportunities = dedupeOpportunities(opportunities)
     .sort((a, b) => b.opportunityScore - a.opportunityScore);
 
@@ -550,6 +571,7 @@ async function main() {
       delayMs: args.delayMs,
       queriesSearched,
       sourceStatus,
+      discoveryStatus,
       sourceUnavailable: noLiveEvidence,
     },
     targets,
@@ -562,6 +584,9 @@ async function main() {
   if (noLiveEvidence) {
     console.error(`[reddit] SOURCE UNAVAILABLE: 0 successful responses (${queriesSearched} queries, ${sourceStatus.failures.length} failures); empty opportunities are not demand evidence`);
     process.exitCode = 2;
+  } else if (noQueries) {
+    console.error("[reddit] NO QUERIES: no target supplied a search query; fix targets[].queries before trusting this export");
+    process.exitCode = 3;
   }
 }
 

@@ -23,7 +23,16 @@ writeFileSync(
   }
   if (mode === 'ok') {
     const child = { data: { permalink: '/r/photography/comments/abc123/best_free_image_upscaler/', title: 'Best free image upscaler for everyday photos?', subreddit: 'photography', created_utc: Math.floor(Date.now() / 1000) - 3600, num_comments: 2, score: 3 } };
-    return new Response(JSON.stringify({ data: { children: [child] } }), { status: 200 });
+    return new Response(JSON.stringify({ kind: 'Listing', data: { children: [child] } }), { status: 200 });
+  }
+  if (mode === 'empty') return new Response(JSON.stringify({ kind: 'Listing', data: { children: [] } }), { status: 200 });
+  if (mode === 'envelope') return new Response(JSON.stringify({ message: 'Forbidden', error: 403 }), { status: 200 });
+  if (mode === 'emptyobj') return new Response('{}', { status: 200 });
+  if (mode === 'badjson') return new Response('<html>blocked</html>', { status: 200 });
+  if (mode === 'flaky') {
+    globalThis.__calls = (globalThis.__calls || 0) + 1;
+    if (globalThis.__calls === 1) return new Response('slow down', { status: 429 });
+    return new Response(JSON.stringify({ kind: 'Listing', data: { children: [] } }), { status: 200 });
   }
   return new Response('blocked', { status: Number(process.env.STUB_STATUS) });
 };
@@ -36,7 +45,7 @@ writeFileSync(
   })
 );
 
-function run(mode: string, extra: string[] = [], status = '403') {
+function run(mode: string, extra: string[] = [], status = '403', targetsFile = targets) {
   const output = path.join(dir, `${mode}-${status}.json`);
   const res = spawnSync(
     process.execPath,
@@ -44,7 +53,7 @@ function run(mode: string, extra: string[] = [], status = '403') {
       '--require',
       stub,
       script,
-      `--targets=${targets}`,
+      `--targets=${targetsFile}`,
       '--page-prefix=/blog',
       '--queries-per-target=1',
       '--delay-ms=0',
@@ -63,7 +72,7 @@ function run(mode: string, extra: string[] = [], status = '403') {
   } catch {
     /* export missing: assertions below fail */
   }
-  return { code: res.status, fetches, meta, opportunities };
+  return { code: res.status, fetches, meta, opportunities, stderr: res.stderr };
 }
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -74,6 +83,7 @@ describe('reddit-discover source status', () => {
     expect(r.code).toBe(2);
     expect(r.opportunities).toEqual([]);
     expect(r.meta.sourceUnavailable).toBe(true);
+    expect(r.meta.discoveryStatus).toBe('source_unavailable');
     expect(r.meta.sourceStatus.ok).toBe(0);
     expect(r.meta.sourceStatus.failures[0].status).toBe(403);
     // Retired RSS fallback is not requested: one request per query.
@@ -96,7 +106,47 @@ describe('reddit-discover source status', () => {
     const r = run('ok');
     expect(r.code).toBe(0);
     expect(r.meta.sourceUnavailable).toBe(false);
+    expect(r.meta.discoveryStatus).toBe('ok');
     expect(r.meta.sourceStatus.ok).toBe(1);
     expect(r.opportunities.length).toBe(1);
+  });
+
+  it('treats a valid empty Listing as measured zero demand (exit 0)', () => {
+    const r = run('empty');
+    expect(r.code).toBe(0);
+    expect(r.meta.discoveryStatus).toBe('ok');
+    expect(r.meta.sourceStatus.ok).toBe(1);
+    expect(r.opportunities).toEqual([]);
+  });
+
+  it.each([
+    ['envelope', 'malformed_listing'],
+    ['emptyobj', 'malformed_listing'],
+    ['badjson', 'malformed_json'],
+  ])('rejects HTTP 200 %s body as source failure, not empty demand', (mode, failure) => {
+    const r = run(mode, ['--max-retries=0']);
+    expect(r.code).toBe(2);
+    expect(r.meta.discoveryStatus).toBe('source_unavailable');
+    expect(r.meta.sourceStatus.ok).toBe(0);
+    expect(r.meta.sourceStatus.failures[0].status).toBe(failure);
+  });
+
+  it('keeps provenance of retried attempts that later succeed', () => {
+    const r = run('flaky', ['--max-retries=1']);
+    expect(r.code).toBe(0);
+    expect(r.fetches).toBe(2);
+    expect(r.meta.sourceStatus.ok).toBe(1);
+    expect(r.meta.sourceStatus.failures).toEqual([]);
+    expect(r.meta.sourceStatus.retried.map((a: { status: number }) => a.status)).toEqual([429]);
+  });
+
+  it('reports zero searched queries as no_queries input, not source unavailability', () => {
+    const noQueries = path.join(dir, 'no-queries.json');
+    writeFileSync(noQueries, JSON.stringify({ targets: [{ page: '/blog/x', queries: [] }] }));
+    const r = run('ok', [], '403', noQueries);
+    expect(r.code).toBe(3);
+    expect(r.fetches).toBe(0);
+    expect(r.meta.discoveryStatus).toBe('no_queries');
+    expect(r.meta.sourceUnavailable).toBe(false);
   });
 });
