@@ -277,7 +277,11 @@ describe('blog indexation report', () => {
     expect(reconciliation.notCurrentlyPublishedSlugs).toEqual([
       ...HISTORICAL_BASELINE_NOT_CURRENTLY_PUBLISHED_SLUGS,
     ]);
-    expect(reconciliation.notCurrentlyPublishedSlugs).toHaveLength(20);
+    // how-to-preserve-old-photographs left this list when the 2026-12 turnaround noindexed it.
+    expect(reconciliation.notCurrentlyPublishedSlugs).toHaveLength(19);
+    expect(reconciliation.notCurrentlyPublishedSlugs).not.toContain(
+      'how-to-preserve-old-photographs'
+    );
     expect(reconciliation.notCurrentlyPublishedUrls).toEqual(
       HISTORICAL_BASELINE_NOT_CURRENTLY_PUBLISHED_SLUGS.map(
         slug => `https://myimageupscaler.com/blog/${slug}`

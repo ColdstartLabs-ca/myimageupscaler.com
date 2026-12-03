@@ -76,7 +76,6 @@ export const HISTORICAL_BASELINE_NOT_CURRENTLY_PUBLISHED_SLUGS = [
   'what-is-denoising',
   'image-out-of-focus',
   'enhance-picture-quality-ai',
-  'how-to-preserve-old-photographs',
   'reduce-image-noise',
   'noise-reduction-in-image',
   'how-to-clear-up-a-photo',

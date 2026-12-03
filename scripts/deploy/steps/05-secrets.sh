@@ -67,7 +67,6 @@ step_secrets() {
         GSC_PRIVATE_KEY
         GSC_SERVICE_ACCOUNT_EMAIL
         GSC_SITE_URL
-        OUTRANK_WEBHOOK_SECRET
         CACHE_PURGE_API_TOKEN
         CACHE_PURGE_ZONE_ID
     )
