@@ -342,14 +342,14 @@ test.describe('pSEO Fixes - Main Sitemap Index', () => {
     expect(text).toMatch(/<loc>https?:\/\/[^/]+\/sitemap-content\.xml<\/loc>/);
   });
 
-  test('Main sitemap has proper lastmod dates', async ({ request }) => {
+  test('Main sitemap index omits request-time lastmod', async ({ request }) => {
     const response = await request.get(`/sitemap.xml`);
     const text = await response.text();
 
-    // Each sitemap entry should have a lastmod date
-    // The format is: <lastmod>2025-01-15T12:34:56.789Z</lastmod>
-    expect(text).toContain('<lastmod>');
-    expect(text).toContain('</lastmod>');
+    // The only lastmod the index could emit is the request time, which tells crawlers
+    // every child changed on every fetch (dd167f1b; unit lock: sitemap-lastmod.unit.spec.ts).
+    expect(text).toContain('<sitemap>');
+    expect(text).not.toContain('<lastmod>');
   });
 });
 
