@@ -189,6 +189,8 @@ export interface IBlogPostMeta {
   tags: string[];
   image?: string;
   readingTime: string;
+  /** Real edit timestamp (database posts); static posts omit it. */
+  updatedAt?: string;
 }
 
 /**

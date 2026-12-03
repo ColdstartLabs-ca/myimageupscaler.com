@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateBlogPaths } from '@lib/blog/revalidate-blog-paths';
+import { notifyBlogIndexNow } from '@lib/blog/notify-blog-indexnow';
 import { verifyBlogApiAuth, blogApiErrorResponse } from '@lib/middleware/blogApiAuth';
 import { getBlogPostBySlug, updateBlogPost, deleteBlogPost } from '@server/services/blog.service';
 import {
@@ -91,6 +92,11 @@ export async function PATCH(
       logger.info('Revalidated blog paths', { slug });
     } catch (revalidateError) {
       logger.warn('Failed to revalidate blog paths', { slug, error: revalidateError });
+    }
+
+    // Only a live post is worth announcing; failures stay inside the helper.
+    if (post.status === 'published') {
+      await notifyBlogIndexNow(post);
     }
 
     const response: ISingleResponse<typeof post> = {

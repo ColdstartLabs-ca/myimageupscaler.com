@@ -10,6 +10,18 @@ Maintenance rules:
 - Full pre-rollup detail for 2026-05 → 2026-10-19 stays in git: `git show 3bdb8f1e:docs/SEO/maintenance/seo-changes-backlog.md`.
 - Link related reports, PRDs, or follow-up backlog files instead of pasting long analysis.
 
+## 2026-12-03
+
+### GSC-safe code fixes: blog FAQ template, Quick Verdict copy, real freshness dates, sitemap lastmod, IndexNow on publish
+
+- **FAQ template (`lib/blog/blog-faq.ts`, `app/[locale]/blog/[slug]/page.tsx`):** extraction now owns H3/H4 and line-opening bold (`**Question?**` / `**Question?** Answer`) questions under a FAQ H2, `hasFaqSection` suppresses the generated fallback section so a post never renders two FAQ blocks, and a body FAQ with no extractable Q&A emits no FAQPage at all (Google's "visibly rendered" rule). `cleanTopicFromTitle` strips `[2026]`/`(2026)`/`[]`/`()`/em-en dashes and dangling punctuation, so generated questions no longer read `… online [] —?`.
+- **Quick Verdict:** `lib/blog/blog-post-meta.ts#getQuickVerdict` returns a category/workflow takeaway instead of pasting `post.description`; the `Quick Verdict` block, `BlogSectionHeader` and all conversion copy are unchanged.
+- **Freshness:** `getPostsFromDatabase()` selects `updated_at` and exposes optional `IBlogPostMeta.updatedAt` (static posts omit it). `getPostModifiedDate` feeds `BlogPosting.dateModified` and OG `modifiedTime` only when the edit is a valid ISO timestamp strictly newer than the publish date; the hero shows `Updated <date>` only when the edit is at least one calendar day later, so untouched posts never repeat the date.
+- **Sitemap lastmod:** removed the per-request `new Date().toISOString()`. `sitemap.xml` index entries omit `<lastmod>` (optional in Sitemaps 0.9); blog posts use `updatedAt || date` and the `/blog` listing uses the newest post date; 9 category hubs use `getMostRecentLastUpdated(pages)`; `sitemap-ai-photo-editor.xml`, `sitemap-generator` fallbacks and `locale-sitemap-handler` use `SITEMAP_FALLBACK_LASTMOD` / `AI_PHOTO_EDITOR_SITEMAP_LASTMOD` (`2026-11-28T00:00:00.000Z`, bump when hub copy changes). `<loc>` set, sitemap filenames/count (46 total / 27 localized), hreflang, canonicals and noindex eligibility are untouched.
+- **IndexNow:** `lib/blog/notify-blog-indexnow.ts` submits `https://{PRIMARY_DOMAIN}/blog/{slug}` only for `status === 'published'` slugs that are neither in `BLOCKED_BLOG_SLUGS` nor noindex, and swallows failures. Called after `revalidateBlogPaths` in `PATCH /api/blog/posts/[slug]` (published only) and `POST …/publish`.
+- **Verification:** RED→GREEN specs `tests/unit/seo/{blog-faq-topic-cleaning,blog-faq-duplicate-suppression,blog-faq-schema,blog-fallback-faq,blog-quick-verdict,blog-freshness,blog-post-hero-updated,blog-indexnow-notify,sitemap-lastmod}`. Full `tests/unit/seo/` 179 files / 1,968 tests pass; `yarn verify` exit 0 (0 lint errors). Repository-only: no DB write, no commit, no push, no deploy.
+- **Follow-up (post-deploy):** watch GSC/Bing sitemap processing for `sitemap.xml` after the `<lastmod>` removal and confirm the next real blog PATCH/publish appears in Bing Webmaster IndexNow submissions. Bump `SITEMAP_FALLBACK_LASTMOD` / `AI_PHOTO_EDITOR_SITEMAP_LASTMOD` in the same change as any hub copy edit.
+
 ## 2026-11-30
 
 ### Blog growth — canonical print-support link repaired and verified live

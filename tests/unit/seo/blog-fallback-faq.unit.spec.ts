@@ -71,8 +71,8 @@ describe('blog fallback FAQ', () => {
       'utf8'
     );
 
-    expect(pageSource).toContain('buildFallbackBlogFaq');
+    expect(pageSource).toContain('buildBlogFaqTemplate');
     expect(pageSource).toContain('BlogFaqSection');
-    expect(pageSource).toContain('extractedFaqJsonLd ? []');
+    expect(pageSource).toContain('renderFallbackSection');
   });
 });
