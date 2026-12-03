@@ -12,6 +12,17 @@ Note: On 2026-06-12, `https://myimageupscaler.com/sitemap.xml` and `https://myim
 
 ## Pending
 
+### Marketing turnaround Wave B revamps — live verified 2026-12-03
+
+- [ ] `https://myimageupscaler.com/blog/4-k-picture-resolution` — **Request indexing; not a manual request yet.** Wave B revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body.
+- [ ] `https://myimageupscaler.com/blog/upscale-logo` — **Request indexing; not a manual request yet.** Wave B revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body.
+- [ ] `https://myimageupscaler.com/blog/pictures-with-300-dpi` — **Request indexing; not a manual request yet.** Wave B revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body.
+- [ ] `https://myimageupscaler.com/blog/lightroom-super-resolution` — **Request indexing; not a manual request yet.** Wave B revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body.
+- [ ] `https://myimageupscaler.com/blog/increase-dpi-in-photoshop` — **Request indexing; not a manual request yet.** Wave B revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body.
+- [ ] `https://myimageupscaler.com/blog/etsy-pictures-size` — **Request indexing; not a manual request yet.** Wave B revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body.
+
+Also reopened in place below: `image-out-of-focus` (same Wave B revamp).
+
 ### Marketing turnaround Wave A revamps — live verified 2026-12-03
 
 - [ ] `https://myimageupscaler.com/blog/best-batch-photo-editing-software` — **Request indexing; not a manual request yet.** Wave A revamp (marketing turnaround PRD) PATCHed via prod API 2026-12-03; ordinary public GET verified 200/self-canonical/index-follow with the new H1, 0 `cdnimg.co`/YouTube in the body. Measure from Dec 4; KPI target ≥1.5% CTR on the 16-slug revamp cohort.
@@ -132,7 +143,7 @@ Keep all 33 requests unchecked until URL Inspection confirms the post-change cra
 - [x] `https://myimageupscaler.com/blog/ai-image-extender` — indexing requested 2026-08-28, confirmed "added to a priority crawl queue"
 - [x] `https://myimageupscaler.com/blog/how-to-enhance-a-picture-in-photoshop` — indexing requested 2026-09-11, confirmed "added to a priority crawl queue"
 - [x] `https://myimageupscaler.com/blog/what-is-denoising` — indexing requested 2026-09-11, confirmed "added to a priority crawl queue"
-- [x] `https://myimageupscaler.com/blog/image-out-of-focus` — indexing requested 2026-09-11, confirmed "added to a priority crawl queue"
+- [ ] `https://myimageupscaler.com/blog/image-out-of-focus` — **Reopened 2026-12-03 (marketing turnaround Wave B revamp):** body rewritten (new title/meta/category/hero) via prod API; public GET verified 200/self-canonical/index-follow. Request indexing once; not a manual request yet. Prior history: indexing requested 2026-09-11, confirmed "added to a priority crawl queue"
 - [x] `https://myimageupscaler.com/blog/enhance-picture-quality-ai` — **API-resolved 2026-11-13, not a manual request:** Submitted and indexed, last crawl 2026-10-28T09:47:13Z.
 - [x] `https://myimageupscaler.com/blog/how-to-preserve-old-photographs` — **API-resolved 2026-11-13, not a manual request:** Submitted and indexed, last crawl 2026-11-12T23:19:05Z.
 - [x] `https://myimageupscaler.com/blog/heic-iphone-photo-upscaling-guide` — **API-resolved 2026-11-13, not a manual request:** Submitted and indexed, last crawl 2026-10-06T21:22:55Z.

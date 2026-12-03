@@ -649,3 +649,11 @@ Intent mismatch fixes (seo_title only):
 - `sample-article-title-for-testing` — draft deleted.
 - Wave 0/1 — 26 slugs 301 to owners, 23 slugs noindex (code config, not DB).
 - 8 Wave A posts — rewritten to 1,073–1,360 words with Muse Image heroes, real MIU before/after crops on public-domain inputs, categories Comparisons/Technical/Guides, competitor/spam links and all cdnimg/YouTube media removed. Pre-edit JSON: `backups/turnaround-2026-12-03/`.
+
+### Marketing turnaround: Wave B revamps (7 unlocked posts)
+
+**Affected:** 4-k-picture-resolution, image-out-of-focus, upscale-logo, pictures-with-300-dpi, lightroom-super-resolution, increase-dpi-in-photoshop, etsy-pictures-size
+**Why:** PRD Section 5.2 Wave B; `best-high-resolution-image-format` stays locked until Dec 18.
+**Changes:**
+
+- All 7 — rewritten to 1,119–1,388 words, answer-first tables + FAQ, sourced facts (CTA/ITU, Library of Congress, Adobe Help, Etsy Help), real bicubic-vs-MIU panels on PD/CC0 inputs, new heroes/alt, categories Technical/Comparisons/Guides; cdnimg/YouTube/competitor/spam links removed. Note: the blog API caps `seo_title` at 60 chars.

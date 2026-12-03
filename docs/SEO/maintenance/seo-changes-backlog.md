@@ -12,6 +12,14 @@ Maintenance rules:
 
 ## 2026-12-03
 
+### Marketing turnaround — Wave B revamps (7 unlocked posts), gates scheduled, Shorts clips
+
+- **Wave B (prod API PATCH 2026-12-03 ~20:36–20:41Z):** `4-k-picture-resolution`, `lightroom-super-resolution` → Technical/Comparisons; `image-out-of-focus`, `upscale-logo`, `pictures-with-300-dpi`, `increase-dpi-in-photoshop`, `etsy-pictures-size` → Guides. 1,119–1,388 words each, answer-first tables + FAQ, own hero + alt, 0 `cdnimg.co`/YouTube/"10 free credits". Facts sourced from CTA/ITU (4K), Library of Congress (DPI), Adobe Help (Super Resolution 2× linear → `-Enhanced.dng`; Resample/Preserve Details 2.0) and Etsy Help (listing ≥2000 px, first photo ≥635 px, digital downloads 5 × 20 MB); unverifiable Etsy claims (photo count, 4:3) left out. Real panels only: bicubic (Catrom) vs MIU on PD/CC0 inputs, never Lightroom/Photoshop output. Pre-edit JSON in `backups/turnaround-2026-12-03/`. ⚠️ Blog API caps `seo_title` at 60 chars (Section 6 says 70).
+- **Still locked:** `best-high-resolution-image-format` (Wave B row 9) until the **Dec 18** readback.
+- **Gates scheduled:** session cron Dec 18 09:17 (stop-loss → Wave 2 + locked revamp + deploy) and Jan 2 09:23 (Wave 3); durable user timers `miu-turnaround-dec18/jan02.timer` ping João if the session is gone.
+- **G4-2 assets:** 3 vertical 12 s before/after clips (real MIU outputs, labelled) in `~/Downloads/miu-turnaround-2026-12/shorts/` for João to post.
+- **P0-1:** Outrank dashboard already shows MyImageUpscaler "Pausing 24.12.2026" and ConvertBankToExcel "Paused"; the account subscription spans both sites, so the cancel stays João's billing call.
+
 ### Marketing turnaround PRD — Phase 0 + Wave 0/1 prune + Wave A revamps (Outrank shutdown)
 
 - **PRD:** `docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md`. Pre-write backup `backups/backup_2026-12-03_12-54-57.{schema,data}.sql.gz` (both `gzip -t` OK); per-post pre-edit JSON in `backups/turnaround-2026-12-03/` (git-ignored).
