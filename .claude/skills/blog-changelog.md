@@ -636,3 +636,16 @@ Intent mismatch fixes (seo_title only):
 **Changes:**
 
 - `fixing-pixelated-photos` — changed production `seo_title` to `How to Fix Pixelated Photos Online: 3 Fast AI Fixes` and `seo_description` to a 3-step online fix snippet; slug, H1/title, canonical, robots, and body content unchanged.
+
+## 2026-12-03
+
+### Marketing turnaround: Outrank revert, Wave 0/1 prune, Wave A revamps
+
+**Affected:** how-to-clear-up-a-photo, sample-article-title-for-testing, 49 Wave 0/1 slugs (see `shared/constants/blog-turnaround-waves.json`), topaz-denoise-ai, best-batch-photo-editing-software, how-to-enlarge-photo-without-losing-quality, jpg-vs-png-quality, image-size-for-web, how-to-digitize-photos, how-to-fix-blurry-photos-on-android, how-to-enlarge-photos-for-printing
+**Why:** `docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md` (Outrank shutdown, protect 41 winners, net-gain revamps).
+**Changes:**
+
+- `how-to-clear-up-a-photo` — Dec 3 Outrank injection reverted to the Nov 23 body/meta; "10 free credits" → "free starter credits".
+- `sample-article-title-for-testing` — draft deleted.
+- Wave 0/1 — 26 slugs 301 to owners, 23 slugs noindex (code config, not DB).
+- 8 Wave A posts — rewritten to 1,073–1,360 words with Muse Image heroes, real MIU before/after crops on public-domain inputs, categories Comparisons/Technical/Guides, competitor/spam links and all cdnimg/YouTube media removed. Pre-edit JSON: `backups/turnaround-2026-12-03/`.
