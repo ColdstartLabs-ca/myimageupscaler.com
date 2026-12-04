@@ -26,7 +26,7 @@ const { outputFiles } = await build({
           };
           return gateApplicationWrite(request, appEnv, ctx, (_request, _env, leasedCtx) => {
             leasedCtx.waitUntil(new Promise(resolve => setTimeout(resolve, 300)));
-            return new Response('handled');
+            return new Response('handled', { status: Number(request.headers.get('x-status') ?? 200) });
           });
         },
       };`,
@@ -81,7 +81,16 @@ test('every application writer is fenced, bound to its authority and drained bef
     // After promotion a Supabase-bound version cannot write; the Cloudflare version can.
     await call('activate', 'cloudflare', 1, 'proof');
     assert.equal((await send('POST', '/api/checkout')).status, 503);
-    assert.equal((await send('POST', '/api/checkout', { 'x-authority': 'cloudflare' })).status, 200);
+    // A rejected request settles without becoming the first Cloudflare write.
+    const cloudflare = { 'x-authority': 'cloudflare' };
+    assert.equal(
+      (await send('POST', '/api/gallery', { ...cloudflare, 'x-status': '401' })).status,
+      401
+    );
+    await sleep(600);
+    assert.equal((await call('status')).unsettled, 0);
+    assert.equal((await call('status')).firstCloudflareWrite, undefined);
+    assert.equal((await send('POST', '/api/checkout', cloudflare)).status, 200);
     await sleep(600);
     const state = await call('status');
     assert.equal(state.unsettled, 0);

@@ -65,11 +65,15 @@ export async function gateApplicationWrite(request, env, ctx, handle) {
           settled = pending.length;
           await Promise.allSettled(batch);
         }
-        // A finished request may have written, so it settles as committed. A Worker that
-        // dies first leaves the lease active, which keeps promotion closed.
+        // A 4xx rejected the request before it wrote, so it aborts. Any other finished
+        // request may have written, so it commits. A Worker that dies first leaves the
+        // lease active, which keeps promotion closed.
+        // ponytail: trusts handlers to reject before writing; mark a handler uncertain itself
+        // if it ever writes and then returns 4xx.
+        const rejected = typeof status === 'number' && status >= 400 && status < 500;
         await control.finishWrite(
           operationId,
-          'committed',
+          rejected ? 'aborted' : 'committed',
           `${request.method} ${pathname} ${status}`
         );
       })().catch(error => console.error('Cutover write lease did not settle', operationId, error))
