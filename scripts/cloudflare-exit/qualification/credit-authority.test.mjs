@@ -27,7 +27,7 @@ const { outputFiles } = await build({
   external: ['cloudflare:*'],
 });
 
-test('subscription grants preserve their source reference, replay balance and durable projection', async () => {
+test('credit grants preserve source references, pool balances and durable projection', async () => {
   const runtime = new Miniflare({
     modules: true,
     script: outputFiles[0].text,
@@ -79,6 +79,9 @@ test('subscription grants preserve their source reference, replay balance and du
       call('addSubscriptionCredits', id, 2147483647, 'in_overflow', null),
       /constraint/i
     );
+    assert.equal(await call('addPurchasedCredits', id, 40, 'in_fixture', 'Credit pack'), 64);
+    assert.equal(await call('addPurchasedCredits', id, 40, 'in_fixture', 'Credit pack'), 104);
+    await assert.rejects(call('addPurchasedCredits', id, 2147483647), /constraint/i);
 
     await sink
       .prepare(
@@ -99,7 +102,7 @@ test('subscription grants preserve their source reference, replay balance and du
         'SELECT id, user_id, amount, type, reference_id, description FROM credit_transactions ORDER BY amount DESC'
       )
       .all();
-    assert.equal(new Set(results.map(result => result.id)).size, 2);
+    assert.equal(new Set(results.map(result => result.id)).size, 4);
     assert.deepEqual(
       results.map(({ id: _id, ...record }) => record),
       [
@@ -109,6 +112,20 @@ test('subscription grants preserve their source reference, replay balance and du
           type: 'subscription',
           reference_id: 'in_fixture',
           description: 'Subscription renewal',
+        },
+        {
+          user_id: id,
+          amount: 40,
+          type: 'purchase',
+          reference_id: 'in_fixture',
+          description: 'Credit pack',
+        },
+        {
+          user_id: id,
+          amount: 40,
+          type: 'purchase',
+          reference_id: 'in_fixture',
+          description: 'Credit pack',
         },
         {
           user_id: id,
@@ -124,7 +141,7 @@ test('subscription grants preserve their source reference, replay balance and du
         .prepare('SELECT subscription, purchased FROM credit_balance_projection WHERE user_id = ?')
         .bind(id)
         .first(),
-      { subscription: 105, purchased: 24 }
+      { subscription: 105, purchased: 104 }
     );
   } finally {
     await runtime.dispose();

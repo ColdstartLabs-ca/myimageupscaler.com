@@ -81,7 +81,15 @@ export class CreditAuthority extends DurableObject {
     });
   }
 
-  async addSubscriptionCredits(userId, amount, reference = null, description = null) {
+  addSubscriptionCredits(userId, amount, reference = null, description = null) {
+    return this.#grant('subscription', userId, amount, reference, description);
+  }
+
+  addPurchasedCredits(userId, amount, reference = null, description = null) {
+    return this.#grant('purchase', userId, amount, reference, description);
+  }
+
+  async #grant(type, userId, amount, reference, description) {
     if (!Number.isInteger(amount) || amount <= 0 || amount > maxCredits) {
       throw new Error('Credit grant amount must be a positive PostgreSQL integer');
     }
@@ -101,6 +109,7 @@ export class CreditAuthority extends DurableObject {
         .toArray();
       if (!account) throw new Error('Credit account not found');
       if (
+        type === 'subscription' &&
         reference !== null &&
         this.storage.sql
           .exec(
@@ -116,26 +125,29 @@ export class CreditAuthority extends DurableObject {
       )
         return account.subscription;
 
-      const subscription = account.subscription + amount;
+      const pool = type === 'subscription' ? 'subscription' : 'purchased';
+      account[pool] += amount;
       this.storage.sql.exec(
-        'UPDATE credit_accounts SET subscription = ? WHERE user_id = ?',
-        subscription,
+        'UPDATE credit_accounts SET subscription = ?, purchased = ? WHERE user_id = ?',
+        account.subscription,
+        account.purchased,
         userId
       );
       this.storage.sql.exec(
         `INSERT INTO credit_ledger
           (transaction_id, user_id, amount, type, reference_id, description, created_at, subscription, purchased)
-         VALUES (?, ?, ?, 'subscription', ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         crypto.randomUUID(),
         userId,
         amount,
+        type,
         reference,
         description,
         new Date().toISOString(),
-        subscription,
+        account.subscription,
         account.purchased
       );
-      return subscription;
+      return account[pool];
     });
   }
 
