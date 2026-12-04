@@ -480,6 +480,31 @@ const tables = {
       created_at: timestamp,
     },
   },
+  provider_health_state: {
+    cursorType: 'text',
+    key: 'provider',
+    shape: {
+      provider: text.min(1),
+      status: z.enum(['closed', 'open', 'half_open']),
+      consecutive_failures: integer.nonnegative(),
+      opened_until: timestamp.nullable(),
+      half_open_since: timestamp.nullable(),
+      last_failure_at: timestamp.nullable(),
+      last_success_at: timestamp.nullable(),
+      last_alerted_at: timestamp.nullable(),
+      updated_at: timestamp,
+    },
+  },
+  provider_health_events: {
+    cursorType: 'bigint',
+    shape: {
+      id: serialId,
+      provider: text.min(1),
+      success: flag,
+      failure_kind: text.nullable(),
+      created_at: timestamp,
+    },
+  },
   browser_fingerprints: {
     cursorType: 'uuid',
     shape: {

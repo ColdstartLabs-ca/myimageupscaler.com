@@ -1321,3 +1321,73 @@ test('free signup choices survive projection failures, concurrency and historica
     await runtime.dispose();
   }
 });
+
+test('provider import preserves a live half-open probe and alert cooldown without replacing native state', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: '2024-12-30',
+    durableObjects: { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } },
+  });
+  async function call(method, ...args) {
+    const response = await runtime.dispatchFetch('http://localhost', {
+      method: 'POST',
+      body: JSON.stringify({ method, args }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
+  try {
+    const updatedAt = Date.now() - 1000;
+    const provider = 'legacy-image-processing';
+    const state = {
+      provider,
+      status: 'half_open',
+      consecutiveFailures: 5,
+      openedUntil: updatedAt - 1,
+      halfOpenSince: updatedAt,
+      lastFailureAt: updatedAt - 2000,
+      lastSuccessAt: null,
+      lastAlertedAt: updatedAt,
+      updatedAt,
+    };
+    const events = [
+      { success: 0, failureKind: 'billing', createdAt: updatedAt },
+      { success: 1, failureKind: null, createdAt: updatedAt + 1 },
+    ];
+    assert.equal(await call('importLegacyProviderState', state, events), 'applied');
+    assert.equal(await call('importLegacyProviderState', state, events), 'replayed');
+    assert.equal(await call('acquireProviderPermit', provider), false);
+    assert.deepEqual(await call('getProviderAvailability', provider), {
+      available: false,
+      status: 'half_open',
+      retryAt: new Date(updatedAt + 180_000).toISOString(),
+    });
+    const alert = await call('claimProviderHealthAlert', provider, {
+      windowMinutes: 10,
+      minimumAttempts: 2,
+      warningRatio: 0.2,
+      criticalRatio: 0.4,
+      criticalBaselineMultiplier: 2,
+      alertCooldownMinutes: 30,
+    });
+    assert.equal(alert.should_alert, false);
+    assert.equal(alert.attempts, 2);
+    assert.equal(alert.billing_failures, 1);
+    await call('recordProviderOutcome', provider, true);
+    assert.equal(await call('importLegacyProviderState', state, events), 'replayed');
+    assert.equal((await call('getProviderAvailability', provider)).status, 'closed');
+    await assert.rejects(
+      call('importLegacyProviderState', { ...state, status: 'open' }, events),
+      /differs from the applied snapshot/
+    );
+    await call('recordProviderOutcome', 'existing', true);
+    await assert.rejects(
+      call('importLegacyProviderState', { ...state, provider: 'existing' }, events),
+      /already owns the provider/
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});

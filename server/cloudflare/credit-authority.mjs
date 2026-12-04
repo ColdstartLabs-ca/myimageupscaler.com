@@ -166,6 +166,10 @@ const schema = `
     provider TEXT PRIMARY KEY NOT NULL REFERENCES provider_health_state(provider),
     claimed_at INTEGER NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS legacy_provider_imports (
+    provider TEXT PRIMARY KEY NOT NULL REFERENCES provider_health_state(provider),
+    digest TEXT NOT NULL
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS async_upscale_context (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES credit_reservations(job_id),
     fingerprint TEXT NOT NULL,
@@ -751,6 +755,92 @@ export class CreditAuthority extends DurableObject {
         .one();
       if (previous.count !== count)
         throw new Error('Imported batch usage differs from current count');
+    });
+  }
+
+  async importLegacyProviderState(state, events) {
+    const {
+      provider,
+      status,
+      consecutiveFailures,
+      openedUntil,
+      halfOpenSince,
+      lastFailureAt,
+      lastSuccessAt,
+      lastAlertedAt,
+      updatedAt,
+    } = state ?? {};
+    const timestamps = [openedUntil, halfOpenSince, lastFailureAt, lastSuccessAt, lastAlertedAt];
+    if (
+      !validProvider(provider) ||
+      !['closed', 'open', 'half_open'].includes(status) ||
+      !Number.isInteger(consecutiveFailures) ||
+      consecutiveFailures < 0 ||
+      consecutiveFailures > maxCredits ||
+      !Number.isSafeInteger(updatedAt) ||
+      timestamps.some(value => value !== null && !Number.isSafeInteger(value)) ||
+      !Array.isArray(events) ||
+      events.length > 10_000 ||
+      events.some(
+        event =>
+          ![0, 1].includes(event?.success) ||
+          (event.failureKind !== null && typeof event.failureKind !== 'string') ||
+          !Number.isSafeInteger(event.createdAt)
+      )
+    )
+      throw new Error('Invalid legacy provider snapshot');
+
+    const digest = await sha256Hex(
+      JSON.stringify([
+        status,
+        consecutiveFailures,
+        ...timestamps,
+        updatedAt,
+        events.map(event => [event.success, event.failureKind, event.createdAt]),
+      ])
+    );
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [previous] = sql
+        .exec('SELECT digest FROM legacy_provider_imports WHERE provider=?', provider)
+        .toArray();
+      if (previous) {
+        if (previous.digest !== digest)
+          throw new Error('Provider differs from the applied snapshot');
+        return 'replayed';
+      }
+      if (
+        sql.exec('SELECT 1 FROM provider_health_state WHERE provider=?', provider).toArray().length
+      ) {
+        throw new Error('Cloudflare already owns the provider');
+      }
+      sql.exec(
+        `INSERT INTO provider_health_state
+        (provider,status,consecutive_failures,opened_until,half_open_since,last_failure_at,last_success_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?)`,
+        provider,
+        status,
+        consecutiveFailures,
+        openedUntil,
+        halfOpenSince,
+        lastFailureAt,
+        lastSuccessAt,
+        updatedAt
+      );
+      if (lastAlertedAt !== null) {
+        sql.exec('INSERT INTO provider_health_alert_claims VALUES (?,?)', provider, lastAlertedAt);
+      }
+      for (const { success, failureKind, createdAt } of events) {
+        sql.exec(
+          'INSERT INTO provider_health_events (provider,success,failure_kind,created_at) VALUES (?,?,?,?)',
+          provider,
+          success,
+          failureKind,
+          createdAt
+        );
+      }
+      sql.exec('INSERT INTO legacy_provider_imports VALUES (?,?)', provider, digest);
+      return 'applied';
     });
   }
 

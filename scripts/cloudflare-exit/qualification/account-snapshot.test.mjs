@@ -28,6 +28,7 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '0046_subscription_retention_rollout',
       '0053_billing_analytics_events',
       '0054_browser_fingerprints',
+      '0056_provider_health_source',
     ]) {
       const schema = await readFile(
         new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
@@ -127,9 +128,48 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       last_success_at: expected,
       updated_at: expected,
     });
+    const provider = {
+      provider: 'preview-provider-snapshot',
+      status: 'half_open',
+      consecutive_failures: 5,
+      opened_until: at,
+      half_open_since: at,
+      last_failure_at: at,
+      last_success_at: null,
+      last_alerted_at: at,
+      updated_at: at,
+    };
+    const providerEvent = {
+      id: 1,
+      provider: provider.provider,
+      success: false,
+      failure_kind: 'billing',
+      created_at: at,
+    };
+    await importAccountSnapshotPage(db, 'provider_health_state', [provider]);
+    await importAccountSnapshotPage(db, 'provider_health_events', [providerEvent]);
+    await importAccountSnapshotPage(db, 'provider_health_events', [providerEvent]);
+    assert.deepEqual(await db.prepare('SELECT * FROM provider_health_state').first(), {
+      ...provider,
+      opened_until: expected,
+      half_open_since: expected,
+      last_failure_at: expected,
+      last_alerted_at: expected,
+      updated_at: expected,
+    });
+    assert.deepEqual(await db.prepare('SELECT * FROM provider_health_events').first(), {
+      ...providerEvent,
+      success: 0,
+      created_at: expected,
+    });
+
     const fingerprint = { id: randomUUID(), fingerprint_hash: 'synthetic-hash', user_id: id };
-    await importAccountSnapshotPage(db, 'browser_fingerprints', [{ ...fingerprint, created_at: at }]);
-    await importAccountSnapshotPage(db, 'browser_fingerprints', [{ ...fingerprint, created_at: at }]);
+    await importAccountSnapshotPage(db, 'browser_fingerprints', [
+      { ...fingerprint, created_at: at },
+    ]);
+    await importAccountSnapshotPage(db, 'browser_fingerprints', [
+      { ...fingerprint, created_at: at },
+    ]);
     assert.deepEqual(await db.prepare('SELECT * FROM browser_fingerprints').first(), {
       ...fingerprint,
       created_at: expected,
@@ -377,8 +417,59 @@ test('account snapshot preserves roles and scheduled subscription changes and re
         .first('source'),
       'postgres'
     );
+    const providerDelta = decodeAccountTransaction({
+      change: [
+        {
+          schema: 'public',
+          table: 'provider_health_state',
+          kind: 'update',
+          columnnames: Object.keys(provider),
+          columntypes: Object.keys(provider).map(key =>
+            key.endsWith('_at') ? 'timestamp with time zone' : 'text'
+          ),
+          columnvalues: Object.values({
+            ...provider,
+            status: 'closed',
+            half_open_since: null,
+            last_success_at: at,
+          }),
+          oldkeys: { keynames: ['provider'], keyvalues: [provider.provider] },
+        },
+        {
+          schema: 'public',
+          table: 'provider_health_events',
+          kind: 'delete',
+          oldkeys: { keynames: ['id'], keyvalues: [providerEvent.id] },
+        },
+      ],
+    });
+    const position = await db
+      .prepare("SELECT position FROM migration_checkpoints WHERE source='public.account_state'")
+      .first('position');
+    const providerBatch = {
+      previousPosition: position,
+      position: '0/1000',
+      changes: providerDelta,
+    };
+    assert.equal(await applyAccountBatch(db, providerBatch), 'applied');
+    assert.equal(await applyAccountBatch(db, providerBatch), 'replayed');
+    assert.deepEqual(
+      await db
+        .prepare('SELECT status,half_open_since,last_success_at FROM provider_health_state')
+        .first(),
+      {
+        status: 'closed',
+        half_open_since: null,
+        last_success_at: expected,
+      }
+    );
+    assert.equal(await db.prepare('SELECT * FROM provider_health_events').first(), null);
+
     await db.prepare('DELETE FROM profiles WHERE id = ?').bind(id).run();
-    assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM browser_fingerprints').first('count'), 0);
+    assert.equal(
+      await db.prepare('SELECT COUNT(*) AS count FROM browser_fingerprints').first('count'),
+      0
+    );
   } finally {
     await runtime.dispose();
   }

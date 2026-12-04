@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import application from '../../../worker.mjs';
+import { handleTailEvents } from '../../../workers/upscale-refund-tail/index.ts';
 import { CutoverWebhookInbox } from '../../../server/cloudflare/cutover-webhook-inbox.mjs';
 import {
   applyAccountBatch,
@@ -1052,6 +1053,27 @@ export default {
             response = new Response(null, { status: 204 });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
+          }
+        }
+      } else if (path === '/__preview/upscale-tail' && request.method === 'POST') {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          const trace = await request.json().catch(() => null);
+          if (!trace || trace.scriptName !== 'miu-supabase-exit-preview') {
+            response = new Response(null, { status: 400 });
+          } else {
+            const deliveries = [];
+            await handleTailEvents(
+              [trace],
+              { API_BASE_URL: url.origin, CRON_SECRET: env.CRON_SECRET },
+              async (input, init) => {
+                const target = await application.fetch(new Request(input, init), env, ctx);
+                deliveries.push({ status: target.status, ...(await target.json()) });
+                return new Response(null, { status: target.status });
+              }
+            );
+            response = Response.json({ deliveries });
           }
         }
       } else if (path === '/__preview/session-revocations' && request.method === 'POST') {

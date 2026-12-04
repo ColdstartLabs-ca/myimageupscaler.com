@@ -228,13 +228,20 @@ if (scopeId) {
     deliveryHash: createHash('sha256').update(deliveryToken).digest('hex'),
   });
   assert.equal(tailJob.outcome, 'admitted');
-  const tail = () =>
-    request(
-      '/api/cron/upscale-tail-refund',
-      null,
-      { jobId: tailJobId, rayId, outcome: 'exceededCpu' },
-      { 'x-cron-secret': cronSecret }
-    );
+  const tailTrace = {
+    scriptName: 'miu-supabase-exit-preview',
+    outcome: 'exceededCpu',
+    eventTimestamp: Date.now(),
+    event: {
+      request: {
+        method: 'POST',
+        url: origin + '/api/upscale',
+        headers: { 'cf-ray': rayId, 'x-upscale-job-id': tailJobId },
+      },
+    },
+  };
+  assert.equal((await request('/__preview/upscale-tail', null, tailTrace)).status, 401);
+  const tail = () => request('/__preview/upscale-tail', operator, tailTrace);
   const checkoutOwner = await signIn('preview-admin@example.test');
   const checkoutBridge = await request(
     '/api/auth/bridge',
@@ -271,50 +278,49 @@ if (scopeId) {
   fenceMs = await duringBrowserFence(async checkSessions => {
     const beganAt = performance.now();
     await control('fence');
-    try {
-      const [blocked, payment, active, account, gallery, blog, session, tailObserved] =
-        await Promise.all([
-          submit(input, true, true),
-          request('/api/webhooks/stripe', operator, heldEvent, {
-            ...scope,
-            'stripe-signature': 't=' + created + ',v1=' + signature,
-          }),
-          request('/api/upscale?active=1', null, null, { cookie }),
-          request('/api/me', null, null, { cookie }),
-          galleryWrite(),
-          request('/blog'),
-          checkout(),
-          tail(),
-          checkSessions(),
-        ]);
-      assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
-      assert.equal(blocked.response.headers.get('retry-after'), '3');
-      assert.equal(payment.status, 200, await payment.clone().text());
-      assert.deepEqual(await payment.json(), { received: true, queued: true });
-      assert.equal(active.status, 200);
-      assert.ok(!(await active.json()).jobs.some(job => job.jobId === jobId));
-      assert.equal(account.status, 200);
-      assert.equal(gallery.status, 503, await gallery.clone().text());
-      assert.equal(gallery.headers.get('retry-after'), '3');
-      assert.equal(blog.status, 200);
-      assert.match(await blog.text(), /<title>[^<]*blog/i);
-      const checkoutResult = await session.json();
-      assert.equal(session.status, 200, JSON.stringify(checkoutResult));
-      checkoutSessionId = checkoutResult.data.sessionId;
-      assert.match(checkoutSessionId, /^cs_test_preview_checkout_[a-f0-9]{32}$/);
-      assert.equal(tailObserved.status, 200);
-      assert.deepEqual(await tailObserved.json(), { success: true, refunded: false });
-      const pendingTail = await authority('readAsyncJob', tailOwner, tailJobId);
-      assert.equal(pendingTail.reservation.hard_worker_outcome, 'tail_observed_exceededCpu');
-      assert.equal(pendingTail.balance.total, 0);
-      const state = await control('state');
-      assert.equal(state.unsettled, 0);
-      assert.equal(state.firstCloudflareWrite, undefined);
-    } finally {
-      const promoted = await control('promote');
-      assert.equal(promoted.epoch, 2);
-      assert.equal(promoted.authority, 'cloudflare');
-    }
+    const [blocked, payment, active, account, gallery, blog, session, tailObserved] =
+      await Promise.all([
+        submit(input, true, true),
+        request('/api/webhooks/stripe', operator, heldEvent, {
+          ...scope,
+          'stripe-signature': 't=' + created + ',v1=' + signature,
+        }),
+        request('/api/upscale?active=1', null, null, { cookie }),
+        request('/api/me', null, null, { cookie }),
+        galleryWrite(),
+        request('/blog'),
+        checkout(),
+        tail(),
+        checkSessions(),
+      ]);
+    assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
+    assert.equal(blocked.response.headers.get('retry-after'), '3');
+    assert.equal(payment.status, 200, await payment.clone().text());
+    assert.deepEqual(await payment.json(), { received: true, queued: true });
+    assert.equal(active.status, 200);
+    assert.ok(!(await active.json()).jobs.some(job => job.jobId === jobId));
+    assert.equal(account.status, 200);
+    assert.equal(gallery.status, 503, await gallery.clone().text());
+    assert.equal(gallery.headers.get('retry-after'), '3');
+    assert.equal(blog.status, 200);
+    assert.match(await blog.text(), /<title>[^<]*blog/i);
+    const checkoutResult = await session.json();
+    assert.equal(session.status, 200, JSON.stringify(checkoutResult));
+    checkoutSessionId = checkoutResult.data.sessionId;
+    assert.match(checkoutSessionId, /^cs_test_preview_checkout_[a-f0-9]{32}$/);
+    assert.equal(tailObserved.status, 200);
+    assert.deepEqual(await tailObserved.json(), {
+      deliveries: [{ status: 200, success: true, refunded: false }],
+    });
+    const pendingTail = await authority('readAsyncJob', tailOwner, tailJobId);
+    assert.equal(pendingTail.reservation.hard_worker_outcome, 'tail_observed_exceededCpu');
+    assert.equal(pendingTail.balance.total, 0);
+    const state = await control('state');
+    assert.equal(state.unsettled, 0);
+    assert.equal(state.firstCloudflareWrite, undefined);
+    const promoted = await control('promote');
+    assert.equal(promoted.epoch, 2);
+    assert.equal(promoted.authority, 'cloudflare');
     const elapsed = Math.round(performance.now() - beganAt);
     assert.ok(elapsed < 10_000, 'Application fence exceeded 10 seconds: ' + elapsed);
     return elapsed;

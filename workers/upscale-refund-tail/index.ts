@@ -135,7 +135,8 @@ export function classifyHardWorkerFailure(trace: ITraceItem): IHardWorkerFailure
 async function refundHardFailure(
   trace: ITraceItem,
   env: IEnv,
-  observation: IHardWorkerFailureObservation
+  observation: IHardWorkerFailureObservation,
+  send: typeof fetch
 ): Promise<void> {
   const request = trace.event?.request;
   if (observation.method !== 'POST' || observation.pathname !== '/api/upscale') return;
@@ -145,7 +146,7 @@ async function refundHardFailure(
 
   const rayId = observation.rayId;
   if (!rayId) return;
-  const response = await fetch(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, {
+  const response = await send(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -169,23 +170,31 @@ async function refundHardFailure(
   }
 }
 
-export default {
-  async tail(events: ITraceItem[], env: IEnv): Promise<void> {
-    await Promise.all(
-      events.map(async trace => {
-        try {
-          const observation = classifyHardWorkerFailure(trace);
-          if (!observation) return;
+export async function handleTailEvents(
+  events: ITraceItem[],
+  env: IEnv,
+  send: typeof fetch = fetch
+): Promise<void> {
+  await Promise.all(
+    events.map(async trace => {
+      try {
+        const observation = classifyHardWorkerFailure(trace);
+        if (!observation) return;
 
-          console.error('Cloudflare hard Worker outcome', observation);
-          await refundHardFailure(trace, env, observation);
-        } catch (error) {
-          console.warn('Failed to process hard Worker failure tail event', {
-            outcome: trace.outcome,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      })
-    );
+        console.error('Cloudflare hard Worker outcome', observation);
+        await refundHardFailure(trace, env, observation, send);
+      } catch (error) {
+        console.warn('Failed to process hard Worker failure tail event', {
+          outcome: trace.outcome,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })
+  );
+}
+
+export default {
+  tail(events: ITraceItem[], env: IEnv): Promise<void> {
+    return handleTailEvents(events, env);
   },
 };
