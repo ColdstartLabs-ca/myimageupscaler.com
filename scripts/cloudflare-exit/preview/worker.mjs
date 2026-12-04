@@ -618,6 +618,12 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'oauth2.googleapis.com') {
     const request = new Request(input, init);
+    if (
+      url.pathname === '/token' &&
+      request.method === 'POST' &&
+      new URLSearchParams(await request.clone().text()).get('grant_type') === 'authorization_code'
+    )
+      return realFetch(request);
     if (url.pathname !== '/token' || request.method !== 'POST')
       return new Response(null, { status: 404 });
     const credentials = await request.formData();
@@ -1442,7 +1448,15 @@ async function rollbackDrill(request, env) {
   if (
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? '') ||
     !['pre-write', 'confirmed', 'ambiguous'].includes(scenario) ||
-    !['prepare', 'begin', 'reopen', 'replay', 'claim-postgres', 'confirm-postgres'].includes(step)
+    ![
+      'prepare',
+      'begin',
+      'reopen',
+      'recover-forward',
+      'replay',
+      'claim-postgres',
+      'confirm-postgres',
+    ].includes(step)
   ) {
     return new Response(null, { status: 400 });
   }
@@ -1471,6 +1485,16 @@ async function rollbackDrill(request, env) {
     }
     if (step === 'reopen') {
       return Response.json(await control.activate('supabase', 2, 'Synthetic preview reopen'));
+    }
+    if (step === 'recover-forward') {
+      if (typeof suppliedProof !== 'string' || !suppliedProof.trim() || suppliedProof.length > 200)
+        throw new Error('Recovery proof is required');
+      // The operator verified the uncertain write, so it settles as committed before reopening.
+      if ((await control.status()).unsettled > 0)
+        await control.finishWrite(id, 'committed', suppliedProof);
+      return Response.json(
+        await control.activate('cloudflare', 2, 'Recovered forward: ' + suppliedProof)
+      );
     }
     if (['replay', 'claim-postgres', 'confirm-postgres'].includes(step)) {
       const state = await control.status();

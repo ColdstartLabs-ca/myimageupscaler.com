@@ -391,7 +391,8 @@ assert.equal(
 if (scopeId) {
   const state = await control('state');
   assert.equal(state.unsettled, 0);
-  assert.equal(state.firstCloudflareWrite.proof, 'Upscale admission ' + jobId);
+  // The application-wide gate records the first promoted write: the scoped checkout.
+  assert.equal(state.firstCloudflareWrite.proof, 'POST /api/checkout 200');
   assert.equal(state.firstCloudflareWrite.epoch, 2);
   const replay = async expectedCount => {
     const response = await request(

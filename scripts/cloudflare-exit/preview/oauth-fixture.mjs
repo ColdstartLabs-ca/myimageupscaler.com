@@ -86,6 +86,8 @@ export async function oauthFixture(request, url) {
   const [clientId, secret] = fixtureCredentials(variant);
   const code = body.get('code') ?? '';
   const [marker, challenge, suffix] = code.split('.');
+  // Real Google authorization codes go to Google; only fixture codes stay synthetic.
+  if (variant === 'google' && !marker.startsWith('fixture-')) return;
   const verifier = body.get('code_verifier');
   const validChallenge =
     variant === 'facebook' ||

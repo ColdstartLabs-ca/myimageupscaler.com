@@ -22,8 +22,8 @@ const post = (path, body, headers = {}) =>
 async function authority(method, ...args) {
   const response = await post('/__preview/credit-authority', { method, args });
   const result = await response.json();
-  assert.ok(response.ok, method + ' failed: ' + result.error);
-  return result;
+  if (response.ok) return result;
+  throw new Error(method + ' failed: ' + result?.error);
 }
 
 const userId = randomUUID();

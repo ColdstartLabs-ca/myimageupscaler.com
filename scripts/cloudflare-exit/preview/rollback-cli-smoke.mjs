@@ -59,6 +59,21 @@ for (const [scenario, interrupt] of [
       previewRollbackRequest(token, id, scenario, 'replay'),
       /not the active authority/
     );
+    // After the operator verifies the uncertain write, the same command reopens Cloudflare.
+    const proof = 'D1 receipt verified for ' + id;
+    const resumed = JSON.parse((await run(id, scenario, '--resume-cloudflare', proof)).stdout);
+    const resumedAgain = JSON.parse((await run(id, scenario, '--resume-cloudflare', proof)).stdout);
+    assert.deepEqual(resumedAgain, resumed);
+    assert.deepEqual(resumed.decision, output.decision);
+    assert.equal(resumed.state.authority, 'cloudflare');
+    assert.equal(resumed.state.epoch, 3);
+    assert.equal(resumed.state.fenced, false);
+    assert.equal(resumed.state.unsettled, 0);
+    assert.equal(
+      resumed.state.firstCloudflareWrite.proof,
+      scenario === 'ambiguous' ? proof : 'Synthetic preview write proof'
+    );
+    await assert.rejects(previewRollbackRequest(token, id, scenario, 'reopen'), /failed \(409\)/);
   }
   results.push({
     id,

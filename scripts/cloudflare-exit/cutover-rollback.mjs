@@ -19,12 +19,13 @@ export async function previewRollbackRequest(token, id, scenario, step, details)
 
 export async function runPreviewRollback(
   request,
-  { replay = () => request('replay'), interruptAfterFence = false } = {}
+  { replay = () => request('replay'), interruptAfterFence = false, resumeProof } = {}
 ) {
   const { decision, state } = await request('begin');
+  const reopenedAuthority = decision.action === 'recover_forward' ? 'cloudflare' : 'supabase';
   if (
     decision.epoch !== 2 ||
-    (!state.fenced && (state.epoch !== 3 || state.authority !== 'supabase'))
+    (!state.fenced && (state.epoch !== 3 || state.authority !== reopenedAuthority))
   )
     throw new Error('Rollback did not verify a fenced epoch or an already-completed reversal');
 
@@ -40,6 +41,11 @@ export async function runPreviewRollback(
     if (reopened.authority !== 'supabase' || reopened.fenced || reopened.epoch !== 3)
       throw new Error('Rollback did not verify the reopened legacy authority');
     return { decision, state: reopened, replay: await replay() };
+  } else if (decision.action === 'recover_forward' && resumeProof) {
+    const resumed = await request('recover-forward', { proof: resumeProof });
+    if (resumed.authority !== 'cloudflare' || resumed.fenced || resumed.epoch !== 3)
+      throw new Error('Rollback did not verify the resumed Cloudflare authority');
+    return { decision, state: resumed };
   } else if (decision.action === 'recover_forward' && state.fenced) {
     return { decision, state };
   } else {
@@ -48,20 +54,25 @@ export async function runPreviewRollback(
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [target, id, scenario, tokenFile, fault] = process.argv.slice(2);
+  const [target, id, scenario, tokenFile, fault, resumeProof] = process.argv.slice(2);
   if (
     target !== '--preview' ||
     !/^[a-f0-9-]{36}$/.test(id ?? '') ||
     !scenarios.includes(scenario) ||
     !tokenFile ||
-    (fault && fault !== '--interrupt-after-fence')
+    (fault && !['--interrupt-after-fence', '--resume-cloudflare'].includes(fault)) ||
+    (fault === '--resume-cloudflare' && !resumeProof?.trim())
   ) {
-    throw new Error('Usage: node cutover-rollback.mjs --preview ID SCENARIO OPERATOR_TOKEN_FILE');
+    throw new Error(
+      'Usage: node cutover-rollback.mjs --preview ID SCENARIO OPERATOR_TOKEN_FILE ' +
+        '[--interrupt-after-fence | --resume-cloudflare VERIFIED_PROOF]'
+    );
   }
   const token = (await readFile(tokenFile, 'utf8')).trim();
   const request = (step, details) => previewRollbackRequest(token, id, scenario, step, details);
   const output = await runPreviewRollback(request, {
     interruptAfterFence: fault === '--interrupt-after-fence',
+    resumeProof: fault === '--resume-cloudflare' ? resumeProof : undefined,
   });
   console.log(JSON.stringify(output));
 }
