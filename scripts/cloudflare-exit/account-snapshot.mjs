@@ -422,6 +422,59 @@ const tables = {
       created_at: timestamp,
     },
   },
+  repeat_purchase_rollout: {
+    cursorType: 'boolean',
+    partialUpdates: true,
+    shape: {
+      id: z.literal(true).transform(Number),
+      auto_top_up_enabled: flag,
+      auto_top_up_percent: integer,
+      repeat_purchase_enabled: flag,
+      repeat_purchase_percent: integer,
+      updated_at: timestamp,
+    },
+  },
+  auto_top_up_checkout_consents: {
+    cursorType: 'uuid',
+    key: 'consent_version',
+    partialUpdates: true,
+    shape: {
+      consent_version: uuid,
+      user_id: uuid,
+      checkout_session_id: text.nullable(),
+      threshold_credits: integer,
+      pack_key: z.enum(['small', 'medium']),
+      stripe_price_id: text,
+      stripe_customer_id: text,
+      consented_at: timestamp,
+      created_at: timestamp,
+    },
+  },
+  auto_top_up_settings: {
+    cursorType: 'uuid',
+    key: 'user_id',
+    partialUpdates: true,
+    shape: {
+      user_id: uuid,
+      enabled: flag,
+      pending_enabled: flag,
+      threshold_credits: integer,
+      pack_key: z.enum(['small', 'medium']),
+      stripe_price_id: text,
+      stripe_customer_id: text,
+      stripe_payment_method_id: text.nullable(),
+      consent_version: uuid,
+      checkout_session_id: text.nullable(),
+      consented_at: timestamp,
+      last_refill_at: timestamp.nullable(),
+      consecutive_failures: integer,
+      failure_reason: text.nullable(),
+      created_at: timestamp,
+      updated_at: timestamp,
+      charge_claim_id: uuid.nullable(),
+      charge_claimed_at: timestamp.nullable(),
+    },
+  },
   experiment_arms: {
     cursorType: 'bigint',
     partialUpdates: true,
@@ -557,8 +610,8 @@ export function decodeAccountTransaction(transaction) {
     const keyIndex = change.oldkeys?.keynames.indexOf(key);
     const previousId = keyIndex >= 0 ? change.oldkeys.keyvalues[keyIndex] : undefined;
     if (change.kind === 'delete') {
-      const id = shape[key].parse(previousId);
-      return { table, kind: 'delete', id };
+      shape[key].parse(previousId);
+      return { table, kind: 'delete', id: previousId };
     }
     if (change.kind !== 'insert' && change.kind !== 'update') {
       throw new Error('Unsupported account WAL operation');

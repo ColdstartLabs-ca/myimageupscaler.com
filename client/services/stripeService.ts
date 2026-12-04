@@ -277,15 +277,6 @@ async function createCheckoutSessionInternal(
     autoTopUp?: ICheckoutSessionRequest['autoTopUp'];
   }
 ): Promise<ICheckoutSessionResponse> {
-  const supabase = await getSupabase();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-
-  if (!session?.access_token) {
-    throw new Error('User not authenticated');
-  }
-
   const request: ICheckoutSessionRequest = {
     priceId,
     successUrl: options?.successUrl,
@@ -298,10 +289,7 @@ async function createCheckoutSessionInternal(
 
   const response = await fetch('/api/checkout', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-    },
+    headers: await getBillingMutationHeaders(),
     body: JSON.stringify(request),
   });
 

@@ -4,6 +4,13 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import Stripe from 'stripe';
 
+const { contextMock, verifyAuthMock } = vi.hoisted(() => ({
+  contextMock: vi.fn(),
+  verifyAuthMock: vi.fn(),
+}));
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: contextMock }));
+vi.mock('@/lib/middleware/auth', () => ({ verifyApiAuth: verifyAuthMock }));
+
 const persistCheckoutIntentContextMock = vi.hoisted(() => vi.fn());
 const validateExperimentCheckoutAttributionMock = vi.hoisted(() => vi.fn());
 const autoTopUpUpsertMock = vi.hoisted(() => vi.fn());
@@ -135,6 +142,37 @@ describe('POST /api/checkout price alignment', () => {
     });
   }
 
+  test('creates a checkout for the native D1 owner without accessing legacy profiles', async () => {
+    const db = {
+      prepare: vi.fn((query: string) => ({ bind: (...values: unknown[]) => ({ query, values }) })),
+      batch: vi
+        .fn()
+        .mockResolvedValue([
+          { results: [{ stripe_customer_id: 'cus_native', signup_country: 'US' }] },
+        ]),
+    };
+    contextMock.mockReturnValue({ env: { CHECKOUT_ON_D1: '1', APP_DB: db } });
+    verifyAuthMock.mockResolvedValue({
+      user: { id: 'native-owner', email: 'native@example.test' },
+    });
+    const priceId = STRIPE_PRICES.SMALL_CREDITS;
+    const response = await POST(
+      new NextRequest('http://localhost:3000/api/checkout', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
+        body: JSON.stringify({ priceId }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(getCreatedSessionParams().customer).toBe('cus_native');
+    expect(getCreatedSessionParams().metadata?.user_id).toBe('native-owner');
+    expect(db.batch.mock.calls.flat(2)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ values: ['native-owner'] })])
+    );
+    expect(fromMock).not.toHaveBeenCalled();
+    expect(getUserMock).not.toHaveBeenCalled();
+  });
+
   function getCreatedSessionParams(): TCheckoutSessionParams {
     expect(sessionCreateMock).toHaveBeenCalledTimes(1);
     return sessionCreateMock.mock.calls[0][0] as TCheckoutSessionParams;
@@ -142,6 +180,8 @@ describe('POST /api/checkout price alignment', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    contextMock.mockReset();
+    verifyAuthMock.mockReset();
     validateExperimentCheckoutAttributionMock.mockResolvedValue({
       valid: true,
       attribution: {

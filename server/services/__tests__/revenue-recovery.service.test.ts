@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RevenueRecoveryService } from '@server/services/revenue-recovery.service';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
+
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: vi.fn() }));
 
 const upserts: unknown[] = [];
 const updates: unknown[] = [];
@@ -123,6 +126,7 @@ vi.mock('@server/supabase/supabaseAdmin', () => ({
 describe('RevenueRecoveryService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getCloudflareContext).mockReset();
     upserts.length = 0;
     updates.length = 0;
     selectedUpdates.length = 0;
@@ -185,6 +189,49 @@ describe('RevenueRecoveryService', () => {
       })
     );
     expect(supabaseAdmin.from).toHaveBeenCalledWith('revenue_recovery_intents');
+  });
+
+  it('resolves a verified D1 cohort member by email and queues through the native consent path', async () => {
+    const prepare = vi.fn((query: string) => ({
+      bind: (...values: unknown[]) => ({ query, values }),
+    }));
+    const batch = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { results: [{ userId: 'user_1', email: 'user@example.com', emailVerified: 1 }] },
+      ])
+      .mockResolvedValueOnce([{ results: [] }])
+      .mockResolvedValueOnce([{ results: [] }])
+      .mockResolvedValueOnce([{ results: [{ id: 'intent_1' }] }]);
+    vi.mocked(getCloudflareContext).mockReturnValue({
+      env: {
+        REVENUE_RECOVERY_ON_D1: '1',
+        EMAIL_PREFERENCES_ON_D1: '1',
+        APP_DB: { prepare, batch },
+      },
+    } as unknown as ReturnType<typeof getCloudflareContext>);
+    const service = new RevenueRecoveryService({
+      amplitudeService: {
+        downloadCohortMembers: vi.fn().mockResolvedValue([{ email: 'USER@example.com', raw: {} }]),
+      } as never,
+      lifecycleService: { queueLifecycleEmail } as never,
+    });
+    const result = await service.importAmplitudeCohort({
+      cohortId: 'fixture',
+      audienceKey: 'checkout_abandoner',
+      dryRun: false,
+    });
+    expect(result).toMatchObject({ matchedProfiles: 1, upsertedIntents: 1, queuedEmails: 1 });
+    expect(batch.mock.calls[0][0][0].values).toEqual(['user@example.com']);
+    expect(queueLifecycleEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user_1',
+        recoveryAudience: 'checkout_abandoner',
+        recipientEmail: 'user@example.com',
+      })
+    );
+    expect(supabaseAdmin.auth.admin.listUsers).not.toHaveBeenCalled();
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
   });
 
   it('should not persist rows during dry run', async () => {

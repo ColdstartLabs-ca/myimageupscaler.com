@@ -81,6 +81,10 @@ export async function captureRecoveryIntent(
            identity_verified_at = excluded.identity_verified_at, consent_basis = excluded.consent_basis,
            source_surface = excluded.source_surface, expires_at = excluded.expires_at
          WHERE julianday(excluded.last_seen_at) >= julianday(revenue_recovery_intents.last_seen_at)
+           AND (excluded.source <> 'amplitude_cohort' OR NOT EXISTS (
+             SELECT 1 FROM email_lifecycle_queue q WHERE q.user_id = excluded.user_id
+               AND q.status = 'pending' AND json_extract(q.metadata, '$.audience_key') = excluded.audience_key
+           ))
          RETURNING id`
       )
       .bind(

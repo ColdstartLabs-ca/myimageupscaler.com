@@ -772,3 +772,83 @@ test('editorial WAL updates preserve omitted TOAST values and require a prior ro
     await runtime.dispose();
   }
 });
+
+test('replicates updates and deletions using a boolean rollout key', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    for (const migration of [
+      '0002_migration_checkpoints',
+      '0005_account_reads',
+      '0016_account_replication_checkpoint',
+      '0040_checkout_auto_top_up',
+    ]) {
+      const schema = await readFile(
+        new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        schema
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
+    const at = '2026-12-04T10:00:00.000000Z';
+    const source = {
+      id: true,
+      auto_top_up_enabled: true,
+      auto_top_up_percent: 5,
+      repeat_purchase_enabled: false,
+      repeat_purchase_percent: 0,
+      updated_at: at,
+    };
+    await importAccountSnapshotPage(db, 'repeat_purchase_rollout', [source]);
+    await importAccountSnapshotPage(db, 'repeat_purchase_rollout', [source]);
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'repeat_purchase_rollout', [{ ...source, id: false }])
+    );
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'repeat_purchase_rollout', [
+        { ...source, auto_top_up_percent: 15 },
+      ])
+    );
+    const table = 'repeat_purchase_rollout';
+    const origin = { schema: 'public', table, oldkeys: { keynames: ['id'], keyvalues: [true] } };
+    const changes = decodeAccountTransaction({
+      change: [
+        {
+          ...origin,
+          kind: 'update',
+          columnnames: ['id', 'auto_top_up_percent'],
+          columntypes: ['boolean', 'integer'],
+          columnvalues: [true, 15],
+        },
+      ],
+    });
+    const initial = await db
+      .prepare('SELECT id, auto_top_up_percent FROM repeat_purchase_rollout')
+      .first();
+    assert.deepEqual(initial, { id: 1, auto_top_up_percent: 5 });
+    await applyAccountBatch(db, { previousPosition: '0/0', position: '0/1', changes });
+    assert.equal(
+      await db
+        .prepare('SELECT auto_top_up_percent FROM repeat_purchase_rollout')
+        .first('auto_top_up_percent'),
+      15
+    );
+    const deletion = decodeAccountTransaction({ change: [{ ...origin, kind: 'delete' }] });
+    await applyAccountBatch(db, { previousPosition: '0/1', position: '0/2', changes: deletion });
+    assert.equal(
+      await db.prepare('SELECT COUNT(*) AS count FROM repeat_purchase_rollout').first('count'),
+      0
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});

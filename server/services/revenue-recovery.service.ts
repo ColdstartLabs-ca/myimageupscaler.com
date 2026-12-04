@@ -355,6 +355,7 @@ export class RevenueRecoveryService {
   async importAmplitudeCohort(
     input: IImportRecoveryCohortInput
   ): Promise<IImportRecoveryCohortResult> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
     const dryRun = input.dryRun ?? true;
     const result: IImportRecoveryCohortResult = {
       dryRun,
@@ -406,6 +407,10 @@ export class RevenueRecoveryService {
       }
 
       if (dryRun) continue;
+      if (database && (await this.hasPendingQueue(user.userId, input.audienceKey))) {
+        result.duplicatePending++;
+        continue;
+      }
 
       const upserted = await this.upsertImportedCohortIntent({
         userId: user.userId,
@@ -414,8 +419,9 @@ export class RevenueRecoveryService {
         member,
       });
       if (upserted) result.upsertedIntents++;
+      if (database && !upserted) continue;
 
-      if (await this.hasPendingQueue(user.userId, input.audienceKey)) {
+      if (!database && (await this.hasPendingQueue(user.userId, input.audienceKey))) {
         result.duplicatePending++;
         continue;
       }
@@ -424,6 +430,7 @@ export class RevenueRecoveryService {
         campaignKey: AUDIENCE_CAMPAIGN_MAP[input.audienceKey],
         userId: user.userId,
         recipientEmail: user.email,
+        recoveryAudience: database ? input.audienceKey : undefined,
         scheduledFor: new Date(),
         templateData: this.getTemplateData({ audienceKey: input.audienceKey }),
         metadata: {
@@ -435,7 +442,7 @@ export class RevenueRecoveryService {
       });
       if (queueResult.queued) {
         result.queuedEmails++;
-        await this.markIntentQueued(user.userId, input.audienceKey);
+        if (!database) await this.markIntentQueued(user.userId, input.audienceKey);
       } else if (queueResult.reason === 'suppressed_frequency_cap') {
         result.duplicatePending++;
       }
@@ -447,16 +454,9 @@ export class RevenueRecoveryService {
   private async resolveMember(
     member: IAmplitudeCohortMember
   ): Promise<IResolvedRecoveryUser | null> {
-    if (member.userId) {
-      const { data: profile } = await supabaseAdmin
-        .from('profiles')
-        .select('id')
-        .eq('id', member.userId)
-        .maybeSingle();
-      if (profile?.id) {
-        const authUser = await this.getVerifiedAuthUserById(String(profile.id));
-        return authUser ?? { userId: String(profile.id), email: null };
-      }
+    if (member.userId && (await this.profileExists(member.userId))) {
+      const authUser = await this.getVerifiedAuthUserById(member.userId);
+      return authUser ?? { userId: member.userId, email: null };
     }
 
     if (!member.email) return null;
@@ -484,6 +484,21 @@ export class RevenueRecoveryService {
 
   private async getVerifiedAuthUserByEmail(email: string): Promise<IResolvedRecoveryUser | null> {
     const normalizedEmail = email.toLowerCase();
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      const [matches] = await database.batch([
+        database
+          .prepare(
+            `SELECT u.id AS userId, u.email, u.emailVerified
+           FROM "user" u JOIN profiles p ON p.id = u.id
+           WHERE lower(u.email) = ? LIMIT 2`
+          )
+          .bind(normalizedEmail),
+      ]);
+      if (matches.results.length !== 1) return null;
+      const match = matches.results[0] as { userId: string; email: string; emailVerified: number };
+      return match.emailVerified === 1 ? { userId: match.userId, email: match.email } : null;
+    }
     let page = 1;
     for (;;) {
       const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 1000 });
@@ -501,6 +516,13 @@ export class RevenueRecoveryService {
   }
 
   private async profileExists(userId: string): Promise<boolean> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      const [profiles] = await database.batch([
+        database.prepare('SELECT id FROM profiles WHERE id = ?').bind(userId),
+      ]);
+      return profiles.results.length === 1;
+    }
     const { data, error } = await supabaseAdmin
       .from('profiles')
       .select('id')
@@ -759,6 +781,28 @@ export class RevenueRecoveryService {
     cohortId: string;
     member: IAmplitudeCohortMember;
   }): Promise<boolean> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      const now = new Date();
+      return captureRecoveryIntent(
+        database,
+        {
+          userId: params.userId,
+          audienceKey: params.audienceKey,
+          source: 'amplitude_cohort',
+          sourceId: params.cohortId,
+          identityVerifiedAt: now.toISOString(),
+          consentBasis: RECOVERY_CONSENT_BASIS,
+          sourceSurface: 'amplitude_cohort',
+          expiresAt: this.getRecoveryIntentExpiry(now),
+          context: this.stripUndefined({
+            amplitude_id: params.member.amplitudeId,
+            has_email_identifier: Boolean(params.member.email),
+          }),
+        },
+        now
+      );
+    }
     const { error } = await supabaseAdmin.from('revenue_recovery_intents').upsert(
       this.stripUndefined({
         user_id: params.userId,

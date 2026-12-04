@@ -67,6 +67,49 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    const checkoutOwner = '63333333-3333-4333-8333-333333333333';
+    const checkoutCustomer = 'cus_preview_checkout_admin';
+    const checkoutPrice = 'price_preview_credit_pack_small';
+    if (request.method === 'GET' && url.pathname === '/v1/prices/' + checkoutPrice) {
+      return Response.json({
+        id: checkoutPrice,
+        type: 'one_time',
+        unit_amount: 499,
+        product: 'prod_preview_checkout',
+        currency: 'usd',
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/customers') {
+      const payload = new URLSearchParams(await request.text());
+      if (
+        payload.get('metadata[supabase_user_id]') === checkoutOwner &&
+        payload.get('email') === 'preview-admin@example.test' &&
+        request.headers.get('idempotency-key') === 'miu_customer:' + checkoutOwner + ':new'
+      ) {
+        return Response.json({ id: checkoutCustomer, object: 'customer' });
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
+      const payload = new URLSearchParams(await request.text());
+      const key = request.headers.get('idempotency-key');
+      if (
+        /^miu_checkout_[a-f0-9]{64}$/.test(key ?? '') &&
+        payload.get('customer') === checkoutCustomer &&
+        payload.get('mode') === 'payment' &&
+        payload.get('metadata[user_id]') === checkoutOwner &&
+        payload.get('metadata[price_id]') === checkoutPrice &&
+        payload.get('metadata[auto_top_up_threshold]') === '3' &&
+        payload.get('payment_intent_data[setup_future_usage]') === 'off_session' &&
+        payload.get('success_url')?.startsWith(env.NEXT_PUBLIC_BASE_URL + '/success?')
+      ) {
+        const id = 'cs_test_preview_checkout_' + key.slice(-32);
+        return Response.json({
+          id,
+          object: 'checkout.session',
+          url: env.NEXT_PUBLIC_BASE_URL + '/success?session_id=' + id,
+        });
+      }
+    }
     if (request.method === 'POST' && url.pathname === '/v1/billing_portal/sessions') {
       const payload = new URLSearchParams(await request.text());
       const billingUrl = new URL('/dashboard/billing', env.NEXT_PUBLIC_BASE_URL).href;
@@ -236,12 +279,30 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === 'amplitude.com') {
     const request = new Request(input, init);
     const expected = 'Basic ' + btoa(env.AMPLITUDE_API_KEY + ':' + env.AMPLITUDE_SECRET_KEY);
-    if (
-      request.method !== 'GET' ||
-      url.pathname !== '/api/2/events/segmentation' ||
-      request.headers.get('authorization') !== expected
-    )
+    if (request.method !== 'GET' || request.headers.get('authorization') !== expected) {
       return new Response(null, { status: 401 });
+    }
+    if (url.pathname === '/api/5/cohorts/request/preview-recovery') {
+      return Response.json({ request_id: 'preview-recovery-download' });
+    }
+    if (url.pathname === '/api/5/cohorts/request-status/preview-recovery-download') {
+      return Response.json({ async_status: 'JOB COMPLETED' });
+    }
+    if (url.pathname === '/api/5/cohorts/request/preview-recovery-download/file') {
+      return Response.json({
+        users: [
+          { email: 'PREVIEW-COHORT@example.test' },
+          { user_id: '73333333-3333-4333-8333-333333333333' },
+          { email: 'preview-cohort-opt-out@example.test' },
+          {
+            user_id: '75333333-3333-4333-8333-333333333333',
+            email: 'preview-cohort-unverified@example.test',
+          },
+          { email: 'preview-cohort-unknown@example.test' },
+        ],
+      });
+    }
+    if (url.pathname !== '/api/2/events/segmentation') return new Response(null, { status: 404 });
     const event = JSON.parse(url.searchParams.get('e') ?? '{}');
     const total = {
       image_upscale_started: 100,
@@ -669,6 +730,26 @@ export default {
         (path === '/api/email/preferences' && request.method === 'PATCH')
       ) {
         response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/admin/recovery-cohorts/import' && request.method === 'POST') {
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response =
+          body?.cohortId === 'preview-recovery' && body?.audienceKey === 'checkout_abandoner'
+            ? await application.fetch(request, env, ctx)
+            : new Response(null, { status: 400 });
+      } else if (path === '/api/checkout' && request.method === 'POST') {
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response = [
+          env.NEXT_PUBLIC_STRIPE_PRICE_HOBBY,
+          env.NEXT_PUBLIC_STRIPE_PRICE_CREDITS_SMALL,
+        ].includes(body?.priceId)
+          ? await application.fetch(request, env, ctx)
+          : new Response(null, { status: 400 });
       } else if (path === '/api/email/send' && request.method === 'POST') {
         const body = await request
           .clone()
