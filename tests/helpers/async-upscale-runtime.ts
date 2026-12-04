@@ -17,7 +17,9 @@ import path from 'node:path';
 import { startAsyncUpscaleDatabase, type IAsyncUpscaleDatabase } from './async-upscale-database';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const SCRATCH = path.join(ROOT, '.tmp/async-upscale/runtime');
+const cloudflareData =
+  hostEnvironment.MIU_ASYNC_UPSCALE_BACKEND === 'd1' || argv.includes('--cloudflare');
+const SCRATCH = path.join(ROOT, '.tmp/async-upscale', cloudflareData ? 'runtime-d1' : 'runtime');
 const require = createRequire(import.meta.url);
 const pinnedWorkerdPath =
   hostEnvironment.MINIFLARE_WORKERD_PATH ?? (require('workerd') as { default?: unknown }).default;
@@ -36,7 +38,11 @@ const R2_PRIVATE_BUCKET = 'miu-private';
 export const R2_PUBLIC_BUCKET = 'miu-public';
 /** Private prefix the blog upload stages the original under before the edge transform. */
 export const R2_STAGED_BLOG_PREFIX = 'dev/blog-transform/';
-export const ASYNC_RUNTIME_ARTIFACTS = path.join(ROOT, 'test-results/async-upscale-runtime');
+export const ASYNC_RUNTIME_ARTIFACTS = path.join(
+  ROOT,
+  'test-results',
+  cloudflareData ? 'async-upscale-runtime-d1' : 'async-upscale-runtime'
+);
 
 // This configuration deliberately has no test-mode dev server or remote-user teardown.
 export default defineConfig({
@@ -97,6 +103,8 @@ export interface IAsyncUpscaleRuntime {
   browserOrigin: string;
   externalRequest(url: string, init?: RequestInit): Promise<Response>;
   database: IAsyncUpscaleDatabase;
+  d1?: Awaited<ReturnType<Miniflare['getD1Database']>>;
+  flushCredits?: () => Promise<void>;
   artifact: IArtifact;
   createUser: IAsyncUpscaleDatabase['createUser'];
   setProviderDelayMs(milliseconds: number): void;
@@ -387,7 +395,9 @@ export async function startAsyncUpscaleRuntime(
         ? new Date(prediction.startedAt + prediction.delayMs).toISOString()
         : null,
       output:
-        completed && !prediction.error ? [`${DELIVERY_ORIGIN}/${prediction.id}/output.png`] : null,
+        completed && !prediction.error && !prediction.canceled
+          ? [`${DELIVERY_ORIGIN}/${prediction.id}/output.png`]
+          : null,
       error: completed ? prediction.error : null,
       logs: '',
       urls: {
@@ -700,6 +710,7 @@ export async function startAsyncUpscaleRuntime(
       throw new Error('The pinned workerd package did not expose an executable path');
     if (!existsSync(workerdPath))
       throw new Error(`Pinned workerd binary is missing: ${workerdPath}`);
+    const useD1 = cloudflareData && options.subject === 'candidate';
     const previousWorkerdPath = hostEnvironment.MINIFLARE_WORKERD_PATH;
     hostEnvironment.MINIFLARE_WORKERD_PATH = workerdPath;
     try {
@@ -712,7 +723,11 @@ export async function startAsyncUpscaleRuntime(
         inspectorPort: 0,
         cf: { country: 'US', colo: 'YVR' },
         r2Buckets: ['NEXT_INC_CACHE_R2_BUCKET'],
-        durableObjects: { NEXT_CACHE_DO_QUEUE: { className: 'DOQueueHandler', useSQLite: true } },
+        d1Databases: useD1 ? ['APP_DB'] : undefined,
+        durableObjects: {
+          NEXT_CACHE_DO_QUEUE: { className: 'DOQueueHandler', useSQLite: true },
+          ...(useD1 && { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } }),
+        },
         assets: {
           directory: path.join(buildRoot, 'source/.open-next/assets'),
           binding: 'ASSETS',
@@ -742,6 +757,11 @@ export async function startAsyncUpscaleRuntime(
           R2_ACCESS_KEY_ID: 'fixture-r2-access-key',
           R2_SECRET_ACCESS_KEY: 'fixture-r2-secret-key',
           BLOG_API_KEY: 'synthetic-blog-key',
+          ...(useD1 && {
+            CREDIT_AUTHORITY_NAME: 'runtime-fixture',
+            ACCOUNT_READS_ON_D1: '1',
+            PROCESSING_JOBS_ON_D1: '1',
+          }),
         },
         outboundService: async request => {
           const url = new URL(request.url);
@@ -767,6 +787,32 @@ export async function startAsyncUpscaleRuntime(
     }
     inspector = await connectInspector(worker, options.subject);
     const runtimeWorker = worker;
+    const d1 = useD1 ? await runtimeWorker.getD1Database('APP_DB') : undefined;
+    if (d1) {
+      for (const file of (await readdir(path.join(ROOT, 'd1/migrations'))).sort()) {
+        const version = Number(file.slice(0, 4));
+        if (!(version >= 3 && version <= 11) && ![18, 19, 20, 35].includes(version)) continue;
+        const migration = await readFile(path.join(ROOT, 'd1/migrations', file), 'utf8');
+        await d1.batch(
+          migration
+            .split(';')
+            .map(sql => sql.trim())
+            .filter(Boolean)
+            .map(sql => d1.prepare(sql))
+        );
+      }
+    }
+    const creditFixture = async (operation: 'seed' | 'flush', args: unknown[] = []) => {
+      const response = await runtimeWorker.dispatchFetch(ORIGIN + '/__runtime_fixture/credits', {
+        method: 'POST',
+        headers: { 'x-cron-secret': 'local-runtime-cron-only', 'content-type': 'application/json' },
+        body: JSON.stringify({ operation, args }),
+      });
+      if (!response.ok)
+        throw new Error(
+          'Credit fixture returned ' + response.status + ': ' + (await response.text())
+        );
+    };
     return {
       // NextRequest normalizes loopback IPs to localhost. Matching the browser
       // Host keeps locale rewrites internal, as they are on the deployed domain.
@@ -781,6 +827,8 @@ export async function startAsyncUpscaleRuntime(
         });
       },
       database,
+      d1,
+      flushCredits: useD1 ? () => creditFixture('flush') : undefined,
       artifact,
       calls,
       invocations,
@@ -812,6 +860,77 @@ export async function startAsyncUpscaleRuntime(
       },
       createUser: async userOptions => {
         const user = await database.createUser(userOptions);
+        if (d1) {
+          const {
+            rows: [profile],
+          } = await database.pool.query(
+            `SELECT stripe_customer_id, subscription_status, subscription_tier, signup_country, region_tier,
+                created_at, updated_at, subscription_credits_balance, purchased_credits_balance
+             FROM profiles WHERE id = $1`,
+            [user.id]
+          );
+          const {
+            rows: [subscription],
+          } = await database.pool.query(
+            `SELECT id, status, price_id, current_period_start, current_period_end, created_at, updated_at
+             FROM subscriptions WHERE user_id = $1`,
+            [user.id]
+          );
+          const hash = createHash('sha256').update(user.id).digest('hex');
+          await d1.batch([
+            d1
+              .prepare(
+                `INSERT INTO profiles (id, stripe_customer_id, subscription_status, subscription_tier,
+                  signup_country, region_tier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                user.id,
+                profile.stripe_customer_id,
+                profile.subscription_status,
+                profile.subscription_tier,
+                profile.signup_country,
+                profile.region_tier,
+                new Date(profile.created_at).toISOString(),
+                new Date(profile.updated_at).toISOString()
+              ),
+            d1
+              .prepare(
+                `INSERT INTO free_credit_grants (id, user_id, identity_hash, network_hash, granted_credits, created_at)
+               VALUES (?, ?, ?, ?, 0, ?)`
+              )
+              .bind(
+                crypto.randomUUID(),
+                user.id,
+                hash,
+                hash,
+                new Date(profile.created_at).toISOString()
+              ),
+            ...(subscription
+              ? [
+                  d1
+                    .prepare(
+                      `INSERT INTO subscriptions (id, user_id, status, price_id, current_period_start, current_period_end,
+                 created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+                    )
+                    .bind(
+                      subscription.id,
+                      user.id,
+                      subscription.status,
+                      subscription.price_id,
+                      new Date(subscription.current_period_start).toISOString(),
+                      new Date(subscription.current_period_end).toISOString(),
+                      new Date(subscription.created_at).toISOString(),
+                      new Date(subscription.updated_at).toISOString()
+                    ),
+                ]
+              : []),
+          ]);
+          await creditFixture('seed', [
+            user.id,
+            profile.subscription_credits_balance,
+            profile.purchased_credits_balance,
+          ]);
+        }
         users.set(user.id, user);
         return user;
       },
@@ -913,6 +1032,7 @@ async function run(command: string, args: string[], cwd: string, logPath: string
       NEXT_PUBLIC_ENV: 'production',
       NEXT_TELEMETRY_DISABLED: '1',
       WRANGLER_SEND_METRICS: 'false',
+      ...(cloudflareData && { MIU_ASYNC_UPSCALE_BACKEND: 'd1' }),
       NEXT_PUBLIC_SUPABASE_URL: SUPABASE_ORIGIN,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture-anon-key',
       NEXT_PUBLIC_BASE_URL: ORIGIN,
@@ -939,7 +1059,20 @@ async function build(subject: IRuntimeOptions['subject']): Promise<void> {
   await mkdir(source, { recursive: true });
   const files = [
     ...new Set(
-      execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: ROOT })
+      execFileSync(
+        'git',
+        [
+          'ls-files',
+          '-co',
+          '--exclude-standard',
+          '-z',
+          '--',
+          '.',
+          ':(exclude).tmp',
+          ':(exclude).afk',
+        ],
+        { cwd: ROOT }
+      )
         .toString()
         .split('\0')
         .filter(Boolean)
@@ -976,6 +1109,30 @@ async function build(subject: IRuntimeOptions['subject']): Promise<void> {
     );
     await writeFile(routePath, mutation);
     hash.update('\0synchronous-control\0').update(mutation);
+  }
+  if (cloudflareData && subject === 'candidate') {
+    const entry = path.join(source, 'worker.mjs');
+    await copyFile(entry, path.join(source, 'runtime-application.mjs'));
+    const fixture = `
+      import application from './runtime-application.mjs';
+      export * from './runtime-application.mjs';
+      export default {
+        async fetch(request, env, ctx) {
+          if (new URL(request.url).pathname !== '/__runtime_fixture/credits')
+            return application.fetch(request, env, ctx);
+          if (request.method !== 'POST' || request.headers.get('x-cron-secret') !== env.CRON_SECRET)
+            return new Response(null, { status: 404 });
+          const { operation, args } = await request.json();
+          const credits = env.CREDIT_AUTHORITY.getByName(env.CREDIT_AUTHORITY_NAME);
+          if (operation === 'seed') await credits.importBalances(...args);
+          else if (operation === 'flush') await credits.flush();
+          else return new Response(null, { status: 400 });
+          return new Response(null, { status: 204 });
+        },
+      };
+    `;
+    await writeFile(entry, fixture);
+    hash.update('\0runtime-d1-fixture\0').update(fixture);
   }
   // OpenNext patches traced dependency copies. A symlink here makes esbuild load
   // the unpatched shared Next.js package instead of the standalone copy.

@@ -1,3 +1,4 @@
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { randomBytes, createHash } from 'node:crypto';
 import type { IUpscaleResponse, ModelId, QualityTier } from '@/shared/types/coreflow.types';
 import {
@@ -1384,6 +1385,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       new Promise<never>((_, reject) => {
         processingTimeout = setTimeout(() => {
           processingAbortController.abort();
+          // Keep the processor's reservation refund alive after the timeout response.
+          try {
+            getCloudflareContext().ctx.waitUntil(
+              processingPromise.then(
+                () => {},
+                () => {}
+              )
+            );
+          } catch {
+            // Local Next.js has no Workers execution context.
+          }
           reject(
             new ReplicateError(
               'Image processing timeout - request took longer than 2 minutes',

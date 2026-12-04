@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  waitUntil: vi.fn(),
   batchCheck: vi.fn(),
   batchRelease: vi.fn(),
   ensureProfile: vi.fn(),
@@ -41,6 +42,10 @@ const mocks = vi.hoisted(() => ({
       this.name = 'ReplicateError';
     }
   },
+}));
+
+vi.mock('@opennextjs/cloudflare', () => ({
+  getCloudflareContext: () => ({ ctx: { waitUntil: mocks.waitUntil } }),
 }));
 
 vi.mock('@server/analytics', () => ({ trackServerEvent: mocks.track }));
@@ -835,6 +840,46 @@ describe('POST /api/upscale synchronous failure recording', () => {
       })
     );
     expect(mocks.refundReservation).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the processor-owned refund alive after the route deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      let refundAfterAbort = () => {};
+      mocks.processImage.mockImplementation((_userId, _input, { onCreditsDeducted, signal }) => {
+        const deduction = {
+          amount: 1,
+          subscriptionAmount: 1,
+          purchasedAmount: 0,
+          jobId: 'job-timeout',
+        };
+        onCreditsDeducted(deduction);
+        return new Promise((_, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              refundAfterAbort = async () => {
+                await mocks.refundReservation('user-1', deduction, 'processor-owned refund');
+                reject(new mocks.ReplicateError('provider timeout', 'TIMEOUT', 503));
+              };
+            },
+            { once: true }
+          );
+        });
+      });
+
+      const response = POST(request());
+      await vi.waitFor(() => expect(mocks.processImage).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await response).status).toBe(503);
+      expect(mocks.refundReservation).not.toHaveBeenCalled();
+      expect(mocks.waitUntil).toHaveBeenCalledOnce();
+      refundAfterAbort();
+      await expect(mocks.waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+      expect(mocks.refundReservation).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should still return the original error when row insert throws', async () => {

@@ -1600,6 +1600,23 @@ describe('ReplicateService', () => {
       }
     });
 
+    test('refunds a reservation if Replicate returns an output after the route aborts', async () => {
+      const controller = new AbortController();
+      const input = createUpscaleInput({ originalWidth: 1200, originalHeight: 1200 });
+      mockReplicateRun.mockImplementationOnce(async () => {
+        controller.abort();
+        return 'https://replicate-output.com/late-output.png';
+      });
+
+      await expect(
+        service.processImage('user-123', input, { signal: controller.signal })
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      expect(mockSupabaseRpc).toHaveBeenLastCalledWith(
+        'refund_processing_credit_reservation',
+        expect.any(Object)
+      );
+    });
+
     test('should complete a successful primary Quick request with one call', async () => {
       useProductionRetry.enabled = true;
 

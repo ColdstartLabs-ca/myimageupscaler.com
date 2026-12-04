@@ -29,17 +29,17 @@ interface IWorkload {
 
 const WORKLOADS: IWorkload[] = [
   {
-    label: 'quick-2x-clarity',
+    label: 'quick-2x-esrgan-large',
     width: 2048,
     height: 2048,
     scale: 2,
-    model: 'clarity-upscaler',
+    model: 'real-esrgan-large',
     premiumModels: true,
   },
   {
     label: 'quick-4x-esrgan',
-    width: 1500,
-    height: 1000,
+    width: 1024,
+    height: 1024,
     scale: 4,
     model: 'real-esrgan',
     premiumModels: true,
@@ -208,17 +208,22 @@ async function financialState(
   runtime: IAsyncUpscaleRuntime,
   job: IJob
 ): Promise<IFinancialState | undefined> {
-  const result = await runtime.database.pool.query<IFinancialState>(
-    `SELECT r.job_id, r.status, r.amount, r.consumed_subscription, r.consumed_purchased,
+  await runtime.flushCredits?.();
+  const d1 = runtime.d1;
+  const sql = `SELECT r.job_id, r.status, r.amount, r.consumed_subscription, r.consumed_purchased,
       r.execution_mode, r.resolved_model, r.quality_tier, r.provider_phase,
-      p.subscription_credits_balance, p.purchased_credits_balance,
-      (SELECT count(*)::int FROM credit_transactions t
-        WHERE t.user_id = r.user_id AND t.reference_id = r.job_id::text AND t.type = 'usage') AS usage_count,
-      (SELECT coalesce(sum(t.amount), 0)::int FROM credit_transactions t
-        WHERE t.user_id = r.user_id AND t.reference_id = r.job_id::text AND t.type = 'usage') AS usage_amount,
-      (SELECT count(*)::int FROM credit_transactions t
+      ${
+        d1
+          ? 'p.subscription AS subscription_credits_balance, p.purchased AS purchased_credits_balance'
+          : 'p.subscription_credits_balance, p.purchased_credits_balance'
+      },
+      (SELECT CAST(count(*) AS INTEGER) FROM credit_transactions t
+        WHERE t.user_id = r.user_id AND t.reference_id = CAST(r.job_id AS TEXT) AND t.type = 'usage') AS usage_count,
+      (SELECT CAST(coalesce(sum(t.amount), 0) AS INTEGER) FROM credit_transactions t
+        WHERE t.user_id = r.user_id AND t.reference_id = CAST(r.job_id AS TEXT) AND t.type = 'usage') AS usage_amount,
+      (SELECT CAST(count(*) AS INTEGER) FROM credit_transactions t
         WHERE t.user_id = r.user_id AND t.type = 'refund') AS refund_count,
-      (SELECT coalesce(sum(t.amount), 0)::int FROM credit_transactions t
+      (SELECT CAST(coalesce(sum(t.amount), 0) AS INTEGER) FROM credit_transactions t
         WHERE t.user_id = r.user_id AND t.type = 'refund') AS refund_amount,
       (SELECT j.model_id FROM processing_jobs j
         WHERE j.user_id = r.user_id AND j.status = 'completed' ORDER BY j.created_at DESC LIMIT 1) AS telemetry_model,
@@ -226,10 +231,12 @@ async function financialState(
         WHERE j.user_id = r.user_id AND j.status = 'completed' ORDER BY j.created_at DESC LIMIT 1) AS telemetry_scale,
       (SELECT j.credits_charged FROM processing_jobs j
         WHERE j.user_id = r.user_id AND j.status = 'completed' ORDER BY j.created_at DESC LIMIT 1) AS telemetry_credits
-     FROM processing_credit_reservations r JOIN profiles p ON p.id = r.user_id
-     WHERE r.job_id = $1 AND r.user_id = $2`,
-    [job.id, job.user.id]
-  );
+     FROM processing_credit_reservations r
+     JOIN ${d1 ? 'credit_balance_projection p ON p.user_id = r.user_id' : 'profiles p ON p.id = r.user_id'}
+     WHERE r.job_id = ${d1 ? '?' : '$1'} AND r.user_id = ${d1 ? '?' : '$2'}`;
+  if (d1)
+    return (await d1.prepare(sql).bind(job.id, job.user.id).first<IFinancialState>()) ?? undefined;
+  const result = await runtime.database.pool.query<IFinancialState>(sql, [job.id, job.user.id]);
   return result.rows[0];
 }
 
@@ -320,6 +327,13 @@ async function driveJob(
     outcome.error = error instanceof Error ? error.message : String(error);
   } finally {
     outcome.finalState = await financialState(runtime, job);
+    if (runtime.artifact.subject === 'synchronous-control' && outcome.terminalStatus === 503) {
+      const deadline = Date.now() + 10_000;
+      while (outcome.finalState?.status === 'processing' && Date.now() < deadline) {
+        await delay(250);
+        outcome.finalState = await financialState(runtime, job);
+      }
+    }
   }
   return outcome;
 }
@@ -704,13 +718,12 @@ test('should finish admission before delayed provider completion under concurren
   expect(comparisons).toHaveLength(12);
 });
 
-test('preserves the largest Quick 2x request when premium model policy selects large Real-ESRGAN', async () => {
+test('preserves the largest Quick 2x request when premium models are disabled', async () => {
   test.setTimeout(180_000);
   await pairedWorkload(
     {
       ...WORKLOADS[0],
-      label: 'quick-2x-esrgan-large',
-      model: 'real-esrgan-large',
+      label: 'quick-2x-esrgan-large-premium-disabled',
       premiumModels: false,
     },
     30_000,
