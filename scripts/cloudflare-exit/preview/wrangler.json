@@ -45,6 +45,7 @@
   "name": "miu-supabase-exit-preview",
   "main": "worker.mjs",
   "workers_dev": true,
+  "triggers": { "crons": ["* * * * *"] },
   "preview_urls": false,
   "assets": {
     "binding": "ASSETS",
@@ -69,6 +70,8 @@
   "vars": {
     "CREDIT_AUTHORITY_NAME": "preview-billing",
     "REPLICATE_API_TOKEN": "preview-fixture-replicate-token",
+    "CLOUDFLARE_EMAIL_API_TOKEN": "preview-fixture-email-token",
+    "PROVIDER_ALERT_EMAIL": "preview-alerts@example.test",
     "NEXT_PUBLIC_BASE_URL": "https://miu-supabase-exit-preview.jfurtado141.workers.dev",
     "NEXT_PUBLIC_SUPABASE_URL": "https://miu-supabase-exit-preview.jfurtado141.workers.dev/__preview/supabase",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY": "preview-fixture-public-key",

@@ -43,6 +43,7 @@ const asyncObservationColumns = [
   'provider_prediction_id',
   'provider_phase',
   'next_observation_at',
+  'observation_lease_expires_at',
   'provider_completed_at',
   'delivery_deadline_at',
   'output_staged_at',
@@ -121,6 +122,11 @@ const schema = `
     failure_kind TEXT,
     created_at INTEGER NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS provider_health_events_window ON provider_health_events(provider, created_at);
+  CREATE TABLE IF NOT EXISTS provider_health_alert_claims (
+    provider TEXT PRIMARY KEY NOT NULL REFERENCES provider_health_state(provider),
+    claimed_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS async_upscale_context (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES credit_reservations(job_id),
     fingerprint TEXT NOT NULL,
@@ -352,6 +358,111 @@ export class CreditAuthority extends DurableObject {
       );
     }
     return true;
+  }
+
+  claimProviderHealthAlert(provider, policy) {
+    const {
+      windowMinutes,
+      minimumAttempts,
+      warningRatio,
+      criticalRatio,
+      criticalBaselineMultiplier,
+      alertCooldownMinutes,
+    } = policy;
+    if (
+      !validProvider(provider) ||
+      !Number.isInteger(windowMinutes) ||
+      windowMinutes <= 0 ||
+      !Number.isInteger(minimumAttempts) ||
+      minimumAttempts <= 0 ||
+      ![warningRatio, criticalRatio, criticalBaselineMultiplier].every(Number.isFinite) ||
+      warningRatio < 0 ||
+      criticalRatio < warningRatio ||
+      criticalBaselineMultiplier <= 0 ||
+      !Number.isInteger(alertCooldownMinutes) ||
+      alertCooldownMinutes < 0
+    )
+      throw new Error('Invalid provider health alert policy');
+
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const now = Date.now();
+      const state = this.#providerState(provider, now);
+      const windowMs = windowMinutes * 60_000;
+      const currentStart = now - windowMs;
+      const previousStart = currentStart - windowMs;
+      const dayMs = hourMs * 24;
+      const current = this.#providerEventWindow(provider, currentStart, Number.MAX_SAFE_INTEGER);
+      const previous = this.#providerEventWindow(provider, previousStart, currentStart);
+      const baseline = this.#providerEventWindow(provider, now - 7 * dayMs, previousStart);
+      const ratio = current.attempts ? current.failures / current.attempts : 0;
+      const baselineRatio = baseline.attempts ? baseline.failures / baseline.attempts : null;
+      let severity = null;
+      if (current.attempts >= minimumAttempts) {
+        const baselineExceeded =
+          baselineRatio === 0
+            ? current.failures > 0
+            : baselineRatio !== null && ratio >= baselineRatio * criticalBaselineMultiplier;
+        if (ratio >= criticalRatio || baselineExceeded) severity = 'critical';
+        else if (
+          ratio >= warningRatio &&
+          previous.attempts >= minimumAttempts &&
+          previous.failures / previous.attempts >= warningRatio
+        )
+          severity = 'warning';
+      }
+      let claimed = false;
+      if (severity) {
+        claimed =
+          sql
+            .exec(
+              `INSERT INTO provider_health_alert_claims (provider, claimed_at) VALUES (?, ?)
+           ON CONFLICT(provider) DO UPDATE SET claimed_at = excluded.claimed_at
+           WHERE claimed_at < ? RETURNING provider`,
+              provider,
+              now,
+              now - alertCooldownMinutes * 60_000
+            )
+            .toArray().length === 1;
+      }
+      sql.exec(
+        `DELETE FROM provider_health_events WHERE id IN (
+          SELECT id FROM provider_health_events WHERE provider = ? AND created_at < ?
+          ORDER BY created_at LIMIT 500
+        )`,
+        provider,
+        now - 8 * dayMs
+      );
+      return {
+        should_alert: claimed,
+        severity: claimed ? severity : null,
+        attempts: current.attempts,
+        failures: current.failures,
+        failure_ratio: ratio,
+        baseline_ratio: baselineRatio,
+        billing_failures: current.billing_failures,
+        circuit_status: state.status,
+        retry_at: state.opened_until === null ? null : new Date(state.opened_until).toISOString(),
+      };
+    });
+  }
+
+  #providerEventWindow(provider, start, end) {
+    return this.storage.sql
+      .exec(
+        `SELECT count(*) AS attempts, count(*) FILTER (WHERE success = 0) AS failures,
+         count(*) FILTER (WHERE success = 0 AND failure_kind = 'billing') AS billing_failures
+       FROM provider_health_events WHERE provider = ? AND created_at >= ? AND created_at < ?`,
+        provider,
+        start,
+        end
+      )
+      .one();
+  }
+
+  releaseProviderHealthAlert(provider) {
+    if (!validProvider(provider)) throw new Error('Invalid processing provider');
+    this.storage.sql.exec('DELETE FROM provider_health_alert_claims WHERE provider = ?', provider);
   }
 
   recordProviderOutcome(
@@ -892,7 +1003,8 @@ export class CreditAuthority extends DurableObject {
     });
   }
 
-  claimAsyncObservation(userId, jobId) {
+  async claimAsyncObservation(userId, jobId) {
+    await this.#scheduleProjection();
     return this.storage.transactionSync(() => {
       const reservation = this.#ownedAsyncReservation(userId, jobId);
       if (!reservation) return { outcome: 'not_found', claimed: false };
@@ -913,8 +1025,7 @@ export class CreditAuthority extends DurableObject {
         reservation.observation_lease_token = token;
         reservation.observation_lease_expires_at = new Date(now + 10_000).toISOString();
         reservation.next_observation_at = new Date(now + 5_000).toISOString();
-        reservation.updated_at = observedAt;
-        this.#writeAsyncContext(jobId, JSON.stringify(reservation));
+        this.#storeAsyncState(reservation, observedAt);
       }
       return {
         outcome: 'found',

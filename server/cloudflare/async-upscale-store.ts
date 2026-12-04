@@ -52,7 +52,8 @@ const activeQuery = `
 const dueQuery = `
   WITH due AS (
     SELECT job_id, user_id, next_observation_at FROM processing_credit_reservations
-    WHERE execution_mode = 'replicate_async_v1' AND status = 'processing' AND next_observation_at <= ?
+    WHERE execution_mode = 'replicate_async_v1' AND status = 'processing' AND next_observation_at <= ?1
+      AND (observation_lease_expires_at IS NULL OR observation_lease_expires_at <= ?1)
   )
   SELECT due.*, (SELECT count(*) FROM due) AS due_count
   FROM due ORDER BY next_observation_at, job_id LIMIT ?

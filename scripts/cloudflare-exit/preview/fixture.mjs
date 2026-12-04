@@ -111,6 +111,10 @@ export async function serveFixture(request, env) {
   }
   if (path === '/auth/v1/logout' && request.method === 'POST')
     return new Response(null, { status: 204 });
+  if (path === '/rest/v1/rpc/reconcile_stale_credit_reservations' && request.method === 'POST') {
+    if (request.headers.get('apikey') !== 'preview-fixture-service-key') return unauthorized();
+    return Response.json([{ refunded_count: 0, quarantined_count: 0 }]);
+  }
   if (!path.startsWith('/rest/v1/') || request.method !== 'GET') return unknown();
   if (request.headers.get('apikey') !== 'preview-fixture-service-key') return unauthorized();
   const row = value => url.searchParams.get('id') === 'eq.' + value;

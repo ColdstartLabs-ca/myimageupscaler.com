@@ -58,6 +58,7 @@ test('credit grants preserve source references, pool balances and durable projec
       '0008_async_observation_state',
       '0009_async_delivery_completion',
       '0010_async_recovery_discovery',
+      '0011_async_observation_lease',
     ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -743,6 +744,57 @@ test('credit grants preserve source references, pool balances and durable projec
         )
       ).outcome,
       'unchanged'
+    );
+    await call('flush');
+    const projectedLease = await sink
+      .prepare(
+        'SELECT observation_lease_expires_at FROM processing_credit_reservations WHERE job_id = ?'
+      )
+      .bind(recoveryInput.jobId)
+      .first('observation_lease_expires_at');
+    assert.equal(projectedLease, recoveryObserver.reservation.observation_lease_expires_at);
+
+    const policy = {
+      windowMinutes: 15,
+      minimumAttempts: 20,
+      warningRatio: 0.05,
+      criticalRatio: 0.1,
+      criticalBaselineMultiplier: 3,
+      alertCooldownMinutes: 30,
+    };
+    const alertProvider = 'fixture-health-alert';
+    const empty = await call('claimProviderHealthAlert', alertProvider, policy);
+    assert.equal(empty.attempts, 0);
+    assert.equal(empty.should_alert, false);
+    assert.equal(empty.baseline_ratio, null);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const failureType = attempt === 18 ? 'timeout' : 'billing';
+      await call(
+        'recordProviderOutcome',
+        alertProvider,
+        attempt < 18,
+        attempt < 18 ? null : failureType
+      );
+    }
+    const alerts = await Promise.all(
+      Array.from({ length: 20 }, () => call('claimProviderHealthAlert', alertProvider, policy))
+    );
+    assert.equal(alerts.filter(alert => alert.should_alert).length, 1);
+    assert.equal(alerts.find(alert => alert.should_alert).severity, 'critical');
+    assert.ok(
+      alerts.every(
+        alert =>
+          alert.attempts === 20 &&
+          alert.failures === 2 &&
+          alert.failure_ratio === 0.1 &&
+          alert.billing_failures === 1 &&
+          alert.circuit_status === 'open'
+      )
+    );
+    await call('releaseProviderHealthAlert', alertProvider);
+    assert.equal(
+      (await call('claimProviderHealthAlert', alertProvider, policy)).should_alert,
+      true
     );
   } finally {
     await runtime.dispose();

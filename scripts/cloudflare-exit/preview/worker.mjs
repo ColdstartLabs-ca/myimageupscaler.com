@@ -54,7 +54,10 @@ function replicateFixture(request, url) {
       { status: 201 }
     );
   }
-  const match = /^\/v1\/predictions\/(preview_prediction_[a-z0-9-]+)$/.exec(url.pathname);
+  const match =
+    /^\/v1\/predictions\/((?:preview_(?:prediction_|pred_|stage_)?|primary_|recovery_)[0-9a-f-]{36})$/.exec(
+      url.pathname
+    );
   if (request.method === 'GET' && match) {
     return Response.json({
       id: match[1],
@@ -74,6 +77,24 @@ globalThis.fetch = async (input, init) => {
     return serveFixture(new Request(input, init), env);
   }
   if (url.hostname === 'api.replicate.com') return replicateFixture(new Request(input, init), url);
+  if (
+    url.hostname === 'api.cloudflare.com' &&
+    url.pathname === '/client/v4/accounts/miu-supabase-exit-fixtures/email/sending/send'
+  ) {
+    const request = new Request(input, init);
+    if (
+      request.method !== 'POST' ||
+      request.headers.get('authorization') !== 'Bearer preview-fixture-email-token'
+    ) {
+      return new Response(null, { status: 401 });
+    }
+    const { to } = await request.json();
+    if (to !== 'preview-alerts@example.test') return new Response(null, { status: 400 });
+    return Response.json({
+      success: true,
+      result: { message_id: 'preview-alert-' + crypto.randomUUID() },
+    });
+  }
   if (url.hostname === fixtureR2 && url.pathname === fixtureInput) {
     return fetchInputFixture(new Request(input, init), env);
   }
@@ -92,7 +113,20 @@ globalThis.fetch = async (input, init) => {
   return realFetch(input, init);
 };
 
+const cronPath = '/api/cron/provider-health';
+
 export default {
+  async scheduled(_event, env, ctx) {
+    if (!env.CRON_SECRET) throw new Error('Preview provider-health cron secret is unavailable');
+    const request = new Request(new URL(cronPath, env.NEXT_PUBLIC_BASE_URL), {
+      method: 'POST',
+      headers: { 'x-cron-secret': env.CRON_SECRET },
+    });
+    const response = await scope.run(env, () => application.fetch(request, env, ctx));
+    if (!response.ok) throw new Error('Preview provider-health cron returned ' + response.status);
+    await response.body?.cancel();
+  },
+
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     return scope.run(env, async () => {
@@ -133,6 +167,8 @@ export default {
         (path === '/api/upscale' || path === '/api/upscale/output') &&
         request.method === 'POST'
       ) {
+        response = await application.fetch(request, env, ctx);
+      } else if (path === cronPath && request.method === 'POST') {
         response = await application.fetch(request, env, ctx);
       } else if (path === '/api/users/setup' && request.method === 'POST') {
         const user = await serveFixture(
@@ -187,6 +223,8 @@ async function creditAuthorityProbe(request, env) {
       'importBatchUsage',
       'acquireProviderPermit',
       'recordProviderOutcome',
+      'claimProviderHealthAlert',
+      'releaseProviderHealthAlert',
       'admitAsyncJob',
       'recordAsyncPrediction',
       'claimAsyncObservation',

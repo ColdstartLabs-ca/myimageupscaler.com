@@ -59,6 +59,14 @@ interface IDbProviderHealthAlert {
   retry_at: string | null;
 }
 
+interface IProviderAlertAuthority {
+  claimProviderHealthAlert(
+    provider: string,
+    policy: typeof PROCESSING_FAILURE_ALERT_POLICY
+  ): Promise<IDbProviderHealthAlert>;
+  releaseProviderHealthAlert(provider: string): Promise<void>;
+}
+
 function firstRow<T>(data: T | T[] | null): T | null {
   return Array.isArray(data) ? (data[0] ?? null) : data;
 }
@@ -162,15 +170,24 @@ export const providerHealthService = {
   },
 
   async claimAlert(): Promise<IProviderHealthAlertSnapshot | null> {
-    const { data, error } = await supabaseAdmin.rpc('claim_provider_health_alert_v2', {
-      p_provider: PROCESSING_PROVIDER_KEY,
-      p_window_minutes: PROCESSING_FAILURE_ALERT_POLICY.windowMinutes,
-      p_min_attempts: PROCESSING_FAILURE_ALERT_POLICY.minimumAttempts,
-      p_warning_ratio: PROCESSING_FAILURE_ALERT_POLICY.warningRatio,
-      p_critical_ratio: PROCESSING_FAILURE_ALERT_POLICY.criticalRatio,
-      p_baseline_multiplier: PROCESSING_FAILURE_ALERT_POLICY.criticalBaselineMultiplier,
-      p_alert_cooldown_minutes: PROCESSING_FAILURE_ALERT_POLICY.alertCooldownMinutes,
-    });
+    const cloudflare = configuredCreditAuthority<IProviderAlertAuthority>();
+    const { data, error } = cloudflare
+      ? {
+          data: await cloudflare.authority.claimProviderHealthAlert(
+            PROCESSING_PROVIDER_KEY,
+            PROCESSING_FAILURE_ALERT_POLICY
+          ),
+          error: null,
+        }
+      : await supabaseAdmin.rpc('claim_provider_health_alert_v2', {
+          p_provider: PROCESSING_PROVIDER_KEY,
+          p_window_minutes: PROCESSING_FAILURE_ALERT_POLICY.windowMinutes,
+          p_min_attempts: PROCESSING_FAILURE_ALERT_POLICY.minimumAttempts,
+          p_warning_ratio: PROCESSING_FAILURE_ALERT_POLICY.warningRatio,
+          p_critical_ratio: PROCESSING_FAILURE_ALERT_POLICY.criticalRatio,
+          p_baseline_multiplier: PROCESSING_FAILURE_ALERT_POLICY.criticalBaselineMultiplier,
+          p_alert_cooldown_minutes: PROCESSING_FAILURE_ALERT_POLICY.alertCooldownMinutes,
+        });
 
     if (error) {
       console.error('[PROVIDER_HEALTH] Unable to evaluate alert threshold', error);
@@ -199,6 +216,11 @@ export const providerHealthService = {
   },
 
   async releaseAlertClaim(): Promise<void> {
+    const cloudflare = configuredCreditAuthority<IProviderAlertAuthority>();
+    if (cloudflare) {
+      await cloudflare.authority.releaseProviderHealthAlert(PROCESSING_PROVIDER_KEY);
+      return;
+    }
     const { error } = await supabaseAdmin.rpc('release_provider_health_alert_claim', {
       p_provider: PROCESSING_PROVIDER_KEY,
     });
