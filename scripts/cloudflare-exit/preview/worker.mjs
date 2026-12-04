@@ -11,6 +11,7 @@ import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 import { applyCreditBalanceBatch } from '../credit-balance-replication.mjs';
 import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
 import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
+import { applyRefreshTokenBatch } from '../refresh-token-replication.mjs';
 import { serveFixture } from './fixture.mjs';
 import {
   invoiceCapped,
@@ -1108,6 +1109,17 @@ export default {
         } else {
           try {
             const result = await applySessionRevocationBatch(env.APP_DB, await request.json());
+            response = Response.json({ result });
+          } catch (error) {
+            response = Response.json({ error: error.message }, { status: 409 });
+          }
+        }
+      } else if (path === '/__preview/refresh-tokens' && request.method === 'POST') {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          try {
+            const result = await applyRefreshTokenBatch(env.APP_DB, await request.json());
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });

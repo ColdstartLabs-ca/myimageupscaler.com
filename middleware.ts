@@ -390,7 +390,7 @@ async function handleLocaleRouting(req: NextRequest): Promise<NextResponse | nul
 
     // Only check auth and redirect if not in test environment
     if (!isTestEnv && !hasTestHeader) {
-      const { user } = await handlePageAuth(req);
+      const { user, response: authResponse } = await handlePageAuth(req);
       if (user) {
         // Check if there's a login prompt query param
         const loginRequired = req.nextUrl.searchParams.get('login');
@@ -401,7 +401,7 @@ async function handleLocaleRouting(req: NextRequest): Promise<NextResponse | nul
           // Clear any existing search params for clean redirect
           url.searchParams.delete('login');
           url.searchParams.delete('next');
-          return NextResponse.redirect(url);
+          return carrySessionCookies(NextResponse.redirect(url), authResponse);
         }
       }
     }
@@ -686,6 +686,12 @@ async function handleApiRoute(req: NextRequest, pathname: string): Promise<NextR
   return res;
 }
 
+// A redirect is a new response, so a session cookie minted while authenticating must be copied.
+function carrySessionCookies(target: NextResponse, source: NextResponse): NextResponse {
+  for (const cookie of source.headers.getSetCookie()) target.headers.append('set-cookie', cookie);
+  return target;
+}
+
 /**
  * Handle page route authentication redirects
  */
@@ -739,7 +745,10 @@ async function handlePageRoute(req: NextRequest, pathname: string): Promise<Next
       // Clear any existing search params for clean redirect
       url.searchParams.delete('login');
       url.searchParams.delete('next');
-      return applyDashboardNoindex(NextResponse.redirect(url), pathname);
+      return applyDashboardNoindex(
+        carrySessionCookies(NextResponse.redirect(url), response),
+        pathname
+      );
     }
   }
 

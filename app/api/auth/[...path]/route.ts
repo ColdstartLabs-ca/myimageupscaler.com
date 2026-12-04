@@ -12,6 +12,7 @@ async function handle(request: Request): Promise<Response> {
   const noStore = { 'cache-control': 'private, no-store' };
   const secret = serverEnv.BETTER_AUTH_SECRET;
   const bridge = request.method === 'POST' && path === '/api/auth/bridge';
+  const legacyExchange = request.method === 'POST' && path === '/api/auth/legacy-exchange';
   const social = request.method === 'POST' && path === '/api/auth/sign-in/social';
   const callbackProvider =
     request.method === 'GET'
@@ -35,6 +36,7 @@ async function handle(request: Request): Promise<Response> {
     registrationRoute ||
     recoveryRoute ||
     bridge ||
+    legacyExchange ||
     social ||
     callbackProvider ||
     (request.method === 'GET' && path === '/api/auth/get-session') ||
@@ -50,11 +52,13 @@ async function handle(request: Request): Promise<Response> {
     NATIVE_AUTH_RECOVERY_ON_D1,
     NATIVE_AUTH_SIGNUP_ON_D1,
     NATIVE_OAUTH_ON_D1,
+    WRITE_AUTHORITY,
   } = env as {
     APP_DB?: NativeAuthDatabase;
     NATIVE_AUTH_RECOVERY_ON_D1?: string;
     NATIVE_AUTH_SIGNUP_ON_D1?: string;
     NATIVE_OAUTH_ON_D1?: string;
+    WRITE_AUTHORITY?: string;
   };
   const recoveryEnabled = NATIVE_AUTH_RECOVERY_ON_D1 === '1';
   const registrationEnabled = NATIVE_AUTH_SIGNUP_ON_D1 === '1';
@@ -62,6 +66,7 @@ async function handle(request: Request): Promise<Response> {
   const browserRecoverySignIn =
     path === '/api/auth/sign-in/email' && request.headers.get('x-miu-recovery-sign-in') === '1';
   if (
+    (legacyExchange && WRITE_AUTHORITY !== 'cloudflare') ||
     (recoveryRoute && !recoveryEnabled) ||
     (registrationRoute && !registrationEnabled) ||
     (emailChangeRoute && !emailChangeEnabled) ||
@@ -237,6 +242,18 @@ async function handle(request: Request): Promise<Response> {
       body: { userId, email, legacySessionId },
       headers: request.headers,
     });
+  } else if (legacyExchange) {
+    // Spends the one-time refresh token imported from Supabase Auth; the token never reaches a log.
+    const body = await request.json().catch(() => null);
+    const refreshToken = body?.refreshToken;
+    if (typeof refreshToken !== 'string' || !refreshToken || refreshToken.length > 512) {
+      return Response.json({ error: 'Invalid refresh token' }, { status: 400, headers: noStore });
+    }
+    response = await auth.api.exchangeLegacyRefresh({
+      asResponse: true,
+      body: { refreshToken },
+      headers: request.headers,
+    });
   } else if (path === '/api/auth/verify-email') {
     const payload = await request.json().catch(() => null);
     const token = payload?.token;
@@ -260,7 +277,21 @@ async function handle(request: Request): Promise<Response> {
   }
   const headers = new Headers(response.headers);
   headers.set('cache-control', noStore['cache-control']);
-  if (bridge || social || callbackProvider || !response.ok || path === '/api/auth/sign-out') {
+  if (legacyExchange && response.ok) {
+    // Readable marker so the browser knows to ask /api/me; the session cookie itself is HttpOnly.
+    headers.append(
+      'set-cookie',
+      `miu_native_session=1; Path=/; Max-Age=2592000; SameSite=Lax${origin.startsWith('https:') ? '; Secure' : ''}`
+    );
+  }
+  if (
+    bridge ||
+    legacyExchange ||
+    social ||
+    callbackProvider ||
+    !response.ok ||
+    path === '/api/auth/sign-out'
+  ) {
     return new Response(response.body, { status: response.status, headers });
   }
 

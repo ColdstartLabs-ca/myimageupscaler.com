@@ -165,3 +165,77 @@ export async function importAuthSnapshotPage(db, rows) {
   // shortcut: apply the initial snapshot before target auth writes, use change replication for subsequent source updates.
   await db.batch(statements);
 }
+
+// Session continuity after cutover: a returning browser may hold only an expired access token plus
+// its Supabase refresh token. D1 keeps the SHA-256 hash of every unrevoked token on a live session,
+// so the Worker can spend each one once without Supabase Auth. Raw tokens stay in memory here.
+const refreshTokenRow = z.object({
+  id: z.number().int().positive(),
+  token_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  user_id: uuid,
+  session_id: uuid,
+});
+const livenessPredicate = `r.revoked = false AND (s.not_after IS NULL OR s.not_after > now())`;
+
+export async function hashRefreshToken(token) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function readRefreshTokenSnapshotPage(connection, afterId = 0, size = 256) {
+  const { rows } = await connection.query(
+    `SELECT r.id, r.token, r.session_id, s.user_id
+     FROM auth.refresh_tokens r JOIN auth.sessions s ON s.id = r.session_id
+     WHERE ${livenessPredicate} AND r.id > $1
+     ORDER BY r.id LIMIT $2`,
+    [afterId, size]
+  );
+  return Promise.all(
+    rows.map(async row => ({
+      id: Number(row.id),
+      token_hash: await hashRefreshToken(row.token),
+      user_id: row.user_id,
+      session_id: row.session_id,
+    }))
+  );
+}
+
+export async function countSourceRefreshTokens(connection) {
+  const { rows } = await connection.query(
+    `SELECT count(*)::int AS n FROM auth.refresh_tokens r
+     JOIN auth.sessions s ON s.id = r.session_id WHERE ${livenessPredicate}`
+  );
+  return rows[0].n;
+}
+
+const insertRefreshToken = `
+  INSERT INTO legacy_refresh_token (token_hash, source_id, user_id, session_id, revoked)
+  VALUES (?, ?, ?, ?, 0)
+  ON CONFLICT(token_hash) DO UPDATE SET user_id = CASE WHEN
+    legacy_refresh_token.user_id = excluded.user_id
+      AND legacy_refresh_token.session_id = excluded.session_id
+      AND legacy_refresh_token.source_id = excluded.source_id
+    THEN legacy_refresh_token.user_id ELSE NULL END`;
+
+export async function importRefreshTokenPage(db, rows) {
+  const parsed = z.array(refreshTokenRow).min(1).max(256).safeParse(rows);
+  if (!parsed.success) throw new Error('Invalid source refresh token page');
+  if (new Set(parsed.data.map(row => row.token_hash)).size !== parsed.data.length) {
+    throw new Error('Repeated source refresh token in snapshot page');
+  }
+  await db.batch(
+    parsed.data.map(row =>
+      db.prepare(insertRefreshToken).bind(row.token_hash, row.id, row.user_id, row.session_id)
+    )
+  );
+}
+
+/** At the snapshot's consistent point D1 must hold exactly the live tokens the source reported. */
+export async function assertRefreshTokenParity(db, sourceCount) {
+  const imported = await db
+    .prepare('SELECT count(*) AS n FROM legacy_refresh_token WHERE revoked = 0')
+    .first('n');
+  if (imported !== sourceCount) {
+    throw new Error(`Refresh token parity failed: source ${sourceCount}, D1 ${imported}`);
+  }
+}

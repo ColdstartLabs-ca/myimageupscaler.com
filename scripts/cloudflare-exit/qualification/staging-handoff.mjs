@@ -28,6 +28,16 @@ import {
   decodeWebhookReceiptTransaction,
   normalizeWebhookReceipt,
 } from '../webhook-replication.mjs';
+import {
+  assertRefreshTokenParity,
+  countSourceRefreshTokens,
+  hashRefreshToken,
+  readRefreshTokenSnapshotPage,
+} from '../auth-snapshot.mjs';
+import {
+  applyRefreshTokenBatch,
+  decodeRefreshTokenTransaction,
+} from '../refresh-token-replication.mjs';
 import { normalizeGalleryAuthActivity } from '../gallery-auth-activity.mjs';
 import { snapshotBatches } from '../replication-checkpoint.mjs';
 import * as postgres from './postgres-control.ts';
@@ -72,6 +82,7 @@ const migrations = [
   '0048_dispute_events',
   '0050_credit_replication_checkpoint',
   '0051_legacy_balance_checkpoint',
+  '0057_legacy_refresh_tokens',
 ];
 
 let runtime;
@@ -120,13 +131,15 @@ try {
       .first('position');
   const d1Rows = async sql => (await d1.prepare(sql).all()).results;
 
-  // The restored image lacks the GoTrue session and ban columns the auth writers read.
+  // The restored image lacks the GoTrue session, ban and refresh-token session columns the auth writers read.
   await database.query(`
     ALTER TABLE auth.users ADD COLUMN banned_until timestamptz, ADD COLUMN deleted_at timestamptz;
     CREATE TABLE auth.sessions (
       id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-      created_at timestamptz, updated_at timestamptz, refreshed_at timestamp
-    )`);
+      created_at timestamptz, updated_at timestamptz, refreshed_at timestamp, not_after timestamptz
+    );
+    ALTER TABLE auth.refresh_tokens
+      ADD COLUMN session_id uuid REFERENCES auth.sessions(id) ON DELETE CASCADE`);
   const tx = async work => {
     const client = await database.connect();
     try {
@@ -211,6 +224,36 @@ try {
       revoked.set(revokedId, [before, Date.now() + 1000]);
   };
 
+  // Refresh tokens that must end revoked in D1: rotated, revoked in place, or deleted with their session.
+  const spent = new Set();
+  const liveTokens = new Map();
+  const refreshToken = async (client, sessionId, user, token, revoked = false) => {
+    const {
+      rows: [row],
+    } = await q(
+      client,
+      'INSERT INTO auth.refresh_tokens (token,user_id,revoked,session_id) VALUES ($1,$2,$3,$4) RETURNING id',
+      [token, user, revoked, sessionId]
+    );
+    if (!revoked) liveTokens.set(token, Number(row.id));
+    return Number(row.id);
+  };
+  const spend = async (client, token) => {
+    await q(client, 'UPDATE auth.refresh_tokens SET revoked=true WHERE token=$1', [token]);
+    spent.add(liveTokens.get(token));
+    liveTokens.delete(token);
+  };
+  const sessionTokens = new Map([
+    [s2, ['rt-s2-live']],
+    [s3, ['rt-s3-live']],
+  ]);
+  const spendWithSession = sessionId => {
+    for (const token of sessionTokens.get(sessionId) ?? []) {
+      spent.add(liveTokens.get(token));
+      liveTokens.delete(token);
+    }
+  };
+
   // Base state before any slot exists.
   for (const user of [A, B, S, T, X, Y, Z])
     await fixture.invoke('seed', { userId: user, subscription: 10, purchased: 2 });
@@ -243,6 +286,9 @@ try {
     await session(client, s1, S, '2026-12-04 05:00:00.123456+00');
     await session(client, s2, S, '2026-12-04 05:10:00.000001+00', '2026-12-04 05:20:00.5');
     await ban(client, X, '2030-01-01T00:00:00.123Z');
+    await refreshToken(client, s1, S, 'rt-s1-live');
+    await refreshToken(client, s2, S, 'rt-s2-live');
+    await refreshToken(client, s1, S, 'rt-s1-old', true);
   });
 
   // 2. One slot and one exported snapshot for six sources. Each "between" write commits after the export and before the import.
@@ -322,6 +368,31 @@ try {
       between: () => tx(client => session(client, t1, T, '2026-12-04 06:00:00.000001+00')),
     },
     {
+      name: 'auth.refresh_tokens',
+      tables: 'auth.refresh_tokens',
+      snapshot: async connection => {
+        const hashes = [];
+        for (
+          let after = 0, page;
+          (page = await readRefreshTokenSnapshotPage(connection, after, 2)).length;
+        ) {
+          hashes.push(...page);
+          after = page.at(-1).id;
+        }
+        refreshSource.parityCount = await countSourceRefreshTokens(connection);
+        return hashes.map(row => ({
+          id: row.id,
+          tokenHash: row.token_hash,
+          userId: row.user_id,
+          sessionId: row.session_id,
+          revoked: false,
+        }));
+      },
+      decode: decodeRefreshTokenTransaction,
+      apply: batch => applyRefreshTokenBatch(d1, batch),
+      between: () => tx(client => refreshToken(client, s1, S, 'rt-s1-between')),
+    },
+    {
       name: 'auth.users.blocks',
       tables: 'auth.users',
       snapshot: async connection =>
@@ -339,6 +410,7 @@ try {
       between: () => tx(client => ban(client, Y, '2030-02-02T00:00:00.456Z')),
     },
   ];
+  const refreshSource = sources.find(source => source.name === 'auth.refresh_tokens');
   const blocked = new Set([X, Y, Z]);
   // Production allows five replication slots, so ONE slot feeds every source. Its exported snapshot
   // and consistent point serve all of them, and each transaction is routed by table.
@@ -378,6 +450,8 @@ try {
     for (const batch of snapshotBatches(source.initial, source.cursor))
       assert.equal(await source.apply(batch), 'applied', source.name);
   }
+  // Parity at the consistent point: D1 holds exactly the live tokens the source reported.
+  await assertRefreshTokenParity(d1, refreshSource.parityCount);
 
   // 3. Drain the slot: route each transaction's changes to the sources that own their tables. Each
   // source applies and verifies its D1 checkpoint, replay-checks, and the slot advances last.
@@ -438,6 +512,9 @@ try {
       [at]
     );
     await q(client, 'DELETE FROM public.profiles WHERE id=$1', [B]);
+    // Rotation: the old token is revoked and its successor issued in one transaction.
+    await spend(client, 'rt-s1-live');
+    await refreshToken(client, s1, S, 'rt-s1-rotated');
   });
   await tx(async client => {
     await q(
@@ -449,8 +526,10 @@ try {
     await session(client, s3, S, '2026-12-04 07:00:00.000002+00');
     await refresh(client, s1, '2026-12-04 07:30:00.250000+00');
     await ban(client, X, '2031-01-01T00:00:00.789Z');
+    await refreshToken(client, s3, S, 'rt-s3-live');
   });
   await revoke(s2);
+  spendWithSession(s2);
   await drainAll();
 
   await tx(async client => {
@@ -474,8 +553,12 @@ try {
     await session(client, s4, T, '2026-12-04 08:15:00.000003+00');
     await ban(client, X, null);
     await ban(client, Y, '2030-02-02T00:00:00.456Z', '2026-12-04T08:30:00.321Z');
+    await refreshToken(client, s4, T, 'rt-s4-live');
+    // Revocation in place: the session stays, the token is spent.
+    await spend(client, 'rt-s1-rotated');
   });
   await revoke(s3);
+  spendWithSession(s3);
   await drainAll();
 
   // 5. Fence. These commit just before it, one transaction per source, so the final drain has real work.
@@ -491,6 +574,7 @@ try {
     ledger(client, id(), A, 4, 'purchase', 'pi_test_handoff_final', 'final purchase')
   );
   await tx(client => webhook(client, 'evt_final'));
+  await tx(client => refreshToken(client, s4, T, 'rt-s4-final'));
   await tx(client => session(client, id(), S, '2026-12-04 09:00:00.000004+00'));
   await revoke(t1);
   await tx(client => ban(client, Z, '2030-03-03T00:00:00.999Z'));
@@ -653,6 +737,35 @@ try {
     })),
     await d1Rows('SELECT user_id, banned_until, deleted FROM legacy_identity_blocks'),
     row => row.user_id
+  );
+
+  const liveSource = await database.query(
+    'SELECT id, token, user_id, session_id FROM auth.refresh_tokens WHERE revoked = false'
+  );
+  tables.legacy_refresh_token_live = compare(
+    await Promise.all(
+      liveSource.rows.map(async row => ({
+        id: Number(row.id),
+        token_hash: await hashRefreshToken(row.token),
+        user_id: row.user_id,
+        session_id: row.session_id,
+      }))
+    ),
+    (
+      await d1Rows(
+        'SELECT source_id AS id, token_hash, user_id, session_id FROM legacy_refresh_token WHERE revoked = 0'
+      )
+    ).map(row => ({ ...row })),
+    row => row.id
+  );
+  tables.legacy_refresh_token_spent = compare(
+    [...spent].map(id => ({ id })),
+    await d1Rows('SELECT source_id AS id FROM legacy_refresh_token WHERE revoked = 1'),
+    row => row.id
+  );
+  assert.equal(
+    (await d1Rows('SELECT count(*) AS n FROM legacy_refresh_token WHERE revoked = 2'))[0].n,
+    0
   );
 
   const total = key => Object.values(tables).reduce((sum, table) => sum + table[key], 0);

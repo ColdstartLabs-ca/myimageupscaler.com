@@ -7,6 +7,11 @@ import {
   usesNativePasswordAuthority,
 } from '@server/cloudflare/native-session';
 import type { NativeAuthDatabase } from '@server/cloudflare/native-auth';
+import {
+  legacyIdentityDenied,
+  readLegacyAuthCookie,
+  verifyLegacyJwt,
+} from '@server/cloudflare/legacy-session-exchange';
 import { serverEnv } from '@shared/config/env';
 import { updateSession } from '@shared/utils/supabase/middleware';
 
@@ -19,6 +24,23 @@ async function getRequestNativeUser(req: NextRequest) {
     throw new Error('Native session configuration is unavailable');
 
   return readNativeSessionUser(database, req.headers, serverEnv.BASE_URL, secret);
+}
+
+// After cutover (WRITE_AUTHORITY=cloudflare) Supabase Auth is not a fallback: legacy bearers and
+// cookies are verified locally against SUPABASE_JWT_SECRET and the imported D1 revocation state.
+function localLegacyAuth(): { database: NativeAuthDatabase; secret: string } | null {
+  try {
+    const env = getCloudflareContext().env as {
+      APP_DB?: NativeAuthDatabase;
+      WRITE_AUTHORITY?: string;
+    };
+    if (env.WRITE_AUTHORITY !== 'cloudflare' || !env.APP_DB || !serverEnv.SUPABASE_JWT_SECRET) {
+      return null;
+    }
+    return { database: env.APP_DB, secret: serverEnv.SUPABASE_JWT_SECRET };
+  } catch {
+    return null;
+  }
 }
 
 async function legacySessionIsBlocked(userId: string): Promise<boolean> {
@@ -160,7 +182,8 @@ export async function verifyApiAuth(
     }
   }
 
-  if (!serverEnv.SUPABASE_URL || !serverEnv.SUPABASE_ANON_KEY) {
+  const local = localLegacyAuth();
+  if (!local && (!serverEnv.SUPABASE_URL || !serverEnv.SUPABASE_ANON_KEY)) {
     console.error('Missing Supabase environment variables');
     return {
       error: NextResponse.json(
@@ -285,6 +308,36 @@ export async function verifyApiAuth(
     };
   }
 
+  if (local) {
+    const claims = await verifyLegacyJwt(token, local.secret);
+    const denied = claims
+      ? await legacyIdentityDenied(local.database, claims.sub, claims.sessionId).catch(() => null)
+      : false;
+    if (denied === null) {
+      return {
+        error: NextResponse.json(
+          {
+            success: false,
+            error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' },
+          },
+          { status: 503 }
+        ),
+      };
+    }
+    if (!claims || denied) {
+      return {
+        error: NextResponse.json(
+          {
+            success: false,
+            error: { code: 'UNAUTHORIZED', message: 'Valid authentication token required' },
+          },
+          { status: 401 }
+        ),
+      };
+    }
+    return { user: { id: claims.sub, email: claims.email } };
+  }
+
   // Create Supabase client for API auth (uses Authorization header)
   // Using @supabase/ssr for Edge Runtime compatibility
   const supabase = createServerClient(serverEnv.SUPABASE_URL, serverEnv.SUPABASE_ANON_KEY, {
@@ -361,6 +414,9 @@ export async function handlePageAuth(req: NextRequest): Promise<{
   user: { id: string; email?: string } | null;
   response: NextResponse;
 }> {
+  const local = localLegacyAuth();
+  if (local) return handleLocalPageAuth(req, local);
+
   const { user, supabaseResponse } = await updateSession(req);
   if (user && !(await legacySessionIsBlocked(user.id).catch(() => true))) {
     return { user: { id: user.id, email: user.email }, response: supabaseResponse };
@@ -368,4 +424,56 @@ export async function handlePageAuth(req: NextRequest): Promise<{
 
   const nativeUser = await getRequestNativeUser(req).catch(() => null);
   return { user: nativeUser, response: supabaseResponse };
+}
+
+async function handleLocalPageAuth(
+  req: NextRequest,
+  local: { database: NativeAuthDatabase; secret: string }
+): Promise<{ user: { id: string; email?: string } | null; response: NextResponse }> {
+  const response = NextResponse.next({ request: req });
+  const nativeUser = await getRequestNativeUser(req).catch(() => null);
+  if (nativeUser) return { user: nativeUser, response };
+
+  const legacy = readLegacyAuthCookie(req.cookies.getAll());
+  if (!legacy) return { user: null, response };
+  const claims = await verifyLegacyJwt(legacy.accessToken, local.secret);
+  if (claims) {
+    const denied = await legacyIdentityDenied(local.database, claims.sub, claims.sessionId).catch(
+      () => true
+    );
+    return { user: denied ? null : { id: claims.sub, email: claims.email }, response };
+  }
+  if (!legacy.refreshToken) return { user: null, response };
+
+  // The access token expired: spend the imported refresh token once and mint the native cookie.
+  const { env } = getCloudflareContext();
+  const exchange = await (
+    env as { WORKER_SELF_REFERENCE?: { fetch(request: Request): Promise<Response> } }
+  ).WORKER_SELF_REFERENCE?.fetch(
+    new Request(new URL('/api/auth/legacy-exchange', serverEnv.BASE_URL), {
+      method: 'POST',
+      headers: {
+        origin: new URL(serverEnv.BASE_URL).origin,
+        'content-type': 'application/json',
+        // Keep the visitor's address so the public rate limit does not pool every exchange.
+        ...(req.headers.get('cf-connecting-ip') && {
+          'cf-connecting-ip': req.headers.get('cf-connecting-ip')!,
+        }),
+      },
+      body: JSON.stringify({ refreshToken: legacy.refreshToken }),
+    })
+  ).catch(() => undefined);
+  if (!exchange?.ok) return { user: null, response };
+
+  const setCookies = exchange.headers.getSetCookie();
+  for (const cookie of setCookies) response.headers.append('set-cookie', cookie);
+  for (const { name } of req.cookies.getAll()) {
+    if (/^sb-[\w-]+-auth-token(?:\.\d+)?$/.test(name))
+      response.headers.append('set-cookie', `${name}=; Path=/; Max-Age=0`);
+  }
+  const issued = setCookies.map(cookie => cookie.split(';')[0]).join('; ');
+  const user = await getRequestNativeUser(
+    new NextRequest(req.url, { headers: { cookie: issued } })
+  ).catch(() => null);
+  return { user, response };
 }

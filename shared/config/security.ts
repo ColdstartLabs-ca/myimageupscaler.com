@@ -136,6 +136,7 @@ export const PUBLIC_API_ROUTES = [
   '/api/auth/email/confirm-change',
   '/api/auth/sign-up/email',
   '/api/auth/verify-email',
+  '/api/auth/legacy-exchange', // The refresh token in the body is the credential; the route rejects any other origin.
   '/api/webhooks/*', // All webhook routes are public (they use their own auth mechanisms)
   '/api/analytics/*', // Analytics events support both anonymous and authenticated tracking
   '/api/experiments/*', // Experiment assignments are server-mediated and safe for anonymous sessions

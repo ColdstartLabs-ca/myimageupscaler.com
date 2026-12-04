@@ -534,7 +534,7 @@ function registerAuthListener(client: SupabaseClient): void {
     }
 
     authGeneration++;
-    bridgeBrowserSession(session.access_token);
+    bridgeBrowserSession(session.access_token, session.refresh_token);
     const userId = session.user.id;
     const isNewSession = activeSession?.userId !== userId;
     if (!activeSession || isNewSession)

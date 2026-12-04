@@ -5,7 +5,11 @@ const NATIVE_HINT_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_native_session`;
 /** The session cookie is HttpOnly, so the browser keeps this flag to know when to ask /api/me. */
 export function hasNativeSessionHint(): boolean {
   try {
-    return localStorage.getItem(NATIVE_HINT_KEY) === '1';
+    // The server sets this readable cookie when it mints a session from a legacy refresh token.
+    return (
+      localStorage.getItem(NATIVE_HINT_KEY) === '1' ||
+      /(?:^|;\s*)miu_native_session=1/.test(document.cookie)
+    );
   } catch {
     return false;
   }
@@ -23,7 +27,7 @@ export function setNativeSessionHint(present: boolean): void {
 let exchange: { accessToken: string; request: Promise<void> } | undefined;
 let signingOut: Promise<void> | undefined;
 
-export function bridgeBrowserSession(accessToken: string): void {
+export function bridgeBrowserSession(accessToken: string, refreshToken?: string): void {
   if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true' || signingOut) return;
   if (exchange?.accessToken === accessToken) return;
 
@@ -39,7 +43,18 @@ export function bridgeBrowserSession(accessToken: string): void {
         signal: AbortSignal.timeout(5000),
       });
     })
-    .then(response => {
+    .then(async response => {
+      // After cutover an expired access token cannot bridge, so spend the imported refresh token once.
+      if (response?.status === 401 && refreshToken && !hasNativeSessionHint()) {
+        response = await fetch('/api/auth/legacy-exchange', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ refreshToken }),
+          signal: AbortSignal.timeout(5000),
+        });
+      }
       if (response?.ok) setNativeSessionHint(true);
       if (response && !response.ok && exchange?.request === request) exchange = undefined;
     })
