@@ -15,6 +15,13 @@ import {
   isStripeNotFoundError,
 } from '@server/services/subscription-sync.service';
 import { serverEnv } from '@shared/config/env';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
+
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase: vi.fn() }));
+vi.mock('@server/services/stripe-webhook-event-processor', () => ({
+  processStripeWebhookEvent: vi.fn(),
+}));
 
 type IWebhookEventRow = {
   id: string;
@@ -101,6 +108,7 @@ describe('POST /api/cron/recover-webhooks', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(configuredApplicationDatabase).mockReturnValue(undefined);
     mockFailedEvents = [];
     mockStuckEvents = [];
     webhookEventUpdates.length = 0;
@@ -123,6 +131,42 @@ describe('POST /api/cron/recover-webhooks', () => {
 
   afterEach(() => {
     Object.values(consoleSpy).forEach(spy => spy.mockRestore());
+  });
+
+  it('dispatches the exact D1 recovery claim and records a completed sync run', async () => {
+    const claim = {
+      id: 'id-fixture',
+      event_id: 'evt_fixture',
+      event_type: 'payment_intent.succeeded',
+      retry_count: 0,
+      last_retry_at: '2026-12-04T12:00:00.000Z',
+    };
+    const event = { id: claim.event_id, type: claim.event_type, data: { object: {} } };
+    const first = vi
+      .fn()
+      .mockResolvedValueOnce(claim)
+      .mockResolvedValueOnce({ status: 'completed' })
+      .mockResolvedValueOnce(null);
+    const database = { prepare: () => ({ bind: () => ({ first }) }) } as never;
+    vi.mocked(configuredApplicationDatabase).mockReturnValue(database);
+    vi.mocked(stripe.events.retrieve).mockResolvedValue(event as never);
+    vi.mocked(processStripeWebhookEvent).mockResolvedValue({ handled: true });
+
+    const response = await POST(
+      new NextRequest('http://localhost/api/cron/recover-webhooks', {
+        method: 'POST',
+        headers: { 'x-cron-secret': serverEnv.CRON_SECRET },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ processed: 1, recovered: 1, unrecoverable: 0 });
+    expect(processStripeWebhookEvent).toHaveBeenCalledWith(event);
+    expect(processStripeEvent).not.toHaveBeenCalled();
+    expect(completeSyncRun).toHaveBeenCalledWith(
+      'sync_test_123',
+      expect.objectContaining({ status: 'completed', recordsFixed: 1 }),
+      database
+    );
   });
 
   describe('Authentication', () => {

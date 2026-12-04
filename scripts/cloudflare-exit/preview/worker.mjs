@@ -85,6 +85,40 @@ globalThis.fetch = async (input, init) => {
         status: 'canceled',
       });
     }
+    const recover =
+      /^\/v1\/events\/(evt_preview_recovery_(handled|missing|transient|mismatch))$/.exec(
+        url.pathname
+      );
+    if (request.method === 'GET' && recover) {
+      const [, id, kind] = recover;
+      if (kind === 'missing') {
+        return Response.json(
+          {
+            error: {
+              type: 'invalid_request_error',
+              code: 'resource_missing',
+              message: 'No such event',
+            },
+          },
+          { status: 404 }
+        );
+      }
+      if (kind === 'transient') {
+        return Response.json(
+          {
+            error: { type: 'api_error', message: 'Synthetic provider unavailable' },
+          },
+          { status: 503 }
+        );
+      }
+      return Response.json({
+        id: kind === 'mismatch' ? 'evt_preview_wrong_identity' : id,
+        type: 'payment_intent.succeeded',
+        object: 'event',
+        livemode: false,
+        data: { object: { id: 'pi_preview_recovery', metadata: {} } },
+      });
+    }
     const checkoutOwner = '63333333-3333-4333-8333-333333333333';
     const checkoutCustomer = 'cus_preview_checkout_admin';
     const checkoutPrice = 'price_preview_credit_pack_small';
@@ -801,6 +835,7 @@ export default {
           '/api/cron/upscale-completion-health',
           '/api/cron/refresh-3kings-sitemap',
           '/api/cron/check-expirations',
+          '/api/cron/recover-webhooks',
         ].includes(path) &&
         request.method === 'POST'
       ) {

@@ -9,6 +9,12 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import { D1WebhookEvents } from '@server/cloudflare/webhook-events.mjs';
+import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
 import { serverEnv } from '@shared/config/env';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe/config';
@@ -29,7 +35,7 @@ const STUCK_PROCESSING_WINDOW_MS = 5 * 60 * 1000;
 export async function POST(request: NextRequest): Promise<NextResponse> {
   // Verify cron secret for authentication
   const cronSecret = request.headers.get('x-cron-secret');
-  if (cronSecret !== serverEnv.CRON_SECRET) {
+  if (!serverEnv.CRON_SECRET || cronSecret !== serverEnv.CRON_SECRET) {
     console.error('Unauthorized cron request - invalid CRON_SECRET');
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -37,12 +43,57 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   console.log('[CRON] Starting webhook recovery...');
 
   let syncRunId: string | null = null;
+  let database: IAccountDatabase | undefined;
   let processed = 0;
   let recovered = 0;
   let unrecoverable = 0;
 
   try {
     // Create sync run record
+    database = configuredApplicationDatabase('WEBHOOK_RECOVERY_ON_D1');
+    if (database) {
+      syncRunId = await createSyncRun('webhook_recovery', database);
+      const receipts = new D1WebhookEvents(database);
+      for (let index = 0; index < 12; index++) {
+        const claim = await receipts.claimRecovery();
+        if (!claim) break;
+        processed++;
+        let status = 'completed';
+        let message: string | null = null;
+        try {
+          const event = await stripe.events.retrieve(claim.event_id);
+          if (event.id !== claim.event_id || event.type !== claim.event_type) {
+            throw new Error('Stripe returned a different event identity');
+          }
+          if (!(await processStripeWebhookEvent(event)).handled) {
+            status = 'unrecoverable';
+            message = `Unhandled event type: ${event.type}`;
+          }
+        } catch (error) {
+          const missing =
+            isStripeNotFoundError(error) &&
+            (error as { code?: string }).code === 'resource_missing';
+          status = missing ? 'unrecoverable' : 'failed';
+          message = missing
+            ? 'Event not found in Stripe (expired or invalid)'
+            : (error instanceof Error ? error.message : 'Webhook recovery failed').slice(0, 1000);
+        }
+        const committed = await receipts.finishRecovery(claim, status, message);
+        if (committed === 'completed') recovered++;
+        if (committed === 'unrecoverable') unrecoverable++;
+      }
+      await completeSyncRun(
+        syncRunId,
+        {
+          status: 'completed',
+          recordsProcessed: processed,
+          recordsFixed: recovered,
+          metadata: { recovered, unrecoverable },
+        },
+        database
+      );
+      return NextResponse.json({ success: true, processed, recovered, unrecoverable, syncRunId });
+    }
     syncRunId = await createSyncRun('webhook_recovery');
 
     const retryableSelect =
@@ -201,12 +252,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // Mark sync run as failed if we created one
     if (syncRunId) {
       try {
-        await completeSyncRun(syncRunId, {
-          status: 'failed',
+        const outcome = {
+          status: 'failed' as const,
           recordsProcessed: processed,
           recordsFixed: recovered,
           errorMessage,
-        });
+        };
+        if (database) await completeSyncRun(syncRunId, outcome, database);
+        else await completeSyncRun(syncRunId, outcome);
       } catch (completeError) {
         console.error('[CRON] Failed to mark sync run as failed:', completeError);
       }
