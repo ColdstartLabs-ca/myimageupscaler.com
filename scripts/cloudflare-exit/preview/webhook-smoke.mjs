@@ -21,7 +21,8 @@ assert.equal(fence.status, 200);
 const { fenced, epoch } = await fence.json();
 assert.equal(fenced, true);
 
-const purchase = mode === '--purchase';
+const applicationPurchase = mode === '--application-purchase';
+const purchase = mode === '--purchase' || applicationPurchase;
 const userId = purchase ? randomUUID() : undefined;
 if (purchase) {
   const initialized = await request(
@@ -46,7 +47,9 @@ const event = {
       ...(purchase && {
         mode: 'payment',
         payment_intent: 'pi_preview_' + randomUUID(),
-        metadata: { preview_purchase: 'true', user_id: userId },
+        metadata: applicationPurchase
+          ? { preview_purchase: 'application', user_id: userId, credits: '6' }
+          : { preview_purchase: 'true', user_id: userId },
       }),
     },
   },
@@ -82,7 +85,7 @@ if (mode === '--replay' || purchase) {
   assert.equal(interrupted.status, 409);
   assert.match(
     (await interrupted.json()).error,
-    purchase
+    purchase && !applicationPurchase
       ? /after preview credit grant before saving receipt/
       : /after saving preview destination receipt/
   );

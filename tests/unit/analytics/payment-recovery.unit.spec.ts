@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { from, trackServerEvent } = vi.hoisted(() => ({
+const { from, trackServerEvent, cloudflareContext } = vi.hoisted(() => ({
   from: vi.fn(),
   trackServerEvent: vi.fn(),
+  cloudflareContext: vi.fn(),
 }));
 
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
 vi.mock('@server/analytics', () => ({ trackServerEvent }));
 vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from } }));
 vi.mock('@shared/config/env', () => ({
@@ -27,6 +29,7 @@ function chain<T>(result: T) {
 describe('payment recovery correlation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    cloudflareContext.mockReturnValue(undefined);
     trackServerEvent.mockResolvedValue(true);
   });
 
@@ -98,6 +101,64 @@ describe('payment recovery correlation', () => {
     expect(updateCall).toHaveBeenCalledWith(
       expect.objectContaining({ recovery_source_object_id: 'in_recovered_1' })
     );
+  });
+
+  it('records and closes an owner-scoped correlation through D1 when configured', async () => {
+    const bind = vi.fn().mockReturnValue('query');
+    const prepare = vi.fn().mockReturnValue({ bind });
+    const batch = vi
+      .fn()
+      .mockResolvedValueOnce([{ results: [] }])
+      .mockResolvedValueOnce([
+        {
+          results: [
+            {
+              failure_object_id: 'pi_pending',
+              purchase_type: 'credit_pack',
+              failure_type: 'card_declined',
+              recovery_channel: 'checkout_retry',
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([{ results: [] }]);
+    cloudflareContext.mockReturnValue({
+      env: { PAYMENT_RECOVERY_ON_D1: '1', APP_DB: { prepare, batch } },
+    });
+    from.mockClear();
+
+    await recordPaymentFailure({
+      failureObjectId: 'pi_pending',
+      userId: 'owner',
+      purchaseType: 'credit_pack',
+      amountCents: 500,
+      currency: 'USD',
+      failureType: 'Card Declined',
+      recoveryChannel: 'checkout_retry',
+    });
+    await expect(
+      trackPaymentRecovered({
+        userId: 'owner',
+        candidateFailureObjectIds: ['pi_pending', 'pi_pending'],
+        sourceObjectId: 'pi_settled',
+        purchaseType: 'credit_pack',
+        amountCents: 500,
+        currency: 'USD',
+        recoveryChannel: 'checkout_retry',
+      })
+    ).resolves.toBe(true);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.stringContaining('ON CONFLICT(failure_object_id) DO NOTHING')
+    );
+    expect(bind).toHaveBeenNthCalledWith(2, 'owner', 'pi_pending');
+    expect(bind).toHaveBeenNthCalledWith(
+      3,
+      expect.any(String),
+      'pi_settled',
+      'pi_pending',
+      'owner'
+    );
+    expect(from).not.toHaveBeenCalled();
   });
 
   it('does not emit recovery without an open failure record', async () => {

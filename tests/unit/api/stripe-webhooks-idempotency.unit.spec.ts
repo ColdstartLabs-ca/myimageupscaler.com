@@ -2,6 +2,9 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST } from '../../../app/api/webhooks/stripe/route';
 
+const cloudflareContext = vi.hoisted(() => vi.fn());
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
+
 // Mock webhook secret that can be changed per test
 let mockWebhookSecret = 'whsec_test_secret';
 
@@ -161,6 +164,7 @@ describe('Stripe Webhook Idempotency', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    cloudflareContext.mockReturnValue(undefined);
     // Reset all mock call trackers
     mockCalls.webhookEventsSelect = [];
     mockCalls.webhookEventsInsert = [];
@@ -193,6 +197,36 @@ describe('Stripe Webhook Idempotency', () => {
   });
 
   describe('checkAndClaimEvent', () => {
+    test('requires a durable receipt before a configured D1 delivery can fulfill', async () => {
+      const event = {
+        id: 'evt_d1_failure',
+        type: 'checkout.session.completed',
+        data: {
+          object: {
+            mode: 'payment',
+            payment_status: 'paid',
+            metadata: { user_id: 'owner', credits: '6' },
+          },
+        },
+      };
+      const prepare = vi.fn().mockReturnValue({ bind: vi.fn() });
+      const batch = vi.fn().mockRejectedValue(new Error('D1 receipts unavailable'));
+      cloudflareContext.mockReturnValue({
+        env: { STRIPE_RECEIPTS_ON_D1: '1', APP_DB: { prepare, batch } },
+      });
+      const request = new NextRequest('http://localhost/api/webhooks/stripe', {
+        method: 'POST',
+        body: JSON.stringify(event),
+        headers: { 'stripe-signature': 'test_signature' },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(500);
+      expect((await response.json()).error).toContain('receipts unavailable');
+      expect(batch).toHaveBeenCalledOnce();
+      expect(mockCalls.webhookEventsInsert).toEqual([]);
+      expect(mockCalls.rpc).toEqual([]);
+    });
+
     test('should claim new event and process it', async () => {
       // Arrange
       const eventId = 'evt_test_new_event_123';

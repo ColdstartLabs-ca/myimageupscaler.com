@@ -246,7 +246,7 @@ export default {
           : new Response(null, { status: 401 });
       } else if (path === '/__preview/replay-webhook' && request.method === 'POST') {
         response = isPreviewOperator(request, env)
-          ? await replayWebhookFixture(request, env)
+          ? await replayWebhookFixture(request, env, ctx)
           : new Response(null, { status: 401 });
       } else if (path === '/api/webhooks/stripe' && request.method === 'POST') {
         const control = env.CUTOVER_CONTROL.getByName('application');
@@ -366,7 +366,7 @@ async function rollbackDrill(request, env) {
   }
 }
 
-async function replayWebhookFixture(request, env) {
+async function replayWebhookFixture(request, env, ctx) {
   const { eventId, interrupt } = await request.json();
   if (
     typeof eventId !== 'string' ||
@@ -381,7 +381,9 @@ async function replayWebhookFixture(request, env) {
   const deliver = async event => {
     if (event.id !== eventId || event.livemode !== false) throw new Error('Invalid preview event');
     const session = event.data?.object;
-    if (session?.metadata?.preview_purchase === 'true') {
+    const purchaseMode = session?.metadata?.preview_purchase;
+    const applicationPurchase = purchaseMode === 'application';
+    if (purchaseMode === 'true' || applicationPurchase) {
       const userId = session.metadata.user_id;
       const paymentIntent = session.payment_intent;
       if (
@@ -393,24 +395,43 @@ async function replayWebhookFixture(request, env) {
       ) {
         throw new Error('Invalid preview credit pack event');
       }
-      const credit = env.CREDIT_AUTHORITY.getByName('preview-billing');
-      await credit.addPurchasedCredits(userId, 6, 'pi_' + paymentIntent, 'Preview credit pack');
-      await credit.flush();
-      if (interrupt)
-        throw new Error('Interrupted after preview credit grant before saving receipt');
+      if (applicationPurchase) {
+        if (
+          session.customer ||
+          session.customer_email ||
+          session.customer_details ||
+          session.amount_total ||
+          session.metadata.credits !== '6' ||
+          Object.keys(session.metadata).some(
+            key => !['credits', 'user_id', 'preview_purchase'].includes(key)
+          )
+        ) {
+          throw new Error('Preview application purchase must use a synthetic, no-charge session');
+        }
+        await replayApplicationPurchase(request, env, ctx, event);
+      } else {
+        const credit = env.CREDIT_AUTHORITY.getByName('preview-billing');
+        await credit.addPurchasedCredits(userId, 6, 'pi_' + paymentIntent, 'Preview credit pack');
+        await credit.flush();
+        if (interrupt)
+          throw new Error('Interrupted after preview credit grant before saving receipt');
+      }
     }
     const received = new Date().toISOString();
     const payload = JSON.stringify(event);
-    const [, receipt] = await env.APP_DB.batch([
-      env.APP_DB.prepare(
+    if (!applicationPurchase) {
+      await env.APP_DB.prepare(
         `INSERT INTO webhook_events (id, event_id, event_type, payload, status, completed_at)
          VALUES (?, ?, ?, ?, 'completed', ?) ON CONFLICT(event_id) DO NOTHING`
-      ).bind(crypto.randomUUID(), event.id, event.type, payload, received),
-      env.APP_DB.prepare('SELECT id, payload, status FROM webhook_events WHERE event_id = ?').bind(
-        event.id
-      ),
-    ]);
-    const record = receipt.results[0];
+      )
+        .bind(crypto.randomUUID(), event.id, event.type, payload, received)
+        .run();
+    }
+    const record = await env.APP_DB.prepare(
+      'SELECT id, payload, status FROM webhook_events WHERE event_id = ?'
+    )
+      .bind(event.id)
+      .first();
     if (record?.status !== 'completed' || record.payload !== payload) {
       throw new Error('Preview destination receipt could not be verified');
     }
@@ -424,6 +445,39 @@ async function replayWebhookFixture(request, env) {
   } catch (error) {
     return Response.json({ error: error.message }, { status: 409 });
   }
+}
+
+async function replayApplicationPurchase(request, env, ctx, event) {
+  const { CUTOVER_INBOX, ...appEnv } = env;
+  const encoder = new TextEncoder();
+  const timestamp = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify(event);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(env.STRIPE_WEBHOOK_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const digest = await crypto.subtle.sign('HMAC', key, encoder.encode(timestamp + '.' + body));
+  const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(
+    ''
+  );
+  const response = await application.fetch(
+    new Request(new URL('/api/webhooks/stripe', request.url), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': `t=${timestamp},v1=${hash}`,
+      },
+      body,
+    }),
+    { ...appEnv, STRIPE_RECEIPTS_ON_D1: '1', CREDIT_PACK_WRITES_ON_DO: '1' },
+    ctx
+  );
+  await response.body?.cancel();
+  if (!response.ok)
+    throw new Error('Preview application delivery returned HTTP ' + response.status);
 }
 
 async function creditAuthorityProbe(request, env) {

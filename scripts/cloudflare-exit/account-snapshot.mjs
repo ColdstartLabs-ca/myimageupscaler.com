@@ -123,6 +123,22 @@ const tables = {
       completed_at: timestamp.nullable(),
     },
   },
+  billing_payment_failures: {
+    cursorType: 'text',
+    key: 'failure_object_id',
+    shape: {
+      failure_object_id: text.min(1),
+      user_id: uuid,
+      purchase_type: z.enum(['subscription', 'credit_pack', 'unknown']),
+      amount_cents: integer.nonnegative(),
+      currency: text,
+      failure_type: text,
+      recovery_channel: text,
+      failed_at: timestamp,
+      recovered_at: timestamp.nullable(),
+      recovery_source_object_id: text.nullable(),
+    },
+  },
   free_credit_grants: {
     cursorType: 'uuid',
     shape: {

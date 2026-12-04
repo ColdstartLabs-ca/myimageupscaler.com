@@ -1,3 +1,4 @@
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
 import { stripe } from '@server/stripe';
@@ -1505,20 +1506,35 @@ export class PaymentHandler {
       return;
     }
 
-    // Get payment intent for refund correlation
-    const paymentIntentId = session.payment_intent as string;
+    // Refunds and imported grants use the same payment reference.
+    const paymentIntentId =
+      typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id;
+    const reference = paymentIntentId ? `pi_${paymentIntentId}` : `session_${session.id}`;
+    const description = `Credit pack purchase - ${packKey || 'unknown'} - ${credits} credits`;
 
     try {
-      const { error } = await supabaseAdmin.rpc('add_purchased_credits', {
-        target_user_id: userId,
-        amount: credits,
-        ref_id: paymentIntentId ? `pi_${paymentIntentId}` : `session_${session.id}`,
-        description: `Credit pack purchase - ${packKey || 'unknown'} - ${credits} credits`,
-      });
-
-      if (error) {
-        console.error('Error adding purchased credits:', error);
-        throw error; // Trigger webhook retry
+      const cloudflare = configuredCreditAuthority<{
+        addPurchasedCredits(
+          userId: string,
+          amount: number,
+          reference: string,
+          description: string
+        ): Promise<number>;
+        flush(): Promise<void>;
+      }>('CREDIT_PACK_WRITES_ON_DO');
+      if (cloudflare) {
+        await cloudflare.authority.addPurchasedCredits(userId, credits, reference, description);
+        await cloudflare.authority.flush();
+      } else {
+        const { error } = await supabaseAdmin.rpc('add_purchased_credits', {
+          target_user_id: userId,
+          amount: credits,
+          ref_id: reference,
+          description,
+        });
+        if (error) throw error;
       }
 
       console.log(`Added ${credits} purchased credits to user ${userId} (pack: ${packKey})`);

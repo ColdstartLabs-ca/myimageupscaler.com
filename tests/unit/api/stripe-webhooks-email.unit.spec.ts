@@ -1,9 +1,14 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { PaymentHandler } from '@/app/api/webhooks/stripe/handlers/payment.handler';
 import Stripe from 'stripe';
+import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getEmailService } from '@server/services/email.service';
 
-const markUserConvertedMock = vi.hoisted(() => vi.fn());
+const { markUserConvertedMock, cloudflareContext } = vi.hoisted(() => ({
+  markUserConvertedMock: vi.fn(),
+  cloudflareContext: vi.fn(),
+}));
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
 
 const mockProfilesUpdateEq = vi.fn(() => Promise.resolve({ error: null }));
 const mockProfilesUpdate = vi.fn(() => ({
@@ -131,6 +136,7 @@ describe('Stripe Webhooks - Email Integration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    cloudflareContext.mockReturnValue(undefined);
     mockProfilesUpdateEq.mockClear();
     mockProfilesUpdate.mockClear();
     mockSubscriptionsUpsert.mockClear();
@@ -345,6 +351,38 @@ describe('Stripe Webhooks - Email Integration', () => {
   });
 
   describe('Checkout Session Completed - Credit Pack', () => {
+    it('grants purchased credits through the configured Durable Object using the expanded payment identity', async () => {
+      const addPurchasedCredits = vi.fn().mockResolvedValue(6);
+      const flush = vi.fn().mockResolvedValue(undefined);
+      cloudflareContext.mockReturnValue({
+        env: {
+          CREDIT_PACK_WRITES_ON_DO: '1',
+          CREDIT_AUTHORITY_NAME: 'billing',
+          CREDIT_AUTHORITY: { getByName: () => ({ addPurchasedCredits, flush }) },
+        },
+      });
+      const session = {
+        id: 'cs_preview',
+        mode: 'payment',
+        payment_status: 'paid',
+        amount_total: 600,
+        payment_intent: { id: 'pi_preview' },
+        metadata: { user_id: 'user-456', pack_key: 'small', credits: '6' },
+      } as unknown as Stripe.Checkout.Session;
+      await PaymentHandler.handleCheckoutSessionCompleted(session);
+      expect(addPurchasedCredits).toHaveBeenCalledWith(
+        'user-456',
+        6,
+        'pi_pi_preview',
+        expect.any(String)
+      );
+      expect(flush).toHaveBeenCalledOnce();
+      expect(supabaseAdmin.rpc).not.toHaveBeenCalledWith(
+        'add_purchased_credits',
+        expect.anything()
+      );
+    });
+
     it('should send payment success email for credit pack', async () => {
       const session: Stripe.Checkout.Session = {
         id: 'cs_test',

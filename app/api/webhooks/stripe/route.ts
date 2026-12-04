@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type Stripe from 'stripe';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { D1WebhookEvents } from '@server/cloudflare/webhook-events.mjs';
 import { WebhookVerificationService } from './services/webhook-verification.service';
 import { IdempotencyService } from './services/idempotency.service';
 import { beginWebhookDelivery } from './services/webhook-cutover.service';
@@ -20,7 +22,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     let response: NextResponse;
     try {
-      response = await processEvent(event, Boolean(delivery));
+      const database = configuredApplicationDatabase('STRIPE_RECEIPTS_ON_D1');
+      const receipts = database ? new D1WebhookEvents(database) : IdempotencyService;
+      response = await processEvent(event, Boolean(delivery || database), receipts);
     } catch (error) {
       await delivery?.('uncertain');
       throw error;
@@ -44,13 +48,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 }
 
-async function processEvent(event: Stripe.Event, requireDurableReceipt: boolean) {
+async function processEvent(
+  event: Stripe.Event,
+  requireDurableReceipt: boolean,
+  receipts: typeof IdempotencyService | D1WebhookEvents
+) {
   // 2. Idempotency check - prevent duplicate processing
   let idempotencyResult = null;
   let idempotencyEnabled = true;
 
   try {
-    idempotencyResult = await IdempotencyService.checkAndClaimEvent(event.id, event.type, event);
+    idempotencyResult = await receipts.checkAndClaimEvent(event.id, event.type, event);
   } catch (idempotencyError) {
     if (requireDurableReceipt) throw idempotencyError;
     idempotencyEnabled = false;
@@ -89,7 +97,7 @@ async function processEvent(event: Stripe.Event, requireDurableReceipt: boolean)
       // MEDIUM-2 FIX: Mark unhandled events as unrecoverable instead of completed
       console.warn(`UNHANDLED WEBHOOK TYPE: ${event.type} - this may require code update`);
       if (idempotencyEnabled) {
-        await IdempotencyService.markEventUnrecoverable(event.id, event.type);
+        await receipts.markEventUnrecoverable(event.id, event.type);
       } else {
         console.warn(
           'Skipping webhook_events logging because idempotency is disabled for this event.'
@@ -105,7 +113,7 @@ async function processEvent(event: Stripe.Event, requireDurableReceipt: boolean)
 
     // Mark event as completed after successful processing
     if (idempotencyEnabled) {
-      await IdempotencyService.markEventCompleted(event.id);
+      await receipts.markEventCompleted(event.id);
     }
 
     return NextResponse.json({ received: true });
@@ -114,7 +122,7 @@ async function processEvent(event: Stripe.Event, requireDurableReceipt: boolean)
     const errorMessage =
       processingError instanceof Error ? processingError.message : 'Unknown error';
     if (idempotencyEnabled) {
-      await IdempotencyService.markEventFailed(event.id, errorMessage);
+      await receipts.markEventFailed(event.id, errorMessage);
     }
     throw processingError;
   }
