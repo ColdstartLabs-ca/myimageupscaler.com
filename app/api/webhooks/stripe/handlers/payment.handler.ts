@@ -826,7 +826,7 @@ export class PaymentHandler {
         if (banditArmIdRaw) {
           const banditArmId = parseInt(banditArmIdRaw, 10);
           if (!isNaN(banditArmId) && banditArmId > 0) {
-            await recordBanditConversion(banditArmId, amountCents);
+            await recordBanditConversion(banditArmId, amountCents, session.id);
           }
         }
       }
@@ -994,7 +994,7 @@ export class PaymentHandler {
     if (banditArmIdRaw) {
       const banditArmId = parseInt(banditArmIdRaw, 10);
       if (!isNaN(banditArmId) && banditArmId > 0) {
-        await recordBanditConversion(banditArmId, amountCents);
+        await recordBanditConversion(banditArmId, amountCents, session.id);
       }
     }
   }

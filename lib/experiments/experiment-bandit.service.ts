@@ -1,3 +1,9 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  assignD1Experiment,
+  readD1ExperimentAssignment,
+  recordD1ExperimentReward,
+} from '@server/cloudflare/bandits.mjs';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import type {
   IExperimentAssignment,
@@ -23,6 +29,23 @@ interface IExperimentArmRow {
 export async function validateExperimentCheckoutAttribution(
   attribution: IExperimentCheckoutAttributionInput
 ): Promise<TExperimentAttributionValidationResult> {
+  try {
+    const database = configuredApplicationDatabase('BANDITS_ON_D1');
+    if (database) {
+      const arm = await readD1ExperimentAssignment(database, attribution);
+      if (!arm) return { valid: false, reason: 'missing_assignment' };
+      if (arm.id !== attribution.armId) return { valid: false, reason: 'assignment_mismatch' };
+      if (
+        arm.experiment_key !== attribution.experimentKey ||
+        arm.context_key !== attribution.contextKey ||
+        arm.arm_key !== attribution.armKey
+      )
+        return { valid: false, reason: 'invalid_arm' };
+      return { valid: true, attribution };
+    }
+  } catch {
+    return { valid: false, reason: 'storage_error' };
+  }
   const { data: assignment, error } = await supabaseAdmin
     .from('experiment_assignments')
     .select('arm_id, experiment_key, context_key, assignment_key, surface')
@@ -146,12 +169,36 @@ async function getArmById(armId: number): Promise<IExperimentArmRow | null> {
   return data as IExperimentArmRow;
 }
 
+function decodeD1Arm(row: unknown): IExperimentArmRow {
+  const { arm_config, ...arm } = row as Omit<IExperimentArmRow, 'arm_config'> & {
+    arm_config: string;
+  };
+  return { ...arm, arm_config: JSON.parse(arm_config) };
+}
+
 export async function assignExperimentArm(
   params: IExperimentAssignmentRequest
 ): Promise<IExperimentAssignment | null> {
   const contextKey = params.contextKey || 'global';
 
   try {
+    const database = configuredApplicationDatabase('BANDITS_ON_D1');
+    if (database) {
+      const request = { ...params, contextKey };
+      const existing = await readD1ExperimentAssignment(database, request);
+      if (existing) return toAssignment(decodeD1Arm(existing), request);
+      const [arms] = await database.batch([
+        database
+          .prepare(
+            'SELECT * FROM experiment_arms WHERE experiment_key = ? AND context_key = ? AND is_active = 1'
+          )
+          .bind(params.experimentKey, contextKey),
+      ]);
+      if (!arms.results.length) return null;
+      const selected = selectArm(arms.results.map(decodeD1Arm));
+      const assigned = await assignD1Experiment(database, request, selected.id);
+      return assigned ? toAssignment(decodeD1Arm(assigned), request) : null;
+    }
     const { data: existingAssignment } = await supabaseAdmin
       .from('experiment_assignments')
       .select('arm_id, experiment_key, context_key, assignment_key, surface')
@@ -239,6 +286,16 @@ export async function recordExperimentReward(
   }
   if (!params.assignmentKey) return 'missing_assignment';
   if (!params.purchaseId) throw new Error('Experiment purchase reward requires purchaseId');
+
+  const database = configuredApplicationDatabase('BANDITS_ON_D1');
+  if (database)
+    return recordD1ExperimentReward(database, {
+      ...params,
+      contextKey,
+      rewardValue,
+      revenueCents,
+      metadata: params.metadata ?? {},
+    });
 
   const { data, error } = await supabaseAdmin.rpc('record_experiment_purchase_reward', {
     p_experiment_key: params.experimentKey,

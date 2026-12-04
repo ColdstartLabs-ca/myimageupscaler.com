@@ -1,3 +1,4 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import type { ICheckoutSessionRequest } from '@/shared/types/stripe.types';
 import { stripe } from '@server/stripe';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
@@ -588,12 +589,25 @@ export async function POST(request: NextRequest) {
       const armId = parseInt(banditArmIdStr, 10);
       if (!isNaN(armId) && armId > 0) {
         try {
-          const { data: arm } = await supabaseAdmin
-            .from('pricing_bandit_arms')
-            .select('discount_percent, region, is_active')
-            .eq('id', armId)
-            .eq('is_active', true)
-            .single();
+          const database = configuredApplicationDatabase('BANDITS_ON_D1');
+          const arm = database
+            ? ((
+                await database.batch([
+                  database
+                    .prepare(
+                      'SELECT discount_percent, region FROM pricing_bandit_arms WHERE id = ? AND is_active = 1'
+                    )
+                    .bind(armId),
+                ])
+              )[0].results[0] as { discount_percent: number; region: string } | undefined)
+            : (
+                await supabaseAdmin
+                  .from('pricing_bandit_arms')
+                  .select('discount_percent, region, is_active')
+                  .eq('id', armId)
+                  .eq('is_active', true)
+                  .single()
+              ).data;
           if (arm && arm.region === resolvedPricingRegion) {
             regionalDiscountPercent = arm.discount_percent;
           }

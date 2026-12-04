@@ -23,8 +23,9 @@ assert.equal(fenced, true);
 
 const discountPurchase = mode === '--discount-purchase';
 const lifecyclePurchase = mode === '--lifecycle-purchase';
+const banditPurchase = mode === '--bandit-purchase';
 const applicationPurchase =
-  mode === '--application-purchase' || discountPurchase || lifecyclePurchase;
+  mode === '--application-purchase' || discountPurchase || lifecyclePurchase || banditPurchase;
 const purchase = mode === '--purchase' || applicationPurchase;
 const userId = discountPurchase
   ? '65333333-3333-4333-8333-333333333333'
@@ -90,6 +91,45 @@ if (discountPurchase) {
   assert.equal(eligible.length, 1);
   assert.equal(eligible[0].discountPercent, 20);
 }
+let banditMetadata;
+if (banditPurchase) {
+  const assignmentKey = 'preview-bandit-' + randomUUID();
+  const replies = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      request(
+        '/api/experiments/assign',
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          experimentKey: 'preview-bandit',
+          assignmentKey,
+          assignmentScope: 'session',
+          surface: 'preview',
+        })
+      )
+    )
+  );
+  for (const reply of replies) assert.equal(reply.status, 200);
+  const [first, ...others] = await Promise.all(replies.map(reply => reply.json()));
+  assert.ok(first.assignment);
+  for (const other of others) assert.deepEqual(other.assignment, first.assignment);
+  const geoPath = origin + '/api/geo?__preview_country=BR';
+  assert.equal((await fetch(geoPath)).status, 401);
+  const geo = await fetch(geoPath, { headers: { authorization: 'Bearer ' + operator } });
+  assert.equal(geo.status, 200);
+  const quote = await geo.json();
+  assert.equal(quote.banditArmId, 3922);
+  assert.equal(quote.discountPercent, 45);
+  assert.equal(first.assignment.armId, 3921);
+  assert.equal(first.assignment.armKey, 'fixture');
+  banditMetadata = {
+    exp_key: first.assignment.experimentKey,
+    exp_ctx: first.assignment.contextKey,
+    exp_arm_id: String(first.assignment.armId),
+    exp_arm_key: first.assignment.armKey,
+    exp_assign_key: assignmentKey,
+    bandit_arm_id: String(quote.banditArmId),
+  };
+}
 const now = Math.floor(Date.now() / 1000);
 const event = {
   id: 'evt_preview_' + randomUUID(),
@@ -104,13 +144,14 @@ const event = {
       ...(purchase && {
         mode: 'payment',
         payment_intent: 'pi_preview_' + randomUUID(),
-        ...(lifecyclePurchase && { amount_total: 412, currency: 'usd' }),
+        ...((lifecyclePurchase || banditPurchase) && { amount_total: 412, currency: 'usd' }),
         metadata: applicationPurchase
           ? {
               preview_purchase: 'application',
               user_id: userId,
               credits: '6',
               ...(discountPurchase && { engagement_discount_applied: 'true' }),
+              ...banditMetadata,
             }
           : { preview_purchase: 'true', user_id: userId },
       }),

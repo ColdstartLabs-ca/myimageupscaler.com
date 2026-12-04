@@ -27,6 +27,7 @@ const fixtureOutput = `https://${fixtureDelivery}/synthetic.webp`;
 const resetMailKey = 'preview-mail/password-reset';
 const previewRegistrationEmail = /^preview-native-[a-f0-9-]{36}@example\.test$/;
 const previewAdminCreditTarget = '68333333-3333-4333-8333-333333333333';
+const previewBanditAssignment = /^preview-bandit-[a-f0-9-]{36}$/;
 const previewBlogSlug = /^preview-worker-blog-[a-f0-9-]{36}$/;
 
 function replicateFixture(request, url) {
@@ -355,7 +356,8 @@ export default {
   },
 
   async fetch(request, env, ctx) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
     return scope.run(env, async () => {
       let response;
       if (path.startsWith(fixturePrefix)) {
@@ -560,6 +562,25 @@ export default {
         (path === '/api/email/preferences' && request.method === 'PATCH')
       ) {
         response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/geo' && url.searchParams.get('__preview_country') === 'BR') {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          const headers = new Headers(request.headers);
+          headers.delete('authorization');
+          headers.set('cf-ipcountry', 'BR');
+          response = await application.fetch(new Request(request, { headers }), env, ctx);
+        }
+      } else if (path === '/api/experiments/assign' && request.method === 'POST') {
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response =
+          body?.experimentKey === 'preview-bandit' &&
+          previewBanditAssignment.test(body.assignmentKey)
+            ? await application.fetch(request, env, ctx)
+            : new Response(null, { status: 400 });
       } else if (path === '/api/admin/credits/adjust' && request.method === 'POST') {
         const body = await request
           .clone()
@@ -679,18 +700,39 @@ async function replayWebhookFixture(request, env, ctx) {
           userId === '67333333-3333-4333-8333-333333333333' &&
           /^cs_test_preview_[a-f0-9-]{36}$/.test(session.id ?? '') &&
           session.amount_total === 412;
+        const banditFixture =
+          /^cs_test_preview_[a-f0-9-]{36}$/.test(session.id ?? '') &&
+          session.amount_total === 412 &&
+          session.currency === 'usd' &&
+          session.metadata.exp_key === 'preview-bandit' &&
+          session.metadata.exp_ctx === 'global' &&
+          session.metadata.exp_arm_id === '3921' &&
+          session.metadata.exp_arm_key === 'fixture' &&
+          previewBanditAssignment.test(session.metadata.exp_assign_key) &&
+          session.metadata.bandit_arm_id === '3922';
+        const metadataKeys = [
+          'credits',
+          'user_id',
+          'preview_purchase',
+          'engagement_discount_applied',
+        ];
+        if (banditFixture) {
+          metadataKeys.push(
+            'exp_key',
+            'exp_ctx',
+            'exp_arm_id',
+            'exp_arm_key',
+            'exp_assign_key',
+            'bandit_arm_id'
+          );
+        }
         if (
           session.customer ||
           session.customer_email ||
           session.customer_details ||
-          (session.amount_total && !lifecycleFixture) ||
+          (session.amount_total && !lifecycleFixture && !banditFixture) ||
           session.metadata.credits !== '6' ||
-          Object.keys(session.metadata).some(
-            key =>
-              !['credits', 'user_id', 'preview_purchase', 'engagement_discount_applied'].includes(
-                key
-              )
-          ) ||
+          Object.keys(session.metadata).some(key => !metadataKeys.includes(key)) ||
           (session.metadata.engagement_discount_applied !== undefined &&
             (session.metadata.engagement_discount_applied !== 'true' ||
               userId !== '65333333-3333-4333-8333-333333333333'))

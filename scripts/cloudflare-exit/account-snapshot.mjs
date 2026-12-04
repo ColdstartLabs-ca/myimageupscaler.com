@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { applyPostgresBatch, atCheckpoint } from './replication-checkpoint.mjs';
 
+const serialId = z.number().int().positive().safe();
 const uuid = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const timestamp = z
   .string()
@@ -421,6 +422,71 @@ const tables = {
       created_at: timestamp,
     },
   },
+  experiment_arms: {
+    cursorType: 'bigint',
+    partialUpdates: true,
+    shape: {
+      id: serialId,
+      experiment_key: text,
+      context_key: text,
+      arm_key: text,
+      arm_config: json,
+      impressions: integer,
+      rewards: integer,
+      revenue_cents: integer,
+      guardrail_failures: integer,
+      is_active: flag,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  },
+  experiment_assignments: {
+    cursorType: 'bigint',
+    partialUpdates: true,
+    shape: {
+      id: serialId,
+      experiment_key: text,
+      context_key: text,
+      arm_id: serialId,
+      assignment_key: text,
+      surface: text,
+      metadata: json,
+      assigned_at: timestamp,
+    },
+  },
+  experiment_rewards: {
+    cursorType: 'bigint',
+    partialUpdates: true,
+    shape: {
+      id: serialId,
+      experiment_key: text,
+      context_key: text,
+      arm_id: serialId,
+      assignment_key: text.nullable(),
+      reward_type: text,
+      reward_value: integer,
+      revenue_cents: integer,
+      source_event: text.nullable(),
+      metadata: json,
+      rewarded_at: timestamp,
+      purchase_id: text.nullable(),
+    },
+  },
+  pricing_bandit_arms: {
+    cursorType: 'integer',
+    partialUpdates: true,
+    shape: {
+      id: serialId,
+      region: text,
+      discount_percent: integer,
+      impressions: integer,
+      conversions: integer,
+      revenue_cents: integer,
+      is_active: flag,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  },
 };
 const pageSize = 64;
 const replicationSource = 'public.account_state';
@@ -547,11 +613,15 @@ export function applyAccountBatch(db, batch) {
     const columns = Object.keys(shape);
     const assignments = Object.keys(row).filter(column => column !== key);
     if (assignments.length === 0) throw new Error('Empty account replication update');
-    // A missing target row yields a null primary key and aborts the checkpoint transaction.
     const useExisting = column => patch && (column === key || !Object.hasOwn(row, column));
-    const values = columns.map(column =>
-      useExisting(column) ? `(SELECT ${column} FROM ${table} WHERE ${key} = ?)` : '?'
-    );
+    const values = columns.map(column => {
+      if (!useExisting(column)) return '?';
+      const existing = `(SELECT ${column} FROM ${table} WHERE ${key} = ?)`;
+      // A missing row must abort the batch even when SQLite can generate an integer key.
+      return column === key
+        ? `COALESCE(${existing}, json_extract('missing source row', '$'))`
+        : existing;
+    });
     return database
       .prepare(
         `INSERT INTO ${table} (${columns.join(', ')})
