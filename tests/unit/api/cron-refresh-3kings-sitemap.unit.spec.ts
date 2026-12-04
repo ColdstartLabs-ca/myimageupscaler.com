@@ -136,7 +136,8 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
       // Simulate the guard by temporarily patching the env object
       // (the route reads serverEnv.GSC_SERVICE_ACCOUNT_EMAIL at runtime)
       const envModule = await import('@shared/config/env');
-      const originalEmail = (envModule.serverEnv as Record<string, string>).GSC_SERVICE_ACCOUNT_EMAIL;
+      const originalEmail = (envModule.serverEnv as Record<string, string>)
+        .GSC_SERVICE_ACCOUNT_EMAIL;
       (envModule.serverEnv as Record<string, string>).GSC_SERVICE_ACCOUNT_EMAIL = '';
 
       try {
@@ -147,7 +148,8 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
         expect(body.reason).toBe('missing_gsc_credentials');
         expect(mockCompleteSyncRun).toHaveBeenCalledWith(
           'sync-run-id',
-          expect.objectContaining({ status: 'failed', errorMessage: 'missing_gsc_credentials' })
+          expect.objectContaining({ status: 'failed', errorMessage: 'missing_gsc_credentials' }),
+          undefined
         );
       } finally {
         // Restore
@@ -202,7 +204,7 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
 
     it('calls createSyncRun with three_kings_sitemap_refresh job type', async () => {
       await POST(makeRequest());
-      expect(mockCreateSyncRun).toHaveBeenCalledWith('three_kings_sitemap_refresh');
+      expect(mockCreateSyncRun).toHaveBeenCalledWith('three_kings_sitemap_refresh', undefined);
     });
 
     it('skips insert when entries array is empty but still completes the sync run', async () => {
@@ -272,7 +274,8 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
       expect(body.error).toContain('Failed to insert batch');
       expect(mockCompleteSyncRun).toHaveBeenCalledWith(
         'sync-run-id',
-        expect.objectContaining({ status: 'failed' })
+        expect.objectContaining({ status: 'failed' }),
+        undefined
       );
     });
   });

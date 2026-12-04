@@ -12,6 +12,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // --- Mocks (declared before imports) ---
 
+const configuredApplicationDatabase = vi.hoisted(() => vi.fn());
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
+
 vi.mock('@shared/config/env', () => ({
   clientEnv: {
     PRIMARY_DOMAIN: 'myimageupscaler.com',
@@ -87,6 +90,7 @@ const MOCK_ENTRIES = [
 describe('GET /3-kings-strategy-sitemap.xml', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    configuredApplicationDatabase.mockReturnValue(undefined);
 
     // Re-wire chains after clearAllMocks
     for (const chain of [mockSyncRunsChain, mockEntriesChain]) {
@@ -95,6 +99,22 @@ describe('GET /3-kings-strategy-sitemap.xml', () => {
       chain.order.mockReturnValue(chain);
       chain.limit.mockReturnValue(chain);
     }
+  });
+
+  it('renders the selected D1 batch with XML escaping and the original public cache headers', async () => {
+    const entry = { ...MOCK_ENTRIES[0], url: 'https://myimageupscaler.com/blog/fixture?a=1&b=2' };
+    const statement = {};
+    const prepare = vi.fn().mockReturnValue(statement);
+    const batch = vi.fn().mockResolvedValue([{ results: [entry] }]);
+    configuredApplicationDatabase.mockReturnValue({ prepare, batch });
+    const response = await GET();
+    expect(configuredApplicationDatabase).toHaveBeenCalledWith('THREE_KINGS_ON_D1');
+    expect(batch).toHaveBeenCalledWith([statement]);
+    expect(await response.text()).toContain(
+      '<loc>https://myimageupscaler.com/blog/fixture?a=1&amp;b=2</loc>'
+    );
+    expect(response.headers.get('cache-control')).toContain('s-maxage=3600');
+    expect(mockSyncRunsChain.select).not.toHaveBeenCalled();
   });
 
   describe('Happy path', () => {

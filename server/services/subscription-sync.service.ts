@@ -1,3 +1,4 @@
+import type { IAccountDatabase } from '@server/cloudflare/account-database';
 /**
  * Subscription Sync Service
  *
@@ -262,8 +263,16 @@ export async function createSyncRun(
     | 'expiration_check'
     | 'webhook_recovery'
     | 'full_reconciliation'
-    | 'three_kings_sitemap_refresh'
+    | 'three_kings_sitemap_refresh',
+  database?: IAccountDatabase
 ): Promise<string> {
+  if (database) {
+    const id = crypto.randomUUID();
+    await database.batch([
+      database.prepare('INSERT INTO sync_runs (id, job_type) VALUES (?, ?)').bind(id, jobType),
+    ]);
+    return id;
+  }
   const { data, error } = await supabaseAdmin
     .from('sync_runs')
     .insert({ job_type: jobType })
@@ -290,8 +299,30 @@ export async function completeSyncRun(
     discrepanciesFound?: number;
     errorMessage?: string;
     metadata?: Record<string, unknown>;
-  }
+  },
+  database?: IAccountDatabase
 ): Promise<void> {
+  if (database) {
+    await database.batch([
+      database
+        .prepare(
+          `UPDATE sync_runs SET status = ?, completed_at = ?, records_processed = ?,
+         records_fixed = ?, discrepancies_found = ?, error_message = ?, metadata = ?
+         WHERE id = ? AND status = 'running'`
+        )
+        .bind(
+          results.status,
+          new Date().toISOString(),
+          results.recordsProcessed ?? 0,
+          results.recordsFixed ?? 0,
+          results.discrepanciesFound ?? 0,
+          results.errorMessage ?? null,
+          results.metadata ? JSON.stringify(results.metadata) : null,
+          syncRunId
+        ),
+    ]);
+    return;
+  }
   const { error } = await supabaseAdmin
     .from('sync_runs')
     .update({

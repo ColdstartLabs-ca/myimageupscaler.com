@@ -1,3 +1,8 @@
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import { publishThreeKingsSitemap } from '@server/cloudflare/three-kings-sitemap';
 /**
  * Cron Endpoint: 3-Kings Sitemap Refresh
  *
@@ -32,18 +37,24 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   let syncRunId: string | null = null;
+  let database: IAccountDatabase | undefined;
 
   try {
     // 2. Create sync run
-    syncRunId = await createSyncRun('three_kings_sitemap_refresh');
+    database = configuredApplicationDatabase('THREE_KINGS_ON_D1');
+    syncRunId = await createSyncRun('three_kings_sitemap_refresh', database);
 
     // 3. Check for GSC credentials
     if (!serverEnv.GSC_SERVICE_ACCOUNT_EMAIL || !serverEnv.GSC_PRIVATE_KEY) {
-      await completeSyncRun(syncRunId, {
-        status: 'failed',
-        errorMessage: 'missing_gsc_credentials',
-        metadata: { skipped: true, reason: 'missing_gsc_credentials' },
-      });
+      await completeSyncRun(
+        syncRunId,
+        {
+          status: 'failed',
+          errorMessage: 'missing_gsc_credentials',
+          metadata: { skipped: true, reason: 'missing_gsc_credentials' },
+        },
+        database
+      );
       return NextResponse.json({ skipped: true, reason: 'missing_gsc_credentials' });
     }
 
@@ -73,59 +84,53 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // 8. Generate a refresh batch ID
     const refreshRunId = crypto.randomUUID();
 
-    // 9. Insert new batch
-    if (entries.length > 0) {
-      const rows = entries.map(entry => ({
-        refresh_run_id: refreshRunId,
-        url: entry.url,
-        slug: entry.slug,
-        title: entry.title,
-        position: entry.position,
-        impressions: entry.impressions,
-        clicks: entry.clicks,
-        ctr: entry.ctr,
-        opportunity_score: entry.opportunityScore,
-        position_score: entry.positionScore,
-        impression_score: entry.impressionScore,
-        ctr_gap_score: entry.ctrGapScore,
-        query_intent_score: entry.queryIntentScore,
-        top_query: entry.topQuery,
-        source_property: siteUrl,
-        source_range_start: range.startDate,
-        source_range_end: range.endDate,
-        source_lag_days: 3,
-        last_refreshed_at: new Date().toISOString(),
-      }));
-
-      const { error: insertError } = await supabaseAdmin
-        .from('three_kings_sitemap_entries')
-        .insert(rows);
-
-      if (insertError) {
-        throw new Error(`Failed to insert batch: ${insertError.message}`);
-      }
-    }
-
-    // 10. Complete sync run BEFORE deleting old batches
-    await completeSyncRun(syncRunId, {
-      status: 'completed',
-      recordsProcessed: entries.length,
-      metadata: {
-        refreshRunId,
-        entryCount: entries.length,
-        sourceProperty: siteUrl,
-        sourceRangeStart: range.startDate,
-        sourceRangeEnd: range.endDate,
-      },
-    });
-
-    // 11. Delete old batches AFTER successful completion (safe to wipe now)
-    await supabaseAdmin
-      .from('three_kings_sitemap_entries')
-      .delete()
-      .neq('refresh_run_id', refreshRunId);
-
     const refreshedAt = new Date().toISOString();
+    const rows = entries.map(entry => ({
+      refresh_run_id: refreshRunId,
+      url: entry.url,
+      slug: entry.slug,
+      title: entry.title,
+      position: entry.position,
+      impressions: entry.impressions,
+      clicks: entry.clicks,
+      ctr: entry.ctr,
+      opportunity_score: entry.opportunityScore,
+      position_score: entry.positionScore,
+      impression_score: entry.impressionScore,
+      ctr_gap_score: entry.ctrGapScore,
+      query_intent_score: entry.queryIntentScore,
+      top_query: entry.topQuery,
+      source_property: siteUrl,
+      source_range_start: range.startDate,
+      source_range_end: range.endDate,
+      source_lag_days: 3,
+      last_refreshed_at: refreshedAt,
+    }));
+
+    const metadata = {
+      refreshRunId,
+      entryCount: entries.length,
+      sourceProperty: siteUrl,
+      sourceRangeStart: range.startDate,
+      sourceRangeEnd: range.endDate,
+    };
+    if (database) {
+      await publishThreeKingsSitemap(database, syncRunId, rows, metadata, refreshedAt);
+    } else {
+      if (rows.length > 0) {
+        const { error } = await supabaseAdmin.from('three_kings_sitemap_entries').insert(rows);
+        if (error) throw new Error(`Failed to insert batch: ${error.message}`);
+      }
+      await completeSyncRun(syncRunId, {
+        status: 'completed',
+        recordsProcessed: rows.length,
+        metadata,
+      });
+      await supabaseAdmin
+        .from('three_kings_sitemap_entries')
+        .delete()
+        .neq('refresh_run_id', refreshRunId);
+    }
     return NextResponse.json({
       processed: true,
       entryCount: entries.length,
@@ -138,10 +143,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (syncRunId) {
       try {
-        await completeSyncRun(syncRunId, {
-          status: 'failed',
-          errorMessage,
-        });
+        await completeSyncRun(
+          syncRunId,
+          {
+            status: 'failed',
+            errorMessage,
+          },
+          database
+        );
       } catch {
         // ignore
       }

@@ -63,6 +63,75 @@ globalThis.fetch = async (input, init) => {
     return serveFixture(new Request(input, init), env);
   }
   if (url.hostname === 'api.stripe.com') return new Response(null, { status: 404 });
+  if (url.hostname === 'oauth2.googleapis.com') {
+    const request = new Request(input, init);
+    if (url.pathname !== '/token' || request.method !== 'POST')
+      return new Response(null, { status: 404 });
+    const credentials = await request.formData();
+    const jwt = String(credentials.get('assertion') ?? '').split('.');
+    if (
+      jwt.length !== 3 ||
+      !jwt[2] ||
+      credentials.get('grant_type') !== 'urn:ietf:params:oauth:grant-type:jwt-bearer'
+    ) {
+      return new Response(null, { status: 400 });
+    }
+    const claims = JSON.parse(Buffer.from(jwt[1], 'base64url').toString());
+    if (
+      claims.iss !== 'preview-gsc@example.test' ||
+      claims.aud !== 'https://oauth2.googleapis.com/token'
+    ) {
+      return new Response(null, { status: 401 });
+    }
+    return Response.json({
+      access_token: 'synthetic-gsc-token',
+      token_type: 'Bearer',
+      expires_in: 3600,
+    });
+  }
+  if (url.hostname === 'www.googleapis.com' && url.pathname.startsWith('/webmasters/v3/')) {
+    const request = new Request(input, init);
+    if (
+      url.pathname !== '/webmasters/v3/sites/sc-domain%3Aexample.test/searchAnalytics/query' ||
+      request.method !== 'POST' ||
+      request.headers.get('authorization') !== 'Bearer synthetic-gsc-token'
+    ) {
+      return new Response(null, { status: 401 });
+    }
+    const body = await request.json();
+    const dimensions = body.dimensions?.join(',');
+    if (
+      !['page', 'query,page'].includes(dimensions) ||
+      body.dataState !== 'final' ||
+      body.aggregationType !== (dimensions === 'page' ? 'byPage' : undefined) ||
+      body.startRow !== 0 ||
+      body.dimensionFilterGroups?.[0]?.filters?.[0]?.expression !== '/blog/'
+    ) {
+      return new Response(null, { status: 400 });
+    }
+    const rows = [
+      {
+        url: 'https://myimageupscaler.com/blog/preview-sitemap-high',
+        query: 'best image upscaler',
+        clicks: 40,
+        impressions: 1000,
+        ctr: 0.04,
+        position: 7,
+      },
+      {
+        url: 'https://myimageupscaler.com/blog/preview-sitemap-low',
+        query: 'example image',
+        clicks: 2,
+        impressions: 100,
+        ctr: 0.02,
+        position: 13,
+      },
+    ].map(({ url: page, query, ...metrics }) => ({
+      keys: dimensions === 'page' ? [page] : [query, page],
+      ...metrics,
+    }));
+    return Response.json({ rows });
+  }
   if (url.hostname === 'amplitude.com') {
     const request = new Request(input, init);
     const expected = 'Basic ' + btoa(env.AMPLITUDE_API_KEY + ':' + env.AMPLITUDE_SECRET_KEY);
@@ -452,6 +521,7 @@ export default {
           '/api/cron/upscale-tail-refund',
           '/api/cron/database-retention',
           '/api/cron/upscale-completion-health',
+          '/api/cron/refresh-3kings-sitemap',
         ].includes(path) &&
         request.method === 'POST'
       ) {
