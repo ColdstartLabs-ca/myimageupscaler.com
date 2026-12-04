@@ -32,6 +32,22 @@ for (let index = 0; index < cohort.users; index++) {
   }
 }
 
+if (process.argv.includes('--emit-d1')) {
+  assert.equal(process.argv.length, 3, 'Pass only --emit-d1 to generate the synthetic D1 import');
+  console.log(schema);
+  for (const [table, rows] of [
+    ['"user"', users],
+    ['account', accounts],
+  ]) {
+    for (let offset = 0; offset < rows.length; offset += 250) {
+      const statement = `INSERT INTO ${table} VALUES ${rows.slice(offset, offset + 250).join(',')};`;
+      assert(Buffer.byteLength(statement) <= 100_000, 'D1 statement exceeds the SQL size limit');
+      console.log(statement);
+    }
+  }
+  process.exit(0);
+}
+
 const result = spawnSync('sqlite3', ['-batch', '-bail', '-json', ':memory:'], {
   encoding: 'utf8',
   input: `
