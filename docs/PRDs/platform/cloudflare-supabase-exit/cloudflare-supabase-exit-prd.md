@@ -173,6 +173,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `514ff5ff-ebaa-417c-8579-fd31e6e11623` bound the native exchange to the verified legacy session UUID. Two concurrent exchanges issued the same cookie, and a refreshed legacy token kept that session. Both native and synthetic source sign-out revoked the linked cookie. The source sign-out blocked re-exchange. An independent D1 read confirmed one durable revocation record and zero native sessions for that source session. The preview used a synthetic GoTrue fixture. Production source revocation delivery and automatic browser exchange remain open. The focused tests, `yarn verify`, both builds, Chromium account/R2 smoke and signed Stripe inbox smoke passed.
 
+- Preview version `a635842e-01f6-4e8a-a0de-c4339ef4eb36` received two real `wal2json` session-delete transactions from an isolated PostgreSQL restore populated with synthetic sessions. Each checkpoint committed before the source slot advanced. Exact replays succeeded and a modified replay returned 409 without revoking the second account. Each committed transaction blocked the corresponding preview browser cookie, legacy bearer and repeat exchange. A read from preview D1 confirmed two revocation records, zero linked sessions and the same final checkpoint. Operator access was required. Production slot setup and continuous delivery remain open.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** NOT STARTED

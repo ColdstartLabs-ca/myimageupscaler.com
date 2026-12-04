@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import application from '../../../worker.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
+import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
 import { serveFixture } from './fixture.mjs';
 
 export * from '../../../worker.mjs';
@@ -146,6 +147,17 @@ export default {
               await request.json()
             );
             response = new Response(null, { status: 204 });
+          } catch (error) {
+            response = Response.json({ error: error.message }, { status: 409 });
+          }
+        }
+      } else if (path === '/__preview/session-revocations' && request.method === 'POST') {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          try {
+            const result = await applySessionRevocationBatch(env.APP_DB, await request.json());
+            response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
           }
