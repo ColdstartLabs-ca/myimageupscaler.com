@@ -1,4 +1,4 @@
-import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { createHash, randomUUID } from 'node:crypto';
 import { InsufficientCreditsError } from '../../image-generation.service';
@@ -53,24 +53,6 @@ interface IAsyncDeliveryAuthority {
     hash: string,
     lease: string
   ): Promise<boolean>;
-}
-
-function getAsyncDeliveryAuthority(): IAsyncDeliveryAuthority | undefined {
-  let env;
-  try {
-    env = getCloudflareContext()?.env as
-      | {
-          CREDIT_AUTHORITY_NAME?: string;
-          CREDIT_AUTHORITY?: { getByName(name: string): IAsyncDeliveryAuthority };
-        }
-      | undefined;
-  } catch {
-    // Local Next.js and unit tests can run without a Workers execution context.
-    return;
-  }
-  if (!env?.CREDIT_AUTHORITY_NAME) return;
-  if (!env.CREDIT_AUTHORITY) throw new Error('Credit authority binding is unavailable');
-  return env.CREDIT_AUTHORITY.getByName(env.CREDIT_AUTHORITY_NAME);
 }
 
 /**
@@ -215,7 +197,7 @@ export class CreditManager {
     deliveryToken: string
   ): Promise<IDeliverableReservationOutput | null> {
     const deliveryTokenHash = createHash('sha256').update(deliveryToken).digest('hex');
-    const authority = getAsyncDeliveryAuthority();
+    const authority = configuredCreditAuthority<IAsyncDeliveryAuthority>()?.authority;
     const { data: asyncData, error: asyncError } = authority
       ? { data: await authority.claimAsyncDelivery(userId, jobId, deliveryTokenHash), error: null }
       : await supabaseAdmin.rpc('claim_async_upscale_delivery', {
@@ -281,7 +263,7 @@ export class CreditManager {
         : (output.expiresAt ?? null);
     const deliveryTokenHash = createHash('sha256').update(output.deliveryToken).digest('hex');
     if (output.leaseToken) {
-      const authority = getAsyncDeliveryAuthority();
+      const authority = configuredCreditAuthority<IAsyncDeliveryAuthority>()?.authority;
       if (authority) {
         const result = await authority.acknowledgeAsyncDelivery(
           userId,
@@ -326,7 +308,7 @@ export class CreditManager {
   ): Promise<boolean> {
     if (!leaseToken) return true;
     const deliveryTokenHash = createHash('sha256').update(deliveryToken).digest('hex');
-    const authority = getAsyncDeliveryAuthority();
+    const authority = configuredCreditAuthority<IAsyncDeliveryAuthority>()?.authority;
     if (authority)
       return authority.releaseAsyncDelivery(userId, jobId, deliveryTokenHash, leaseToken);
     const { data, error } = await supabaseAdmin.rpc('release_async_upscale_delivery', {

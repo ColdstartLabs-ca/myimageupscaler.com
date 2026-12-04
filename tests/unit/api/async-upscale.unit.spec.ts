@@ -7,6 +7,7 @@ vi.unmock('dayjs/plugin/utc');
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
+  getCloudflareContext: vi.fn(),
   fetch: vi.fn(),
   track: vi.fn(),
   processImage: vi.fn(),
@@ -35,6 +36,9 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@opennextjs/cloudflare', () => ({
+  getCloudflareContext: mocks.getCloudflareContext,
+}));
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
 }));
@@ -366,6 +370,7 @@ async function startAndSucceed(overrides: Record<string, unknown> = {}) {
 describe('authenticated async upscale contract', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.getCloudflareContext.mockReturnValue({ env: {} });
     vi.useFakeTimers();
     vi.setSystemTime(CLOCK);
     reservation = undefined;
@@ -450,6 +455,101 @@ describe('authenticated async upscale contract', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('uses the configured authority for admission, observation and replay', async () => {
+    const readAsyncJob = vi.fn((_user, _job, fingerprint) =>
+      databaseRpc('read_async_upscale_job', {
+        p_user_id: OWNER,
+        p_job_id: JOB_ID,
+        p_request_fingerprint: fingerprint,
+      })
+    );
+    const admitAsyncJob = vi.fn(input =>
+      databaseRpc('admit_async_upscale_job', {
+        p_user_id: input.userId,
+        p_job_id: input.jobId,
+        p_request_fingerprint: input.fingerprint,
+        p_input_storage_path: input.storagePath,
+        p_resolved_model: input.model,
+        p_quality_tier: input.tier,
+        p_result_context: input.resultContext,
+        p_amount: input.amount,
+        p_batch_limit: input.batchLimit,
+        p_delivery_token: input.deliveryToken,
+        p_delivery_token_hash: input.deliveryHash,
+      })
+    );
+    const recordAsyncPrediction = vi.fn((_user, _job, attempt, prediction) =>
+      databaseRpc('record_async_upscale_prediction', {
+        p_user_id: OWNER,
+        p_job_id: JOB_ID,
+        p_attempt_id: attempt,
+        p_prediction_id: prediction,
+      })
+    );
+    const claimAsyncObservation = vi.fn(() =>
+      databaseRpc('claim_async_upscale_observation', { p_user_id: OWNER, p_job_id: JOB_ID })
+    );
+    const applyAsyncObservation = vi.fn((_user, _job, attempt, token, observation) =>
+      databaseRpc('apply_async_upscale_observation', {
+        p_user_id: OWNER,
+        p_job_id: JOB_ID,
+        p_attempt_id: attempt,
+        p_observation_token: token,
+        p_provider_status: observation.status,
+        p_output_url: observation.outputUrl,
+        p_output_mime_type: observation.outputMimeType,
+        p_provider_expires_at: observation.providerExpiresAt,
+        p_provider_completed_at: observation.providerCompletedAt,
+      })
+    );
+    const claimAsyncTerminalEffects = vi.fn().mockResolvedValue(false);
+    const listBindings = vi.fn().mockReturnValue({ all: async () => ({ results: [] }) });
+    const prepare = vi.fn().mockReturnValue({ bind: listBindings });
+    mocks.getCloudflareContext.mockReturnValue({
+      env: {
+        CREDIT_AUTHORITY_NAME: 'preview-billing',
+        CREDIT_AUTHORITY: {
+          getByName: () => ({
+            readAsyncJob,
+            admitAsyncJob,
+            recordAsyncPrediction,
+            claimAsyncObservation,
+            applyAsyncObservation,
+            claimAsyncTerminalEffects,
+          }),
+        },
+        APP_DB: { prepare },
+      },
+    });
+
+    expect((await route.POST(request())).status).toBe(202);
+    expect(admitAsyncJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: OWNER,
+        jobId: JOB_ID,
+        amount: 1,
+        storagePath: payload().storagePath,
+      })
+    );
+    expect(recordAsyncPrediction).toHaveBeenCalledWith(OWNER, JOB_ID, ATTEMPT_ID, PREDICTION_ID);
+    expect((await route.POST(request())).status).toBe(202);
+    expect(admitAsyncJob).toHaveBeenCalledOnce();
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5_000);
+    mocks.fetch.mockResolvedValueOnce(providerResponse(succeeded()));
+    expect((await route.GET(statusRequest())).status).toBe(200);
+    expect(applyAsyncObservation).toHaveBeenLastCalledWith(
+      OWNER,
+      JOB_ID,
+      ATTEMPT_ID,
+      OBSERVATION_ID,
+      expect.objectContaining({ status: 'succeeded' })
+    );
+    expect((await route.GET(activeRequest())).status).toBe(200);
+    expect(listBindings).toHaveBeenCalledWith(OWNER, expect.any(String), 20);
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
   it('records server started telemetry once for the admitted winner before completion', async () => {

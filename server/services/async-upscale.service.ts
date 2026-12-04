@@ -1,5 +1,6 @@
 import { trackServerEvent } from '@server/analytics';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
+import { cloudflareUpscaleStore } from '@server/cloudflare/async-upscale-store';
 import { createLogger } from '@server/monitoring/logger';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { isGpuContentionError } from '@server/utils/retry';
@@ -185,7 +186,10 @@ function unavailable(jobId?: string, retryAfter = 5): AsyncUpscaleError {
 
 async function rpc<T>(name: string, args: Record<string, unknown>, jobId?: string): Promise<T> {
   try {
-    const { data, error } = await supabaseAdmin.rpc(name, args);
+    const cloudflare = cloudflareUpscaleStore();
+    const { data, error } = cloudflare
+      ? { data: await cloudflare(name, args), error: null }
+      : await supabaseAdmin.rpc(name, args);
     if (error || data === null || data === undefined) throw unavailable(jobId);
     return data as T;
   } catch {
@@ -986,9 +990,11 @@ export const asyncUpscaleService = {
   async reconcileDue(limit = 20, concurrency = 2): Promise<IAsyncReconciliationResult> {
     const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20);
     const boundedConcurrency = Math.min(Math.max(Math.floor(concurrency), 1), 2);
-    const { data, error } = await supabaseAdmin.rpc('list_due_async_upscale_jobs', {
-      p_limit: boundedLimit,
-    });
+    const cloudflare = cloudflareUpscaleStore();
+    const args = { p_limit: boundedLimit };
+    const { data, error } = cloudflare
+      ? { data: await cloudflare('list_due_async_upscale_jobs', args), error: null }
+      : await supabaseAdmin.rpc('list_due_async_upscale_jobs', args);
     if (error) throw new Error(`Failed to list due async upscale jobs: ${error.message}`);
 
     const jobs = (Array.isArray(data) ? data : data ? [data] : []) as IDueAsyncJob[];

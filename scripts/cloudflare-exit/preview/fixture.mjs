@@ -125,7 +125,9 @@ export async function serveFixture(request, env) {
           id,
           stripe_customer_id: null,
           subscription_credits_balance: id === previewId ? 25 : 0,
-          purchased_credits_balance: id === previewId ? 40 : id === alternateId ? 8 : 0,
+          purchased_credits_balance: id === previewId ? 40 : id === alternateId ? 8 : 100,
+          region_tier: 'standard',
+          signup_country: 'CA',
           subscription_status: null,
           subscription_tier: null,
           role: 'user',
@@ -134,6 +136,7 @@ export async function serveFixture(request, env) {
         },
       ];
   }
+  if (table === 'free_credit_grants' && owner(outputOwnerId)) data = [{ user_id: outputOwnerId }];
   if (table === 'saved_images' && (row(imageId) || owner(previewId)))
     data = [
       {

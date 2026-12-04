@@ -34,6 +34,12 @@ const asyncContextColumns = [
   'delivery_token_hash',
 ];
 const asyncObservationColumns = [
+  'attempt_id',
+  'resolved_model',
+  'recovery_count',
+  'recovery_state',
+  'attempt_history',
+  'terminal_effects_claimed_at',
   'provider_prediction_id',
   'provider_phase',
   'next_observation_at',
@@ -300,6 +306,31 @@ export class CreditAuthority extends DurableObject {
       if (previous.count !== count)
         throw new Error('Imported batch usage differs from current count');
     });
+  }
+
+  getProviderAvailability(provider) {
+    if (!validProvider(provider)) throw new Error('Invalid processing provider');
+    const [state] = this.storage.sql
+      .exec(
+        'SELECT status, opened_until, half_open_since FROM provider_health_state WHERE provider = ?',
+        provider
+      )
+      .toArray();
+    const now = Date.now();
+    let status = state?.status ?? 'closed';
+    let retryAt = null;
+    if (status === 'open') {
+      if (state.opened_until > now) retryAt = state.opened_until;
+      else status = 'half_open';
+    }
+    if (status === 'half_open' && state?.half_open_since > now - halfOpenMs) {
+      retryAt = state.half_open_since + halfOpenMs;
+    }
+    return {
+      available: retryAt === null,
+      status,
+      retryAt: retryAt === null ? null : new Date(retryAt).toISOString(),
+    };
   }
 
   acquireProviderPermit(provider) {
@@ -759,6 +790,108 @@ export class CreditAuthority extends DurableObject {
     return context ? JSON.parse(context.details) : null;
   }
 
+  readAsyncJob(userId, jobId, fingerprint = null) {
+    const reservation = this.#ownedAsyncReservation(userId, jobId);
+    if (!reservation) {
+      const existing = this.storage.sql
+        .exec('SELECT 1 FROM credit_reservations WHERE job_id = ?', jobId)
+        .toArray().length;
+      return { outcome: !existing && fingerprint !== null ? 'new' : 'not_found' };
+    }
+    if (fingerprint !== null && reservation.request_fingerprint !== fingerprint) {
+      return { outcome: 'conflict' };
+    }
+    return { outcome: 'found', ...this.#asyncSnapshot(reservation) };
+  }
+
+  #asyncSnapshot(reservation) {
+    const account = this.#account(reservation.user_id);
+    return {
+      reservation,
+      balance: { ...account, total: account.subscription + account.purchased },
+    };
+  }
+
+  async claimAsyncTerminalEffects(userId, jobId) {
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation?.terminal_at || reservation.terminal_effects_claimed_at) return false;
+      const now = new Date().toISOString();
+      reservation.terminal_effects_claimed_at = now;
+      this.#storeAsyncState(reservation, now);
+      return true;
+    });
+  }
+
+  async prepareAsyncRecovery(userId, jobId, attemptId, observationToken) {
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation) return { outcome: 'not_found' };
+      const now = new Date().toISOString();
+      if (
+        reservation.status !== 'processing' ||
+        reservation.provider_phase !== 'processing' ||
+        (reservation.recovery_count ?? 0) !== 0 ||
+        reservation.resolved_model !== 'real-esrgan' ||
+        !reservation.provider_prediction_id ||
+        reservation.attempt_id !== attemptId ||
+        !observationToken ||
+        reservation.observation_lease_token !== observationToken ||
+        !reservation.observation_lease_expires_at ||
+        reservation.observation_lease_expires_at <= now ||
+        reservation.execution_deadline_at <= now ||
+        reservation.result_context.recovery?.modelId !== 'real-esrgan-large'
+      )
+        return { outcome: 'unchanged', ...this.#asyncSnapshot(reservation) };
+
+      reservation.attempt_history = [
+        {
+          attemptId,
+          model: reservation.resolved_model,
+          predictionId: reservation.provider_prediction_id,
+          startedAt: reservation.attempt_started_at,
+          failedAt: now,
+          failure: 'gpu_contention',
+        },
+      ];
+      reservation.attempt_id = crypto.randomUUID();
+      reservation.resolved_model = 'real-esrgan-large';
+      reservation.recovery_count = 1;
+      reservation.recovery_state = 'queued';
+      reservation.provider_prediction_id = null;
+      reservation.provider_phase = 'submitting';
+      reservation.next_observation_at = now;
+      // The full state and immutable history supersede the first prediction projection.
+      this.storage.sql.exec('UPDATE async_predictions SET projected = 1 WHERE job_id = ?', jobId);
+      this.#storeObservation(reservation, now);
+      return { outcome: 'queued', ...this.#asyncSnapshot(reservation) };
+    });
+  }
+
+  async claimAsyncRecovery(userId, jobId) {
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation) return { outcome: 'not_found', claimed: false };
+      const now = new Date().toISOString();
+      const claimed =
+        reservation.status === 'processing' &&
+        reservation.provider_phase === 'submitting' &&
+        reservation.recovery_count === 1 &&
+        reservation.recovery_state === 'queued' &&
+        reservation.provider_prediction_id === null &&
+        reservation.execution_deadline_at > now;
+      if (claimed) {
+        reservation.recovery_state = 'submitting';
+        reservation.next_observation_at = reservation.execution_deadline_at;
+        this.#storeAsyncState(reservation, now);
+      }
+      return { outcome: 'found', claimed, ...this.#asyncSnapshot(reservation) };
+    });
+  }
+
   claimAsyncObservation(userId, jobId) {
     return this.storage.transactionSync(() => {
       const reservation = this.#ownedAsyncReservation(userId, jobId);
@@ -783,13 +916,11 @@ export class CreditAuthority extends DurableObject {
         reservation.updated_at = observedAt;
         this.#writeAsyncContext(jobId, JSON.stringify(reservation));
       }
-      const account = this.#account(userId);
       return {
         outcome: 'found',
         claimed: token !== null,
         observation_token: token,
-        reservation,
-        balance: { ...account, total: account.subscription + account.purchased },
+        ...this.#asyncSnapshot(reservation),
       };
     });
   }
@@ -817,6 +948,10 @@ export class CreditAuthority extends DurableObject {
       reservation.provider_prediction_id = predictionId;
       reservation.provider_phase = 'processing';
       reservation.next_observation_at = now;
+      if (reservation.recovery_count === 1) {
+        this.#storeAsyncState(reservation, now);
+        return true;
+      }
       this.#writeAsyncContext(jobId, JSON.stringify(reservation));
       sql.exec(
         'INSERT INTO async_predictions (job_id, prediction_id, recorded_at) VALUES (?, ?, ?)',
@@ -834,13 +969,7 @@ export class CreditAuthority extends DurableObject {
       const reservation = this.#ownedAsyncReservation(userId, jobId);
       if (!reservation) return { outcome: 'not_found', transitioned: false };
       const transitioned = this.#applyObservation(reservation, attemptId, token, observation);
-      const account = this.#account(userId);
-      return {
-        outcome: 'found',
-        transitioned,
-        reservation,
-        balance: { ...account, total: account.subscription + account.purchased },
-      };
+      return { outcome: 'found', transitioned, ...this.#asyncSnapshot(reservation) };
     });
   }
 
@@ -1228,11 +1357,18 @@ export class CreditAuthority extends DurableObject {
 
   #observationProjection(db, row) {
     const reservation = JSON.parse(row.details);
+    const [primary] = reservation.attempt_history ?? [];
+    const fields = {
+      ...reservation,
+      recovery_count: reservation.recovery_count ?? 0,
+      attempt_history: JSON.stringify(reservation.attempt_history ?? []),
+    };
     return db
       .prepare(
         `UPDATE processing_credit_reservations SET
-       status = CASE WHEN attempt_id = ? AND execution_mode = 'replicate_async_v1'
-         AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)
+       status = CASE WHEN execution_mode = 'replicate_async_v1'
+         AND ((attempt_id = ? AND (provider_prediction_id IS NULL OR provider_prediction_id = ?))
+           OR (attempt_id = ? AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)))
          AND (status = ? OR (status = 'processing' AND ? = 'completed'))
          THEN ? ELSE NULL END,
        ${asyncObservationColumns.map(column => column + ' = ?').join(', ')},
@@ -1242,10 +1378,12 @@ export class CreditAuthority extends DurableObject {
       .bind(
         reservation.attempt_id,
         reservation.provider_prediction_id,
+        primary?.attemptId ?? null,
+        primary?.predictionId ?? null,
         reservation.status,
         reservation.status,
         reservation.status,
-        ...asyncObservationColumns.map(column => reservation[column] ?? null),
+        ...asyncObservationColumns.map(column => fields[column] ?? null),
         reservation.updated_at,
         row.version,
         row.job_id,
@@ -1289,7 +1427,8 @@ export class CreditAuthority extends DurableObject {
   async #flushPredictions() {
     const predictions = this.storage.sql
       .exec(
-        `SELECT p.* FROM async_predictions p
+        `SELECT p.*, json_extract(c.details, '$.attempt_id') AS attempt_id FROM async_predictions p
+         JOIN async_upscale_context c ON c.job_id = p.job_id
          JOIN credit_reservations r ON r.job_id = p.job_id
          JOIN credit_ledger l ON l.transaction_id = r.usage_transaction_id
          WHERE p.projected = 0 AND l.projected = 1 ORDER BY p.job_id LIMIT 32`
@@ -1305,10 +1444,17 @@ export class CreditAuthority extends DurableObject {
          provider_phase = CASE WHEN provider_prediction_id IS NULL AND observation_version = 0 THEN 'processing' ELSE provider_phase END,
          next_observation_at = CASE WHEN provider_prediction_id IS NULL AND observation_version = 0 THEN ? ELSE next_observation_at END,
          provider_prediction_id = ?, updated_at = MAX(updated_at, ?)
-       WHERE job_id = ? AND execution_mode = 'replicate_async_v1'
+       WHERE job_id = ? AND execution_mode = 'replicate_async_v1' AND attempt_id = ?
          AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)`
           )
-          .bind(row.recorded_at, row.prediction_id, row.recorded_at, row.job_id, row.prediction_id)
+          .bind(
+            row.recorded_at,
+            row.prediction_id,
+            row.recorded_at,
+            row.job_id,
+            row.attempt_id,
+            row.prediction_id
+          )
       )
     );
     for (const [index, row] of predictions.entries()) {

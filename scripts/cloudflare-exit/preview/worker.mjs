@@ -11,12 +11,71 @@ const fixturePrefix = '/__preview/supabase';
 const fixtureR2 = 'miu-supabase-exit-fixtures.r2.cloudflarestorage.com';
 const fixtureDelivery = 'miu-supabase-exit-preview.replicate.delivery';
 
+const fixtureInput =
+  '/miu-private/inputs/dddddddd-dddd-4ddd-8ddd-dddddddddddd/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.webp';
+const fixtureOutput = `https://${fixtureDelivery}/synthetic.webp`;
+
+async function fetchInputFixture(request, env) {
+  if (request.method === 'HEAD') {
+    const object = await env.PREVIEW_R2.head('saved/preview/gallery.webp');
+    if (!object) return new Response(null, { status: 404 });
+    return new Response(null, {
+      headers: { 'content-type': 'image/webp', 'content-length': String(object.size) },
+    });
+  }
+  if (request.method !== 'GET' || request.headers.get('range') !== 'bytes=0-65535') {
+    return new Response(null, { status: 416 });
+  }
+  const object = await env.PREVIEW_R2.get('saved/preview/gallery.webp', {
+    range: { offset: 0, length: 65536 },
+  });
+  if (!object) return new Response(null, { status: 404 });
+  const length = Math.min(65536, object.size);
+  return new Response(object.body, {
+    status: 206,
+    headers: {
+      'content-type': 'image/webp',
+      'content-length': String(length),
+      'content-range': `bytes 0-${length - 1}/${object.size}`,
+    },
+  });
+}
+
+function replicateFixture(request, url) {
+  if (request.headers.get('authorization') !== 'Bearer preview-fixture-replicate-token') {
+    return new Response(null, { status: 401 });
+  }
+  if (
+    request.method === 'POST' &&
+    /^\/v1\/(?:models\/[^/]+\/[^/]+\/)?predictions$/.test(url.pathname)
+  ) {
+    return Response.json(
+      { id: 'preview_prediction_' + crypto.randomUUID(), status: 'processing' },
+      { status: 201 }
+    );
+  }
+  const match = /^\/v1\/predictions\/(preview_prediction_[a-z0-9-]+)$/.exec(url.pathname);
+  if (request.method === 'GET' && match) {
+    return Response.json({
+      id: match[1],
+      status: 'succeeded',
+      output: fixtureOutput,
+      completed_at: new Date().toISOString(),
+    });
+  }
+  return new Response(null, { status: 404 });
+}
+
 globalThis.fetch = async (input, init) => {
   const env = scope.getStore();
   if (!env) return realFetch(input, init);
   const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
   if (url.hostname === fixtureHost && url.pathname.startsWith(fixturePrefix)) {
     return serveFixture(new Request(input, init), env);
+  }
+  if (url.hostname === 'api.replicate.com') return replicateFixture(new Request(input, init), url);
+  if (url.hostname === fixtureR2 && url.pathname === fixtureInput) {
+    return fetchInputFixture(new Request(input, init), env);
   }
   if (url.hostname === fixtureR2 || url.hostname === fixtureDelivery) {
     const fixturePath =
@@ -70,7 +129,10 @@ export default {
         response = (await control.status()).fenced
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
-      } else if (path === '/api/upscale/output' && request.method === 'POST') {
+      } else if (
+        (path === '/api/upscale' || path === '/api/upscale/output') &&
+        request.method === 'POST'
+      ) {
         response = await application.fetch(request, env, ctx);
       } else if (path === '/api/users/setup' && request.method === 'POST') {
         const user = await serveFixture(
@@ -129,6 +191,10 @@ async function creditAuthorityProbe(request, env) {
       'recordAsyncPrediction',
       'claimAsyncObservation',
       'applyAsyncObservation',
+      'readAsyncJob',
+      'claimAsyncTerminalEffects',
+      'prepareAsyncRecovery',
+      'claimAsyncRecovery',
       'claimAsyncDelivery',
       'releaseAsyncDelivery',
       'acknowledgeAsyncDelivery',

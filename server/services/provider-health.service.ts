@@ -1,3 +1,4 @@
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { serverEnv } from '@shared/config/env';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
@@ -78,6 +79,17 @@ function isTestEnvironment(): boolean {
 
 export const providerHealthService = {
   async getAvailability(): Promise<IProviderCircuitAvailability> {
+    const cloudflare = configuredCreditAuthority<{
+      getProviderAvailability(provider: string): Promise<{
+        available: boolean;
+        status: IProviderCircuitAvailability['status'];
+        retryAt: string | null;
+      }>;
+    }>();
+    if (cloudflare) {
+      const result = await cloudflare.authority.getProviderAvailability(PROCESSING_PROVIDER_KEY);
+      return { ...result, retryAt: result.retryAt ? new Date(result.retryAt) : null };
+    }
     if (isTestEnvironment()) {
       return { available: true, status: 'closed', retryAt: null };
     }

@@ -57,6 +57,7 @@ test('credit grants preserve source references, pool balances and durable projec
       '0007_async_prediction_id',
       '0008_async_observation_state',
       '0009_async_delivery_completion',
+      '0010_async_recovery_discovery',
     ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -615,6 +616,134 @@ test('credit grants preserve source references, pool balances and durable projec
     assert.ok(completed.acknowledged_at >= completed.delivery_attempted_at);
     assert.equal(completed.refund_transaction_id, null);
     assert.deepEqual((await asyncRefunds.all()).results, [{ amount: 5 }]);
+    assert.deepEqual(await call('readAsyncJob', other, nextAsyncJob, input.fingerprint), {
+      outcome: 'not_found',
+    });
+    assert.deepEqual(await call('readAsyncJob', asyncUser, nextAsyncJob, 'c'.repeat(64)), {
+      outcome: 'conflict',
+    });
+    assert.deepEqual(
+      await call('readAsyncJob', asyncUser, crypto.randomUUID(), input.fingerprint),
+      {
+        outcome: 'new',
+      }
+    );
+    assert.equal(
+      (await call('readAsyncJob', asyncUser, nextAsyncJob)).reservation.status,
+      'completed'
+    );
+    assert.equal(await call('claimAsyncTerminalEffects', other, nextAsyncJob), false);
+    const effects = await Promise.all(
+      Array.from({ length: 12 }, () => call('claimAsyncTerminalEffects', asyncUser, nextAsyncJob))
+    );
+    assert.equal(effects.filter(Boolean).length, 1);
+
+    const recoveryInput = {
+      ...input,
+      jobId: crypto.randomUUID(),
+      model: 'real-esrgan',
+      amount: 1,
+      batchLimit: 10,
+      resultContext: { recovery: { modelId: 'real-esrgan-large' } },
+    };
+    const original = await call('admitAsyncJob', recoveryInput);
+    const originalAttempt = original.reservation.attempt_id;
+    await call(
+      'recordAsyncPrediction',
+      asyncUser,
+      recoveryInput.jobId,
+      originalAttempt,
+      'original_prediction'
+    );
+    const observer = await call('claimAsyncObservation', asyncUser, recoveryInput.jobId);
+    assert.equal(
+      (
+        await call(
+          'prepareAsyncRecovery',
+          asyncUser,
+          recoveryInput.jobId,
+          originalAttempt,
+          crypto.randomUUID()
+        )
+      ).outcome,
+      'unchanged'
+    );
+    const prepared = await call(
+      'prepareAsyncRecovery',
+      asyncUser,
+      recoveryInput.jobId,
+      originalAttempt,
+      observer.observation_token
+    );
+    assert.equal(prepared.outcome, 'queued');
+    assert.equal(prepared.reservation.resolved_model, 'real-esrgan-large');
+    assert.equal(
+      prepared.reservation.execution_deadline_at,
+      original.reservation.execution_deadline_at
+    );
+    assert.equal(prepared.reservation.attempt_history[0].predictionId, 'original_prediction');
+    assert.deepEqual(prepared.balance, original.balance);
+    assert.equal(
+      (
+        await call(
+          'applyAsyncObservation',
+          asyncUser,
+          recoveryInput.jobId,
+          originalAttempt,
+          observer.observation_token,
+          failure
+        )
+      ).transitioned,
+      false
+    );
+    const recoveryClaims = await Promise.all(
+      Array.from({ length: 20 }, () => call('claimAsyncRecovery', asyncUser, recoveryInput.jobId))
+    );
+    assert.equal(recoveryClaims.filter(job => job.claimed).length, 1);
+    const newAttempt = prepared.reservation.attempt_id;
+    assert.notEqual(newAttempt, originalAttempt);
+    assert.equal(
+      await call('recordAsyncPrediction', asyncUser, recoveryInput.jobId, originalAttempt, 'stale'),
+      false
+    );
+    assert.equal(
+      await call(
+        'recordAsyncPrediction',
+        asyncUser,
+        recoveryInput.jobId,
+        newAttempt,
+        'recovery_prediction'
+      ),
+      true
+    );
+    await call('flush');
+    assert.deepEqual(
+      await sink
+        .prepare(
+          'SELECT attempt_id, provider_prediction_id, recovery_count, provider_phase FROM processing_credit_reservations WHERE job_id = ?'
+        )
+        .bind(recoveryInput.jobId)
+        .first(),
+      {
+        attempt_id: newAttempt,
+        provider_prediction_id: 'recovery_prediction',
+        recovery_count: 1,
+        provider_phase: 'processing',
+      }
+    );
+    const recoveryObserver = await call('claimAsyncObservation', asyncUser, recoveryInput.jobId);
+    assert.equal(
+      (
+        await call(
+          'prepareAsyncRecovery',
+          asyncUser,
+          recoveryInput.jobId,
+          newAttempt,
+          recoveryObserver.observation_token
+        )
+      ).outcome,
+      'unchanged'
+    );
   } finally {
     await runtime.dispose();
   }
