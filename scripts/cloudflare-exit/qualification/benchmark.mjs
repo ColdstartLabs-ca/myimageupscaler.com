@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { exerciseFinanceCycle } from './finance-workload.mjs';
 
 const { values: options } = parseArgs({
   options: {
@@ -140,61 +141,16 @@ async function exerciseAuth() {
   }
 }
 
-function exactlyOne(attempts, completed, replay) {
-  assert.deepEqual(attempts.map(result => result.outcome).sort(), [completed, replay].sort());
-  return attempts.find(result => result.outcome === completed);
-}
-
 async function exerciseCycle(index) {
-  const userId = users[index % users.length];
-  const reference = `pi_test_${index.toString(36)}`;
-  const jobId = randomUUID();
-  const grant = { userId, reference, amount: 8, pool: 'purchased' };
-  const admit = { userId, jobId, fingerprint: 'a'.repeat(64), amount: 7, batchLimit: 1_000_000 };
-  const [grantAttempts, admits] = await Promise.all([
-    Promise.all([post('finance/grant', grant, 'grant'), post('finance/grant', grant, 'grant')]),
-    Promise.all([post('finance/admit', admit, 'admit'), post('finance/admit', admit, 'admit')]),
-  ]);
-  assert.equal(exactlyOne(grantAttempts, 'granted', 'replay').reference, reference);
-  const { attemptId, used } = exactlyOne(admits, 'admitted', 'replay');
-  assert(used.subscription + used.purchased === 7);
-  for (const admission of admits) {
-    assert.equal(admission.jobId, jobId);
-    assert.equal(admission.attemptId, attemptId);
-    assert.deepEqual(admission.used, used);
-  }
-  const refund = { userId, jobId, attemptId };
-  const clawback = { userId, reference };
-  const [refunds, clawbacks] = await Promise.all([
-    Promise.all([
-      post('finance/refund', refund, 'refund'),
-      post('finance/refund', refund, 'refund'),
-    ]),
-    Promise.all([
-      post('finance/clawback', clawback, 'clawback'),
-      post('finance/clawback', clawback, 'clawback'),
-    ]),
-  ]);
-  const refunded = exactlyOne(refunds, 'refunded', 'already_settled');
-  assert.equal(refunded.attemptId, attemptId);
-  assert.equal(refunded.jobId, jobId);
-  const clawed = exactlyOne(clawbacks, 'clawed_back', 'replay');
-  assert.equal(clawed.reference, reference);
-  assert.deepEqual(clawed.used, { subscription: 0, purchased: 8 });
-  expected.set(`grant:${reference}`, { userId, subscriptionDelta: 0, purchasedDelta: 8 });
-  expected.set(`admit:${jobId}`, {
-    userId,
-    attemptId,
-    subscriptionDelta: -used.subscription,
-    purchasedDelta: -used.purchased,
-  });
-  expected.set(`refund:${jobId}`, {
-    userId,
-    attemptId,
-    subscriptionDelta: used.subscription,
-    purchasedDelta: used.purchased,
-  });
-  expected.set(`clawback:${reference}`, { userId, subscriptionDelta: 0, purchasedDelta: -8 });
+  const events = await exerciseFinanceCycle(
+    (operation, body) => post(`finance/${operation}`, body, operation),
+    {
+      userId: users[index % users.length],
+      reference: `pi_test_${index.toString(36)}`,
+      jobId: randomUUID(),
+    }
+  );
+  for (const [key, event] of events) expected.set(key, event);
 }
 
 const startedAt = ts();

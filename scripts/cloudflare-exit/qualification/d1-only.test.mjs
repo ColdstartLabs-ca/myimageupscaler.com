@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { createD1Finance, installD1Finance } from './d1-only.mjs';
+import { exerciseFinanceCycle } from './finance-workload.mjs';
 
 test('D1-only transactions serialize competing jobs, payment retries and terminal updates', async t => {
   const mf = new Miniflare({
@@ -230,32 +231,11 @@ test('compare both options on the same local replay-heavy workload', async t => 
       const metricsStart = performance.now();
       for (let offset = 0; offset < cycles.length; offset += users.length) {
         await Promise.all(
-          cycles.slice(offset, offset + users.length).map(async ({ userId, jobId, reference }) => {
-            const grant = { userId, reference, amount: 8, pool: 'purchased' };
-            const job = { userId, jobId, fingerprint: 'a'.repeat(64), amount: 7, batchLimit: 10 };
-            const pair = (action, input) =>
-              Promise.all([call(action, input, true), call(action, input, true)]);
-            const [grants, admits] = await Promise.all([pair('grant', grant), pair('admit', job)]);
-            assert.deepEqual(grants.map(result => result.outcome).sort(), ['granted', 'replay']);
-            assert.deepEqual(admits.map(result => result.outcome).sort(), ['admitted', 'replay']);
-            assert(
-              admits.every(
-                result => result.jobId === jobId && result.attemptId === admits[0].attemptId
-              )
-            );
-            const [refunds, clawbacks] = await Promise.all([
-              pair('refund', { userId, jobId, attemptId: admits[0].attemptId }),
-              pair('clawback', { userId, reference }),
-            ]);
-            assert.deepEqual(refunds.map(result => result.outcome).sort(), [
-              'already_settled',
-              'refunded',
-            ]);
-            assert.deepEqual(clawbacks.map(result => result.outcome).sort(), [
-              'clawed_back',
-              'replay',
-            ]);
-          })
+          cycles
+            .slice(offset, offset + users.length)
+            .map(cycle =>
+              exerciseFinanceCycle((operation, body) => call(operation, body, true), cycle)
+            )
         );
       }
       const elapsedMs = performance.now() - metricsStart;

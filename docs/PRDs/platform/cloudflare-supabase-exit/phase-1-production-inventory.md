@@ -101,8 +101,27 @@ The isolated Workers Paid build ran from 2026-12-04 01:39:52 to 02:09:52 UTC. Th
 | Clawback  |           3,600 |                            114.278 ms |            2 ms |              15 ms |
 | Auth      |              24 | 350.166 ms bcrypt / 189.681 ms scrypt | 184 ms combined |             219 ms |
 
-Workers Observability returned 6,737 financial request samples and all 24 auth requests for the exact load window. Of the sampled financial requests, 32 (0.47%) used 10 ms of CPU or more. The 5,624 DO fetch samples had 2 ms CPU p95 and 27 ms maximum. The 1,268 DO alarm samples had 3 ms CPU p95 and 22 ms maximum. Auth retained headroom under the Workers Paid default 30-second CPU limit. Production Supabase admission and grant samples provide provisional comparison points. A matched p95 for refunds and clawbacks and a full-route staging comparison remain open. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+Workers Observability returned 6,737 financial request samples and all 24 auth requests for the exact load window. Of the sampled financial requests, 32 (0.47%) used 10 ms of CPU or more. The 5,624 DO fetch samples had 2 ms CPU p95 and 27 ms maximum. The 1,268 DO alarm samples had 3 ms CPU p95 and 22 ms maximum. Auth retained headroom under the Workers Paid default 30-second CPU limit. Production Supabase admission and grant samples provide provisional comparison points. The matched staging comparison below covers the missing finance timings. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 
 The run measured 14,400 D1 projection writes, 2,777,088 added D1 bytes and 3,616,768 bytes of DO SQLite. The finance-only projection at 9,980 monthly requests adds about 9,980 D1 writes per month and 23 MB after 12 months. It excludes other routes and auth churn. At the account-wide planning estimate above, D1 rows and capacity fit the existing $5/month plan with no modeled D1 overage. DO duration, alarms and the final namespace layout need a separate account-wide cost check. [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) · [Durable Object pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 
 Two disposable PostgreSQL and PostgREST controls verified admission and refund replay on synthetic accounts. Each run covered 32 cycles and preserved every job ID and refund balance. The grant endpoint hit a stale profile guard in the local migration fixture. The historical clawback SQL could not run against that fixture's ledger columns. The isolated results establish admission and refund behavior. The latency from loopback transport and the incomplete billing fixture cannot serve as a hosted release baseline.
+
+### Matched staging control
+
+João approved a matched staging comparison for the missing production measurements. The comparison runs the qualified DO+D1 Worker in Miniflare and PostgreSQL 17.6 on the same host, with both measured from HTTP request submission through response parsing. Each lane runs the same workload against 16 synthetic accounts, with 16 warm-up cycles and 64 measured cycles at eight requests per second. The second round reverses lane order. Each cycle races two identical requests per operation for admission, grant, refund and clawback.
+
+The PostgreSQL control restores only the public schema from a verified archive into a network-disabled disposable container. It verifies the Auth, profiles, ledger and reservation tables are empty before seeding synthetic accounts. Admission, purchased-credit grants and refund observation use the restored routines. The adapter models Stripe duplicate receipts with a transaction-scoped reference claim. For clawback, it pins the original synthetic grant and wraps the restored purchased-first routine with the trusted-credit flag scoped to that transaction. The restored routine failed the profile guard without that flag, and the production catalog lacks the transaction-derived RPC. Loopback HTTP measures the synthetic finance handlers, including their database requests. The deployed measurements above cover the hosted Worker and production gateway.
+
+Reproduce with `node --import tsx scripts/cloudflare-exit/qualification/staging-comparison.mjs <verified-dump.gz>` from the repository root with the pinned PostgreSQL image already available locally.
+
+The two rounds completed 2,048 measured requests across both lanes, with 128 samples per operation, lane and round, and a maximum cycle launch delay under 3.2 ms. The DO SQLite ledger and its D1 projection matched exactly. PostgreSQL counts confirmed 80 grants, admissions, refunds and clawbacks per round including warm-up, with 80 distinct refunded reservations. Every synthetic account finished at its initial balance and no batch slots were left in use.
+
+| Operation | Round 1 DO+D1 | Round 1 PostgreSQL | Round 2 DO+D1 | Round 2 PostgreSQL |
+| --------- | ------------: | -----------------: | ------------: | -----------------: |
+| Admit     |      6.222 ms |           5.487 ms |      4.708 ms |           4.873 ms |
+| Grant     |      6.093 ms |           6.618 ms |      4.547 ms |           5.465 ms |
+| Refund    |      6.057 ms |           4.568 ms |      4.085 ms |           3.872 ms |
+| Clawback  |      5.920 ms |           5.239 ms |      4.466 ms |           4.323 ms |
+
+Admission, grants and clawbacks met the 20% p95 threshold in both rounds. Refund p95 was **32.6% above** PostgreSQL in round 1 and **5.5% above** in round 2. The architecture gate remains open because the first refund round exceeded the limit. The separate hosted qualification remains evidence for load, CPU, data integrity and password migration.
