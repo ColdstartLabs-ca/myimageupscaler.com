@@ -569,12 +569,20 @@ export class InvoiceHandler {
     // Calculate total balance from both pools
     const currentBalance =
       (profile.subscription_credits_balance ?? 0) + (profile.purchased_credits_balance ?? 0);
-    const maxRollover = planDetails.maxRollover ?? creditsToAdd * 6; // Default 6x rollover
+    // The first invoice grants the full first month, never capped or expired: checkout does the same
+    // (add_subscription_credits). Whichever handler runs first owns invoice_<id>, so a cap here would
+    // zero Business (maxRollover 0) and holders of purchased credits.
+    const isInitialGrant = billingReason === 'subscription_create';
+    const maxRollover = isInitialGrant
+      ? Number.MAX_SAFE_INTEGER
+      : (planDetails.maxRollover ?? creditsToAdd * 6); // Default 6x rollover
 
     // Calculate new balance considering expiration mode
     // Get expiration mode from plan config (defaults to 'never' for rollover)
     const planConfig = getPlanByPriceId(basePriceId);
-    const expirationMode = planConfig?.creditsExpiration?.mode ?? 'never';
+    const expirationMode = isInitialGrant
+      ? 'never'
+      : (planConfig?.creditsExpiration?.mode ?? 'never');
     let actualCreditsToAdd: number;
     if (database && billingReason === 'subscription_update') {
       // The subscription change applies the tier difference with its own durable reference.

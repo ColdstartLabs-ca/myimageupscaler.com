@@ -120,6 +120,42 @@ test('subscription invoice caps and expiry share one durable credit decision', a
         { type: 'subscription', amount: 500 },
       ]
     );
+
+    // First invoice and checkout race for invoice_<id>: whichever runs first must grant the full
+    // first month, once, to Business and to Starter holders of purchased credits >= the cap.
+    const initial = Number.MAX_SAFE_INTEGER;
+    const starter = '66666666-6666-4666-8666-66666666666a';
+    const business = '66666666-6666-4666-8666-66666666666b';
+    await call('importBalances', starter, 0, 400);
+    await call('importBalances', business, 0, 0);
+    for (const [user, reference, credits] of [
+      [starter, 'invoice_in_first_starter', 100],
+      [business, 'invoice_in_first_business', 5000],
+    ]) {
+      assert.deepEqual(
+        await call('applySubscriptionInvoice', user, reference, credits, initial, 'never', 'Plan'),
+        { applied: true, creditsAdded: credits }
+      );
+      assert.deepEqual(
+        await call('applySubscriptionInvoice', user, reference, credits, initial, 'never', 'Plan'),
+        { applied: false, creditsAdded: credits }
+      );
+    }
+    await call('flush');
+    assert.deepEqual(
+      (
+        await db
+          .prepare(
+            'SELECT user_id,subscription,purchased FROM credit_balance_projection WHERE user_id IN (?,?) ORDER BY user_id'
+          )
+          .bind(starter, business)
+          .all()
+      ).results,
+      [
+        { user_id: starter, subscription: 100, purchased: 400 },
+        { user_id: business, subscription: 5000, purchased: 0 },
+      ]
+    );
   } finally {
     await runtime.dispose();
   }
