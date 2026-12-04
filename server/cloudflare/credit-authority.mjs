@@ -74,6 +74,11 @@ const schema = `
     subscription INTEGER NOT NULL CHECK (subscription BETWEEN 0 AND ${maxCredits}),
     purchased INTEGER NOT NULL CHECK (purchased BETWEEN 0 AND ${maxCredits})
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS legacy_balance_checkpoint (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    position TEXT NOT NULL,
+    digest TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS retired_credit_accounts (
     user_id TEXT PRIMARY KEY NOT NULL
   ) WITHOUT ROWID;
@@ -115,6 +120,7 @@ const schema = `
   CREATE INDEX IF NOT EXISTS free_signup_identity ON free_signup_grants(identity_hash, created_at);
   CREATE INDEX IF NOT EXISTS free_signup_network ON free_signup_grants(network_hash, created_at);
   CREATE INDEX IF NOT EXISTS free_signup_pending ON free_signup_grants(id) WHERE projected = 0;
+  CREATE INDEX IF NOT EXISTS credit_ledger_user ON credit_ledger(user_id);
   CREATE INDEX IF NOT EXISTS pending_credit_ledger ON credit_ledger(seq) WHERE projected = 0;
   CREATE TABLE IF NOT EXISTS credit_reservations (
     job_id TEXT PRIMARY KEY NOT NULL,
@@ -186,10 +192,82 @@ export class CreditAuthority extends DurableObject {
     return true;
   }
 
-  readTotalBalance(userId) {
+  readBalancePools(userId) {
     if (!validUserId(userId)) throw new Error('Invalid credit account ID');
-    const { subscription, purchased } = this.#account(userId);
+    return this.#account(userId);
+  }
+
+  readTotalBalance(userId) {
+    const { subscription, purchased } = this.readBalancePools(userId);
     return subscription + purchased;
+  }
+
+  async reconcileLegacyBalances({ previousPosition, position, changes }) {
+    const validCredit = value => Number.isInteger(value) && value >= 0 && value <= maxCredits;
+    if (
+      !Array.isArray(changes) ||
+      changes.length > 64 ||
+      new Set(changes.map(row => row?.userId)).size !== changes.length ||
+      changes.some(
+        row =>
+          !validUserId(row?.userId) ||
+          !(
+            (row.subscription === null && row.purchased === null) ||
+            (validCredit(row.subscription) && validCredit(row.purchased))
+          )
+      )
+    )
+      throw new Error('Invalid replication balance batch');
+    const offset = lsn => {
+      if (
+        typeof lsn !== 'string' ||
+        !/^(?:0|[1-9A-F][0-9A-F]{0,7})\/(?:0|[1-9A-F][0-9A-F]{0,7})$/.test(lsn)
+      )
+        throw new Error('Invalid replication balance position');
+      const [high, low] = lsn.split('/').map(part => BigInt('0x' + part));
+      return (high << 32n) + low;
+    };
+    if (offset(position) <= offset(previousPosition))
+      throw new Error('Replication balance position must advance');
+    const digest = await sha256Hex(JSON.stringify([previousPosition, position, changes]));
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [checkpoint] = sql
+        .exec('SELECT position,digest FROM legacy_balance_checkpoint')
+        .toArray();
+      if (checkpoint?.position === position && checkpoint.digest === digest) return 'replayed';
+      if ((checkpoint?.position ?? '0/0') !== previousPosition)
+        throw new Error('Legacy balance authority checkpoint mismatch');
+      for (const { userId, subscription, purchased } of changes) {
+        const [changed] = sql
+          .exec(
+            `SELECT 1 FROM retired_credit_accounts WHERE user_id=?
+           UNION ALL SELECT 1 FROM credit_ledger WHERE user_id=? LIMIT 1`,
+            userId,
+            userId
+          )
+          .toArray();
+        if (changed) throw new Error('Cloudflare already owns this credit account');
+        if (subscription === null) {
+          sql.exec('DELETE FROM credit_accounts WHERE user_id=?', userId);
+        } else {
+          sql.exec(
+            `INSERT INTO credit_accounts VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE
+             SET subscription=excluded.subscription,purchased=excluded.purchased`,
+            userId,
+            subscription,
+            purchased
+          );
+        }
+      }
+      sql.exec(
+        `INSERT INTO legacy_balance_checkpoint VALUES (1,?,?) ON CONFLICT(id) DO UPDATE
+         SET position=excluded.position,digest=excluded.digest`,
+        position,
+        digest
+      );
+      return 'applied';
+    });
   }
 
   async importBalances(userId, subscription, purchased) {

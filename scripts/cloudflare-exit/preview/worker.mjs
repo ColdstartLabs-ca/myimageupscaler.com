@@ -7,6 +7,7 @@ import {
   importAccountSnapshotPage,
 } from '../account-snapshot.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
+import { applyCreditBalanceBatch } from '../credit-balance-replication.mjs';
 import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
 import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
 import { serveFixture } from './fixture.mjs';
@@ -1036,6 +1037,24 @@ export default {
             const apply =
               path === '/__preview/credit-deltas' ? applyFinanceBatch : applyAccountBatch;
             const result = await apply(env.APP_DB, await request.json());
+            response = Response.json({ result });
+          } catch (error) {
+            response = Response.json({ error: error.message }, { status: 409 });
+          }
+        }
+      } else if (
+        path === '/__preview/credit-balances' &&
+        ['GET', 'POST'].includes(request.method)
+      ) {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          const authority = env.CREDIT_AUTHORITY.getByName('preview-balance-replication');
+          try {
+            const result =
+              request.method === 'GET'
+                ? await authority.readBalancePools(url.searchParams.get('userId'))
+                : await applyCreditBalanceBatch(env.APP_DB, authority, await request.json());
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
