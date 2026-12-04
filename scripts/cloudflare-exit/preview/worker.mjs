@@ -60,6 +60,7 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === fixtureHost && url.pathname.startsWith(fixturePrefix)) {
     return serveFixture(new Request(input, init), env);
   }
+  if (url.hostname === 'api.stripe.com') return new Response(null, { status: 404 });
   if (url.hostname === 'api.replicate.com') return replicateFixture(new Request(input, init), url);
   if (
     url.hostname === 'api.cloudflare.com' &&
@@ -293,6 +294,7 @@ export default {
           '/api/upscale/failure-observation',
           '/api/credit-estimate',
           '/api/bg-removal/deduct',
+          '/api/analyze-image',
         ].includes(path) &&
         request.method === 'POST'
       ) {

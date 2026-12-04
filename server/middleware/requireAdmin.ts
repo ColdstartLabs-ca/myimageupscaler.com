@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredAccountDatabase } from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 import { verifyApiAuth } from '@/lib/middleware/auth';
 
@@ -13,12 +14,9 @@ export interface IAdminCheckResult {
  * @param req - Next.js request object
  * @returns Admin check result with error response if not authorized
  *
- * SECURITY: Always verifies JWT token directly. Does NOT trust X-User-Id header
- * as it could be forged by attackers bypassing middleware.
+ * Verifies the request's session or bearer token independently of forwarded headers.
  */
 export async function requireAdmin(req: NextRequest): Promise<IAdminCheckResult> {
-  // SECURITY FIX: Always verify JWT token directly
-  // Never trust X-User-Id header alone as it could be forged
   const authResult = await verifyApiAuth(req);
   if ('error' in authResult) {
     return {
@@ -37,13 +35,31 @@ export async function requireAdmin(req: NextRequest): Promise<IAdminCheckResult>
     };
   }
 
-  const { data: profile, error } = await supabaseAdmin
-    .from('profiles')
-    .select('role')
-    .eq('id', userId)
-    .single();
+  let profile: { role: string } | null = null;
+  try {
+    const database = req.method === 'GET' ? configuredAccountDatabase() : undefined;
+    if (database) {
+      const [profiles] = await database.batch([
+        database.prepare('SELECT role FROM profiles WHERE id = ?').bind(userId),
+      ]);
+      profile = (profiles.results[0] as { role: string } | undefined) ?? null;
+    } else {
+      const { data, error } = await supabaseAdmin
+        .from('profiles')
+        .select('role')
+        .eq('id', userId)
+        .single();
+      if (!error) profile = data;
+    }
+  } catch {
+    return {
+      isAdmin: false,
+      userId,
+      error: NextResponse.json({ error: 'Account verification unavailable' }, { status: 503 }),
+    };
+  }
 
-  if (error || !profile) {
+  if (!profile) {
     return {
       isAdmin: false,
       userId,

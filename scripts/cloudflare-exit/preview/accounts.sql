@@ -64,3 +64,16 @@ VALUES
   ('62333333-3333-4333-8333-333333333333', 'Preview signup paywalled', 'preview-signup-paywalled@example.test', 1,
    strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ON CONFLICT(id) DO NOTHING;
+
+
+INSERT INTO profiles (id, role, subscription_status, subscription_tier, created_at, updated_at)
+VALUES
+  ('63333333-3333-4333-8333-333333333333', 'admin', 'active', 'hobby',
+   '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+VALUES
+  ('63333333-3333-4333-8333-333333333333', 'Preview account admin', 'preview-admin@example.test',
+   1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;

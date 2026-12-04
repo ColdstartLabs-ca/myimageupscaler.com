@@ -1,3 +1,4 @@
+import { clientEnv } from '@shared/config/env';
 import { createClient } from '@shared/utils/supabase/client';
 
 /**
@@ -25,13 +26,16 @@ export async function adminFetch<T = unknown>(
 ): Promise<T> {
   const accessToken = await getAccessToken();
 
-  if (!accessToken) {
+  const nativeRead =
+    (!options.method || options.method === 'GET') &&
+    clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true';
+  if (!accessToken && !nativeRead) {
     throw new Error('Authentication required. Please log in again.');
   }
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${accessToken}`,
+    ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
     ...((options.headers as Record<string, string>) || {}),
   };
 

@@ -2,7 +2,7 @@ import type { ModelId, SubscriptionTier } from '@/shared/types/coreflow.types';
 import { createLogger } from '@server/monitoring/logger';
 import { LLMImageAnalyzer } from '@server/services/llm-image-analyzer';
 import { ModelRegistry } from '@server/services/model-registry';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { readModelEntitlementProfile } from '@server/cloudflare/upscale-account';
 import { serverEnv } from '@shared/config/env';
 import { modelIdToTier } from '@shared/config/subscription.utils';
 import { ErrorCodes, createErrorResponse } from '@shared/utils/errors';
@@ -26,11 +26,7 @@ async function getUserTier(userId: string): Promise<SubscriptionTier> {
   const defaultTier: SubscriptionTier = 'free';
 
   try {
-    const { data: profile, error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .select('subscription_status, subscription_tier')
-      .eq('id', userId)
-      .single();
+    const { data: profile, error: profileError } = await readModelEntitlementProfile(userId);
 
     // In test environment, if user doesn't exist, use default values
     if (profileError) {

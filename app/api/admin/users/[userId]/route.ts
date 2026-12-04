@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { configuredAccountDatabase } from '@server/cloudflare/account-database';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 
@@ -32,6 +33,46 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ user
   const userId = userIdResult.data;
 
   try {
+    const database = configuredAccountDatabase();
+    if (database) {
+      const [profiles, subscriptions, ledger] = await database.batch([
+        database
+          .prepare(
+            `SELECT p.*, COALESCE(u.email, 'unknown@example.com') AS email,
+                  b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance
+           FROM profiles p LEFT JOIN "user" u ON u.id = p.id
+           LEFT JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
+          )
+          .bind(userId),
+        database.prepare('SELECT * FROM subscriptions WHERE user_id = ? LIMIT 2').bind(userId),
+        database
+          .prepare(
+            'SELECT * FROM credit_transactions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 20'
+          )
+          .bind(userId),
+      ]);
+      if (!profiles.results.length) {
+        return NextResponse.json({ error: 'User not found' }, { status: 404 });
+      }
+      const subscription =
+        subscriptions.results.length === 1
+          ? (subscriptions.results[0] as { cancel_at_period_end: number })
+          : null;
+      return NextResponse.json(
+        {
+          success: true,
+          data: {
+            profile: profiles.results[0],
+            subscription: subscription
+              ? { ...subscription, cancel_at_period_end: subscription.cancel_at_period_end === 1 }
+              : null,
+            recentTransactions: ledger.results,
+          },
+        },
+        { headers: { 'cache-control': 'private, no-store' } }
+      );
+    }
+
     // Fetch user profile with subscription and recent transactions
     const [profileResult, subscriptionResult, transactionsResult, authUser] = await Promise.all([
       supabaseAdmin.from('profiles').select('*').eq('id', userId).single(),

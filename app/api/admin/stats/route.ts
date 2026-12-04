@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredAccountDatabase } from '@server/cloudflare/account-database';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 
@@ -7,6 +8,23 @@ export async function GET(req: NextRequest) {
   if (!isAdmin) return error;
 
   try {
+    const database = configuredAccountDatabase();
+    if (database) {
+      const [stats] = await database.batch([
+        database.prepare(
+          `SELECT (SELECT count(*) FROM profiles) AS totalUsers,
+                  (SELECT count(*) FROM subscriptions WHERE status = 'active') AS activeSubscriptions,
+                  COALESCE(sum(CASE WHEN amount > 0 THEN amount END), 0) AS totalCreditsIssued,
+                  abs(COALESCE(sum(CASE WHEN type = 'usage' THEN amount END), 0)) AS totalCreditsUsed
+           FROM credit_transactions`
+        ),
+      ]);
+      return NextResponse.json(
+        { success: true, data: stats.results[0] },
+        { headers: { 'cache-control': 'private, no-store' } }
+      );
+    }
+
     const [usersResult, subscriptionsResult, creditsResult] = await Promise.all([
       supabaseAdmin.from('profiles').select('id', { count: 'exact', head: true }),
       supabaseAdmin

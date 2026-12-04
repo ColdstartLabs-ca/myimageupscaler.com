@@ -617,7 +617,7 @@ export const analyzeImage = async (
   const base64Data = await fileToBase64(file);
   const accessToken = await getAccessToken();
 
-  if (!accessToken) {
+  if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
     throw new Error('You must be logged in to use auto model selection');
   }
 
@@ -625,7 +625,7 @@ export const analyzeImage = async (
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
+      ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
     },
     body: JSON.stringify({
       imageData: base64Data,

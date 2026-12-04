@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredAccountDatabase } from '@server/cloudflare/account-database';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 import { stripe } from '@/server/stripe';
@@ -199,14 +200,29 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    // Get subscription from DB
-    const { data: subscription } = await supabaseAdmin
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+    const database = configuredAccountDatabase();
+    let subscription: ({ id: string } & Record<string, unknown>) | null;
+    if (database) {
+      const [result] = await database.batch([
+        database
+          .prepare(
+            'SELECT * FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
+          )
+          .bind(userId),
+      ]);
+      const row = result.results[0] as
+        | ({ id: string; cancel_at_period_end: number } & Record<string, unknown>)
+        | undefined;
+      subscription = row ? { ...row, cancel_at_period_end: row.cancel_at_period_end === 1 } : null;
+    } else {
+      ({ data: subscription } = await supabaseAdmin
+        .from('subscriptions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .single());
+    }
 
     if (!subscription) {
       return NextResponse.json({
