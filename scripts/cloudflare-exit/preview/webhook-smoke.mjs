@@ -22,13 +22,17 @@ const { fenced, epoch } = await fence.json();
 assert.equal(fenced, true);
 
 const discountPurchase = mode === '--discount-purchase';
-const applicationPurchase = mode === '--application-purchase' || discountPurchase;
+const lifecyclePurchase = mode === '--lifecycle-purchase';
+const applicationPurchase =
+  mode === '--application-purchase' || discountPurchase || lifecyclePurchase;
 const purchase = mode === '--purchase' || applicationPurchase;
 const userId = discountPurchase
   ? '65333333-3333-4333-8333-333333333333'
-  : purchase
-    ? randomUUID()
-    : undefined;
+  : lifecyclePurchase
+    ? '67333333-3333-4333-8333-333333333333'
+    : purchase
+      ? randomUUID()
+      : undefined;
 if (purchase) {
   const initialized = await request(
     '/__preview/credit-authority',
@@ -100,6 +104,7 @@ const event = {
       ...(purchase && {
         mode: 'payment',
         payment_intent: 'pi_preview_' + randomUUID(),
+        ...(lifecyclePurchase && { amount_total: 412, currency: 'usd' }),
         metadata: applicationPurchase
           ? {
               preview_purchase: 'application',

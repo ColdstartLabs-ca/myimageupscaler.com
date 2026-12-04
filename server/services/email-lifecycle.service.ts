@@ -14,6 +14,7 @@ import {
   readLifecycleQueueHealth,
   readLifecycleSuppressionHistory,
   recordLifecycleClick,
+  recordLifecyclePurchase,
   retryLifecycleDelivery,
 } from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
@@ -1406,8 +1407,21 @@ export class EmailLifecycleService {
 
   async recordPurchaseAttribution(
     userId: string,
-    metadata?: Record<string, unknown>
+    metadata: Record<string, unknown> & { sessionId: string }
   ): Promise<void> {
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    if (database) {
+      const campaignKey = await recordLifecyclePurchase(database, userId, metadata, new Date());
+      if (campaignKey) {
+        await trackServerEvent(
+          'email_lifecycle_purchase_attributed',
+          { campaign_key: campaignKey, ...metadata },
+          { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
+        );
+      }
+      return;
+    }
+
     try {
       const { data, error } = await supabaseAdmin
         .from('email_lifecycle_events')
@@ -1428,7 +1442,7 @@ export class EmailLifecycleService {
         userId,
         campaignKey: data[0].campaign_key,
         eventType: 'purchased_after_email',
-        metadata: metadata ?? {},
+        metadata,
       });
       await trackServerEvent(
         'email_lifecycle_purchase_attributed',

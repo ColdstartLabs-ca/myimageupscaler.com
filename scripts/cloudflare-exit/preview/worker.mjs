@@ -467,11 +467,15 @@ async function replayWebhookFixture(request, env, ctx) {
         throw new Error('Invalid preview credit pack event');
       }
       if (applicationPurchase) {
+        const lifecycleFixture =
+          userId === '67333333-3333-4333-8333-333333333333' &&
+          /^cs_test_preview_[a-f0-9-]{36}$/.test(session.id ?? '') &&
+          session.amount_total === 412;
         if (
           session.customer ||
           session.customer_email ||
           session.customer_details ||
-          session.amount_total ||
+          (session.amount_total && !lifecycleFixture) ||
           session.metadata.credits !== '6' ||
           Object.keys(session.metadata).some(
             key =>

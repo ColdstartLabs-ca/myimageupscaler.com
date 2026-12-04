@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
+import { convertRecoveryIntents } from '../../../server/cloudflare/revenue-recovery-intents';
 import {
   beginLifecycleDelivery,
   claimLifecycleDelivery,
   finishLifecycleDelivery,
   lifecycleHealthStops,
   recordLifecycleClick,
+  recordLifecyclePurchase,
 } from '../../../server/cloudflare/email-lifecycle-delivery';
 
 test('D1 admits only eligible email claims and enforces the daily cap across concurrent owners', async () => {
@@ -22,6 +24,7 @@ test('D1 admits only eligible email claims and enforces the daily cap across con
       '0005_account_reads',
       '0025_email_lifecycle',
       '0026_email_delivery_attempt',
+      '0027_revenue_recovery_intents',
     ]) {
       const sql = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -160,6 +163,65 @@ test('D1 admits only eligible email claims and enforces the daily cap across con
       [winnerId]: 'sent',
       [otherId]: 'pending',
     });
+    assert.ok(typeof winnerOwner === 'string');
+    const purchaseMetadata = { sessionId: 'cs_test_attributed', amountCents: 412 };
+    const purchase = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        recordLifecyclePurchase(db, winnerOwner, purchaseMetadata, later)
+      )
+    );
+    assert.deepEqual(purchase.filter(Boolean), ['marketing']);
+    const purchases = await db
+      .prepare(
+        `SELECT queue_id, metadata FROM email_lifecycle_events
+                WHERE event_type = 'purchased_after_email'`
+      )
+      .all();
+    assert.deepEqual(purchases.results, [
+      { queue_id: winnerId, metadata: JSON.stringify(purchaseMetadata) },
+    ]);
+    assert.equal(
+      await recordLifecyclePurchase(
+        db,
+        winnerOwner,
+        { sessionId: 'cs_test_too_late' },
+        new Date(later.getTime() + 8 * 86400_000)
+      ),
+      null
+    );
+    await db
+      .prepare(
+        `INSERT INTO revenue_recovery_intents
+        (id, user_id, audience_key, source, status, context, first_seen_at, last_seen_at, created_at, updated_at)
+        VALUES ('intent', ?, 'checkout_abandoner', 'fixture', 'queued', '{"obsolete":1}', ?, ?, ?, ?)`
+      )
+      .bind(winnerOwner, now, now, now, now)
+      .run();
+    const conversion = {
+      purchase_type: 'credit_pack',
+      stripe_checkout_session_id: 'cs_test_attributed',
+    };
+    const converted = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        convertRecoveryIntents(db, winnerOwner, conversion, ['marketing'], later)
+      )
+    );
+    assert.equal(
+      converted.reduce((total, count) => total + count, 0),
+      1
+    );
+    assert.deepEqual(
+      await db
+        .prepare(
+          "SELECT status, context, converted_at FROM revenue_recovery_intents WHERE id = 'intent'"
+        )
+        .first(),
+      {
+        status: 'converted',
+        context: JSON.stringify({ conversion }),
+        converted_at: later.toISOString(),
+      }
+    );
     const firstAttempt = await claimLifecycleDelivery(db, 'transactional', time, 1);
     assert.equal(firstAttempt.status, 'claimed');
     const reclaimed = await claimLifecycleDelivery(db, 'transactional', later, 1);

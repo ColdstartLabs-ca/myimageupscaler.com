@@ -1,3 +1,4 @@
+import { convertRecoveryIntents } from '@server/cloudflare/revenue-recovery-intents';
 import { serverEnv } from '@shared/config/env';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
@@ -211,22 +212,27 @@ export class RevenueRecoveryService {
   }
 
   async markUserConverted(input: IMarkRecoveryConvertedInput): Promise<number> {
-    const now = new Date().toISOString();
+    const now = new Date();
+    const conversion = {
+      purchase_type: input.purchaseType,
+      stripe_checkout_session_id: input.stripeCheckoutSessionId,
+      amount_cents: input.amountCents,
+      plan_key: input.planKey,
+      pack_key: input.packKey,
+    };
+    const campaignKeys = Object.values(AUDIENCE_CAMPAIGN_MAP);
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      return convertRecoveryIntents(database, input.userId, conversion, campaignKeys, now);
+    }
+
     let query = supabaseAdmin
       .from('revenue_recovery_intents')
       .update({
         status: 'converted',
-        converted_at: now,
-        last_seen_at: now,
-        context: {
-          conversion: {
-            purchase_type: input.purchaseType,
-            stripe_checkout_session_id: input.stripeCheckoutSessionId,
-            amount_cents: input.amountCents,
-            plan_key: input.planKey,
-            pack_key: input.packKey,
-          },
-        },
+        converted_at: now.toISOString(),
+        last_seen_at: now.toISOString(),
+        context: { conversion },
       })
       .eq('user_id', input.userId)
       .in('status', ['active', 'queued'])
@@ -238,7 +244,7 @@ export class RevenueRecoveryService {
     await this.lifecycleService.cancelPendingForUser(
       input.userId,
       'purchased_after_recovery_intent',
-      Object.values(AUDIENCE_CAMPAIGN_MAP)
+      campaignKeys
     );
 
     return (data || []).length;

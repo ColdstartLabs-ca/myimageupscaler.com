@@ -55,6 +55,43 @@ export async function recordLifecycleClick(
   return (clicked.results[0] as ILifecycleClick | undefined) ?? null;
 }
 
+export async function recordLifecyclePurchase(
+  database: IAccountDatabase,
+  userId: string,
+  metadata: Record<string, unknown> & { sessionId: string },
+  now: Date
+): Promise<string | null> {
+  const timestamp = now.toISOString();
+  const [attributed] = await database.batch([
+    database
+      .prepare(
+        `INSERT INTO email_lifecycle_events
+      (id, queue_id, user_id, event_type, campaign_key, metadata, occurred_at)
+      SELECT ?1, click.queue_id, click.user_id, 'purchased_after_email', click.campaign_key, ?2, ?3
+      FROM email_lifecycle_events click
+      WHERE click.user_id = ?4 AND click.event_type = 'clicked' AND click.campaign_key IS NOT NULL
+        AND julianday(click.occurred_at) BETWEEN julianday(?3, '-7 days') AND julianday(?3)
+        AND NOT EXISTS (
+          SELECT 1 FROM email_lifecycle_events prior
+          WHERE prior.user_id = ?4 AND prior.event_type = 'purchased_after_email'
+            AND json_extract(prior.metadata, '$.sessionId') = ?5
+        )
+      ORDER BY click.occurred_at DESC, click.id DESC LIMIT 1
+      RETURNING campaign_key`
+      )
+      .bind(crypto.randomUUID(), JSON.stringify(metadata), timestamp, userId, metadata.sessionId),
+    database
+      .prepare(
+        `UPDATE email_lifecycle_queue
+      SET status = 'cancelled', reason = 'purchased_after_lifecycle_email', updated_at = ?,
+          processing_claim_id = NULL, processing_claimed_at = NULL
+      WHERE user_id = ? AND status = 'pending' AND delivery_started_at IS NULL AND changes() = 1`
+      )
+      .bind(timestamp, userId),
+  ]);
+  return (attributed.results[0] as { campaign_key: string } | undefined)?.campaign_key ?? null;
+}
+
 const eligibleQueuePolicy = `c.enabled = 1 AND q.delivery_started_at IS NULL
   AND (q.processing_claim_id IS NULL OR julianday(q.processing_claimed_at) < julianday(?1, '-10 minutes'))
   AND (c.email_type = 'transactional' OR (
