@@ -8,7 +8,7 @@ vi.mock('@server/supabase/supabaseClient', () => {
   supabaseModuleLoads.count += 1;
   return {
     supabase: {
-      auth: { getUser: async () => ({ data: { user: null } }) },
+      auth: { getSession: async () => ({ data: { session: null } }) },
     },
   };
 });

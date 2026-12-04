@@ -5,27 +5,8 @@ import { supabase } from '@server/supabase/supabaseClient';
 // Mock Supabase
 vi.mock('@server/supabase/supabaseClient', () => ({
   supabase: {
-    auth: {
-      getSession: vi.fn(),
-      getUser: vi.fn(),
-    },
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          single: vi.fn(),
-          maybeSingle: vi.fn(),
-          in: vi.fn(() => ({
-            order: vi.fn(() => ({
-              limit: vi.fn(() => ({
-                single: vi.fn(),
-                maybeSingle: vi.fn(),
-              })),
-            })),
-          })),
-        })),
-      })),
-    })),
-    rpc: vi.fn(),
+    auth: { getSession: vi.fn() },
+    from: vi.fn(),
   },
 }));
 
@@ -259,244 +240,88 @@ describe('StripeService', () => {
     });
   });
 
-  describe('getUserProfile', () => {
-    it('should return null when user is not authenticated', async () => {
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: null },
+  describe('current billing account', () => {
+    const userId = 'user_123';
+    const profile = { id: userId, subscription_credits_balance: 5, purchased_credits_balance: 7 };
+    const subscription = { user_id: userId, id: 'sub_123', status: 'trialing' };
+
+    function signIn() {
+      vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data: { session: { access_token: 'test_token', user: { id: userId } } },
+        error: null,
+      });
+    }
+
+    it('keeps signed-out reads local', async () => {
+      vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data: { session: null },
         error: null,
       });
 
-      const result = await StripeService.getUserProfile();
-      expect(result).toBeNull();
+      await expect(StripeService.getUserProfile()).resolves.toBeNull();
+      await expect(StripeService.getActiveSubscription()).resolves.toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(supabase.from).not.toHaveBeenCalled();
     });
 
-    it('should return null when profile fetch fails', async () => {
-      const mockUser = { id: 'user_123' };
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
+    it('gets the active subscription and profile through the authenticated first-party API', async () => {
+      signIn();
+      vi.mocked(fetch).mockImplementation(async () =>
+        Response.json({ userId, profile, subscription })
+      );
 
-      const mockFrom = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: null,
-              error: { message: 'Profile not found' },
-            }),
-          }),
-        }),
-      });
-
-      vi.mocked(supabase.from).mockImplementation(mockFrom);
-
-      const result = await StripeService.getUserProfile();
-      expect(result).toBeNull();
+      await expect(StripeService.getUserProfile()).resolves.toEqual(profile);
+      await expect(StripeService.getActiveSubscription()).resolves.toEqual(subscription);
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/me',
+        expect.objectContaining({
+          headers: { Authorization: 'Bearer test_token' },
+          cache: 'no-store',
+        })
+      );
+      expect(supabase.from).not.toHaveBeenCalled();
     });
 
-    it('should return user profile when successful', async () => {
-      const mockUser = { id: 'user_123' };
-      const mockProfile = {
-        id: 'user_123',
-        credits: 100,
-        stripe_customer_id: 'cus_123',
-      };
+    it('reads fresh credit balances on each checkout poll', async () => {
+      signIn();
+      const creditedProfile = { ...profile, purchased_credits_balance: 17 };
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(Response.json({ userId, profile, subscription }))
+        .mockResolvedValueOnce(Response.json({ userId, profile: creditedProfile, subscription }));
 
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
-
-      const mockFrom = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: mockProfile,
-              error: null,
-            }),
-          }),
-        }),
-      });
-
-      vi.mocked(supabase.from).mockImplementation(mockFrom);
-
-      const result = await StripeService.getUserProfile();
-      expect(result).toEqual(mockProfile);
-    });
-  });
-
-  describe('getActiveSubscription', () => {
-    it('should return null when user is not authenticated', async () => {
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: null },
-        error: null,
-      });
-
-      const result = await StripeService.getActiveSubscription();
-      expect(result).toBeNull();
+      await expect(StripeService.getUserProfile()).resolves.toEqual(profile);
+      await expect(StripeService.getUserProfile()).resolves.toEqual(creditedProfile);
+      expect(fetch).toHaveBeenCalledTimes(2);
     });
 
-    it('should return null when no active subscription', async () => {
-      const mockUser = { id: 'user_123' };
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
+    it('returns null for a missing subscription or failed account read', async () => {
+      signIn();
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(Response.json({ userId, profile, subscription: null }))
+        .mockResolvedValueOnce(Response.json({ error: 'Failed to load account' }, { status: 500 }));
 
-      const mockFrom = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                limit: vi.fn().mockReturnValue({
-                  maybeSingle: vi.fn().mockResolvedValue({
-                    data: null,
-                    error: { message: 'No active subscription' },
-                  }),
-                }),
-              }),
-            }),
-          }),
-        }),
-      });
-
-      vi.mocked(supabase.from).mockImplementation(mockFrom);
-
-      const result = await StripeService.getActiveSubscription();
-      expect(result).toBeNull();
+      await expect(StripeService.getActiveSubscription()).resolves.toBeNull();
+      await expect(StripeService.getUserProfile()).resolves.toBeNull();
     });
 
-    it('should return active subscription when found', async () => {
-      const mockUser = { id: 'user_123' };
-      const mockSubscription = {
-        id: 'sub_123',
-        user_id: 'user_123',
-        status: 'active',
-        price_id: 'price_123',
-      };
+    it('returns null when the account or row owner differs from the signed-in user', async () => {
+      signIn();
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(Response.json({ userId: 'user_other', profile, subscription }))
+        .mockResolvedValueOnce(
+          Response.json({ userId, profile: { ...profile, id: 'user_other' }, subscription })
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            userId,
+            profile,
+            subscription: { ...subscription, user_id: 'user_other' },
+          })
+        );
 
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
-
-      const mockFrom = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              order: vi.fn().mockReturnValue({
-                limit: vi.fn().mockReturnValue({
-                  maybeSingle: vi.fn().mockResolvedValue({
-                    data: mockSubscription,
-                    error: null,
-                  }),
-                }),
-              }),
-            }),
-          }),
-        }),
-      });
-
-      vi.mocked(supabase.from).mockImplementation(mockFrom);
-
-      const result = await StripeService.getActiveSubscription();
-      expect(result).toEqual(mockSubscription);
-    });
-  });
-
-  describe('hasSufficientCredits', () => {
-    it('should return false when user is not authenticated', async () => {
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: null },
-        error: null,
-      });
-
-      const result = await StripeService.hasSufficientCredits(50);
-      expect(result).toBe(false);
-    });
-
-    it('should return false when RPC call fails', async () => {
-      const mockUser = { id: 'user_123' };
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
-
-      vi.mocked(supabase.rpc).mockResolvedValue({
-        data: null,
-        error: { message: 'RPC error' },
-      });
-
-      const result = await StripeService.hasSufficientCredits(50);
-      expect(result).toBe(false);
-    });
-
-    it('should return true when user has sufficient credits', async () => {
-      const mockUser = { id: 'user_123' };
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
-
-      vi.mocked(supabase.rpc).mockResolvedValue({
-        data: true,
-        error: null,
-      });
-
-      const result = await StripeService.hasSufficientCredits(50);
-      expect(result).toBe(true);
-
-      expect(supabase.rpc).toHaveBeenCalledWith('has_sufficient_credits', {
-        target_user_id: 'user_123',
-        required_amount: 50,
-      });
-    });
-  });
-
-  describe('decrementCredits', () => {
-    it('should throw error when user is not authenticated', async () => {
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: null },
-        error: null,
-      });
-
-      await expect(StripeService.decrementCredits(10)).rejects.toThrow('User not authenticated');
-    });
-
-    it('should throw error when RPC call fails', async () => {
-      const mockUser = { id: 'user_123' };
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
-
-      vi.mocked(supabase.rpc).mockResolvedValue({
-        data: null,
-        error: { message: 'Insufficient credits' },
-      });
-
-      await expect(StripeService.decrementCredits(10)).rejects.toThrow('Insufficient credits');
-    });
-
-    it('should return new credits balance when successful', async () => {
-      const mockUser = { id: 'user_123' };
-      vi.mocked(supabase.auth.getUser).mockResolvedValue({
-        data: { user: mockUser },
-        error: null,
-      });
-
-      vi.mocked(supabase.rpc).mockResolvedValue({
-        data: 90,
-        error: null,
-      });
-
-      const result = await StripeService.decrementCredits(10);
-      expect(result).toBe(90);
-
-      expect(supabase.rpc).toHaveBeenCalledWith('decrement_credits', {
-        target_user_id: 'user_123',
-        amount: 10,
-      });
+      await expect(StripeService.getUserProfile()).resolves.toBeNull();
+      await expect(StripeService.getUserProfile()).resolves.toBeNull();
+      await expect(StripeService.getActiveSubscription()).resolves.toBeNull();
     });
   });
 

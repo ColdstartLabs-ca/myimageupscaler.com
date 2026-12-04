@@ -23,13 +23,15 @@ The only Supabase Storage bucket with object rows was `upscale-inputs`. It held 
 
 ## Auth and OAuth
 
-Production GoTrue `/settings` returned HTTP 200 with email and Google enabled and Facebook and Azure disabled. The identity catalog contained 3,941 email and 27,461 Google identities. The 31,333 Auth users all had matching profiles. The catalog showed zero unconfirmed accounts, currently banned accounts, profiles without an Auth user, and case-normalized email collision groups. Password format counts were 3,943 bcrypt cost-10 records and 27,390 accounts without a password hash.
+Production GoTrue `/settings` returned HTTP 200 with email and Google enabled and Facebook and Azure disabled. The identity catalog contained 3,941 email and 27,461 Google identities. The 31,333 Auth users all had matching profiles. The catalog showed zero unconfirmed accounts, currently banned accounts, profiles without an Auth user, and case-normalized email collision groups. Password format counts were 3,943 bcrypt `$2a$` cost-10 records and 27,390 accounts without a password hash.
 
 | Flow               | Production secret provenance and migration owner                                                                                                                                                                                                                                                                                                                                                                                           |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Google             | The nonempty `NEXT_PUBLIC_GOOGLE_CLIENT_ID` from the production client bundle has the number prefix of Google Cloud project `myimageupscaler-auth`. The Auth owner needs the existing Google Auth Platform Web client for the new callback and client secret. The production GCloud API bundle contains no Google OAuth client secret. The service account could access the GCloud bundles but could not inspect the OAuth client console. |
 | Facebook and Azure | GoTrue reports both disabled and the identity catalog returned zero identities for both. Present client-side configuration names do not establish live usage. The Auth owner must keep production flags consistent with this inventory and use the upstream provider consoles for any requested staging OAuth validation.                                                                                                                  |
 | Email              | Auth owner moves verification and recovery delivery to `EmailProviderManager` in Phase 4. The preserved account UUID is the join key.                                                                                                                                                                                                                                                                                                      |
+
+GoTrue's authorization endpoint returned a Google authorization-code redirect. The exact Web client matched the production public client ID, and the callback matched the project's Supabase OAuth callback. This verifies which Web client is active without exchanging a code or exposing the redirect state. Google Cloud console access is still needed to confirm secret provenance and register the additional callback.
 
 The GoTrue JWKS endpoint responded HTTP 200 with zero public keys. This supports the legacy symmetric HS256 configuration. Active signing-key status from the Management API or the algorithm of a real authenticated session JWT is still needed as direct confirmation. The probe neither minted a token nor exposed credentials. [Supabase signing-key discovery](https://supabase.com/docs/guides/auth/signing-keys)
 
@@ -64,6 +66,14 @@ D1 account analytics reported 768,099,138 rows read and 3,499,403 rows written f
 The [Auth sizing fixture](../../../../scripts/cloudflare-exit/qualification/auth-capacity.mjs) imported synthetic cohorts of 31,333 UUID users, 3,943 bcrypt credentials and 27,461 Google identities into local SQLite. User and account tables plus indexes occupied 16,793,600 bytes with zero foreign-key violations. Rehashing every legacy credential increased allocated space by 557,056 bytes, to 17,350,656 bytes. Hosted D1 overhead, sessions and verification records require separate measurements.
 
 Cloudflare account GraphQL reported 80,315 invocations, 69 errors, p95 CPU of 816.226 ms and p95 wall time of 2,097.015 ms for `myimageupscaler` between December 1 and December 4 at 01:19 UTC. This covers the whole Worker. Cloudflare CLI OAuth also grants access to route-level Workers Observability telemetry. [Workers analytics query](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/)
+
+Workers Observability exact-method/path filters returned these production invocation samples for the three days ending December 4 around 01:47 UTC. The full routes include dependencies outside the qualification fixture. The refund sample is a single invocation.
+
+| Production route                     | Invocations |  Wall p95 |  CPU p95 |
+| ------------------------------------ | ----------: | --------: | -------: |
+| `POST /api/upscale`                  |         204 | 12,256 ms | 1,397 ms |
+| `POST /api/webhooks/stripe`          |          16 |  4,761 ms | 1,222 ms |
+| `POST /api/cron/upscale-tail-refund` |           1 |    731 ms |   377 ms |
 
 The 30 days ending December 4 at 01:20 UTC had a peak of **4 persisted transitions in one second** and **69 in one aligned 30-minute bucket** across reservation creations, reservation refunds, credit ledger inserts and webhook receipts. This conservative sum includes overlapping effects of a single request. Failed, rejected and read-only invocations are outside the measure. It sets the initial qualification load at eight offered financial operations per second.
 

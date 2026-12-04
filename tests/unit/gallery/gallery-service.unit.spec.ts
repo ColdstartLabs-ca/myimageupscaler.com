@@ -94,7 +94,6 @@ const h = vi.hoisted(() => {
   }));
 
   const upload = vi.fn(async () => ({ data: { path: 'supabase-path' }, error: null }));
-  const remove = vi.fn(async () => ({ error: null }));
   const createSignedUrl = vi.fn<() => Promise<{ data: unknown; error: unknown }>>(async () => ({
     data: { signedUrl: 'https://supabase.example/signed' },
     error: null,
@@ -114,7 +113,6 @@ const h = vi.hoisted(() => {
     insertArgs,
     deleteMock,
     upload,
-    remove,
     createSignedUrl,
   };
 });
@@ -126,7 +124,6 @@ vi.mock('@server/supabase/supabaseAdmin', () => ({
     storage: {
       from: vi.fn(() => ({
         upload: h.upload,
-        remove: h.remove,
         createSignedUrl: h.createSignedUrl,
       })),
     },
@@ -216,11 +213,15 @@ describe('Gallery Storage Service (R2)', () => {
       ).rejects.toThrow();
     });
 
-    test('should reject URLs from non-allowed domains', async () => {
-      await expect(
-        saveImage('user-123', 'https://evil.com/malicious.png', { filename: 'test.png' })
-      ).rejects.toThrow(/allowed domain/i);
-    });
+    test.each(['https://evil.com/malicious.png', 'https://example.supabase.co/storage/image.png'])(
+      'rejects unsupported image sources before fetching (%s)',
+      async url => {
+        await expect(saveImage('user-123', url, { filename: 'test.png' })).rejects.toThrow(
+          /allowed domain/i
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
 
     test('uploads the prepared bytes to the private R2 bucket under the saved key', async () => {
       await saveImage('user-123', 'https://replicate.delivery/result.png', {
@@ -360,7 +361,7 @@ describe('Gallery Storage Service (R2)', () => {
       expect(r2.presignGet).not.toHaveBeenCalled();
     });
 
-    test('signs a legacy Supabase row from Supabase Storage with no registry query', async () => {
+    test('drops a legacy row while signing supported rows from private R2', async () => {
       h.listResult.mockReturnValue({
         data: [
           {
@@ -369,38 +370,26 @@ describe('Gallery Storage Service (R2)', () => {
             storage_path: 'user-123/legacy.png',
             storage_backend: 'supabase',
           },
-        ],
-        error: null,
-        count: 1,
-      });
-
-      const result = await listImages('user-123', 1, 20);
-
-      expect(h.createSignedUrl).toHaveBeenCalledWith('user-123/legacy.png', 3600);
-      expect(result.images[0].signed_url).toBe('https://supabase.example/signed');
-      expect(h.from).not.toHaveBeenCalledWith('gallery_expiry_backups');
-      expect(r2.presignGet).not.toHaveBeenCalled();
-    });
-
-    test('fails closed on a legacy signing error and drops only that row', async () => {
-      h.listResult.mockReturnValue({
-        data: [
           {
-            id: 'img-1',
+            id: 'img-2',
             user_id: 'user-123',
-            storage_path: 'user-123/legacy.png',
-            storage_backend: 'supabase',
+            storage_path: 'user-123/saved.png',
+            storage_backend: 'r2',
           },
         ],
         error: null,
-        count: 1,
+        count: 2,
       });
-      h.createSignedUrl.mockResolvedValue({ data: null, error: { message: 'signing down' } });
 
       const result = await listImages('user-123', 1, 20);
 
-      expect(result.images).toHaveLength(0);
-      expect(r2.presignGet).not.toHaveBeenCalled();
+      expect(result.images.map(image => image.id)).toEqual(['img-2']);
+      expect(h.createSignedUrl).not.toHaveBeenCalled();
+      expect(r2.presignGet).toHaveBeenCalledExactlyOnceWith(
+        'miu-private',
+        'saved/user-123/saved.png',
+        3600
+      );
     });
 
     test('fails closed on an unknown or absent backend without signing', async () => {
@@ -428,49 +417,8 @@ describe('Gallery Storage Service (R2)', () => {
   });
 
   describe('deleteImage', () => {
-    test('journals a legacy deletion atomically without touching either object store', async () => {
-      h.ownership.mockReturnValue({
-        data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'supabase' },
-        error: null,
-      });
-      await expect(deleteImage('user-123', 'img-1')).resolves.toBe(true);
-      expect(h.rpc).toHaveBeenCalledWith('delete_legacy_gallery_image', {
-        p_user_id: 'user-123',
-        p_image_id: 'img-1',
-        p_storage_path: 'user-123/abc.png',
-      });
-      expect(r2.deleteObject).not.toHaveBeenCalled();
-      expect(h.remove).not.toHaveBeenCalled();
-      expect(h.deleteMock).not.toHaveBeenCalled();
-    });
-
-    test.each([false, null])(
-      'refuses a legacy deletion when the row changed (%s)',
-      async result => {
-        h.ownership.mockReturnValue({
-          data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'supabase' },
-          error: null,
-        });
-        h.rpc.mockResolvedValue({ data: result, error: null });
-        await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/changed/);
-        expect(r2.deleteObject).not.toHaveBeenCalled();
-        expect(h.deleteMock).not.toHaveBeenCalled();
-      }
-    );
-
-    test('retains a legacy row when journaling fails', async () => {
-      h.ownership.mockReturnValue({
-        data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'supabase' },
-        error: null,
-      });
-      h.rpc.mockResolvedValue({ data: null, error: { message: 'journal unavailable' } });
-      await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/journal unavailable/);
-      expect(r2.deleteObject).not.toHaveBeenCalled();
-      expect(h.deleteMock).not.toHaveBeenCalled();
-    });
-
-    test.each([undefined, 'gcs'])(
-      'refuses an unknown backend before storage mutation (%s)',
+    test.each([undefined, 'gcs', 'supabase'])(
+      'refuses an unsupported backend before storage mutation (%s)',
       async backend => {
         h.ownership.mockReturnValue({
           data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: backend },
@@ -479,6 +427,7 @@ describe('Gallery Storage Service (R2)', () => {
         await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/backend/);
         expect(r2.deleteObject).not.toHaveBeenCalled();
         expect(h.rpc).not.toHaveBeenCalled();
+        expect(h.deleteMock).not.toHaveBeenCalled();
       }
     );
 
@@ -610,12 +559,10 @@ describe('Gallery Storage Service (R2)', () => {
     });
   });
 
-  describe('Supabase Storage is read-only', () => {
-    test('gallery storage service never writes to or deletes from Supabase Storage', () => {
-      const source = readFileSync('server/services/galleryStorage.service.ts', 'utf8');
-      expect(source).not.toMatch(/\.upload\(/);
-      expect(source).not.toMatch(/\.remove\(/);
-      expect(source).toMatch(/createSignedUrl\(/);
-    });
+  test('gallery storage and thumbnail runtime use R2 exclusively for object access', () => {
+    const service = readFileSync('server/services/galleryStorage.service.ts', 'utf8');
+    const thumbnail = readFileSync('app/api/gallery/thumb/[id]/route.ts', 'utf8');
+    expect(service).not.toMatch(/\.storage\s*\.\s*from\s*\(|delete_legacy_gallery_image/);
+    expect(thumbnail).not.toMatch(/\.storage\s*\.\s*from\s*\(/);
   });
 });

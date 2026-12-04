@@ -6,6 +6,7 @@ import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { handlePostAuthRedirect } from './auth/postAuthRedirect';
 import { completeAccountSetup } from '@client/utils/account-setup';
+import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
 
 // Cache keys
@@ -102,8 +103,29 @@ export function shouldInitSupabaseEagerly(): boolean {
   return window.location.pathname.includes('/auth/');
 }
 
-// In-flight request deduplication
-let fetchPromise: Promise<void> | null = null;
+interface IUserSession {
+  userId: string;
+  accessToken: string;
+}
+
+let activeSession: IUserSession | null = null;
+let activeFetch: { session: IUserSession; promise: Promise<void> } | null = null;
+
+async function fetchWithTimeout(accessToken: string) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('User data request timed out after 5s'));
+    }, 5000);
+  });
+  try {
+    return await Promise.race([fetchCurrentUser(accessToken, controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Set to true when user actively logs in/signs up (not on page refresh)
 let shouldRedirectToDashboard = false;
@@ -140,91 +162,60 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   fetchUserData: async (userId: string) => {
-    // Dedupe concurrent requests
-    if (fetchPromise) {
-      await fetchPromise;
-      return;
-    }
+    const session = activeSession;
+    if (!session || session.userId !== userId || get().user?.id !== userId) return;
+    if (activeFetch?.session === session) return activeFetch.promise;
 
-    fetchPromise = (async () => {
-      const MAX_RETRIES = 2;
-      let lastError: Error | null = null;
+    const isCurrent = () => activeSession === session && get().user?.id === userId;
+    const promise = (async () => {
+      const maxRetries = 2;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+        if (!isCurrent()) return;
 
-      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
-          // On retry, wait with exponential backoff for session to stabilize
-          if (attempt > 0) {
-            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-          }
-
-          // Add timeout to prevent hanging forever
-          const timeoutPromise = new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error('RPC timeout after 5s')), 5000);
-          });
-
-          const rpcPromise = (await getSupabase()).rpc('get_user_data', {
-            target_user_id: userId,
-          });
-
-          const { data, error } = await Promise.race([rpcPromise, timeoutPromise]);
-
-          if (error) {
-            // Retry on auth-related errors (session not ready yet)
-            // "Access denied" happens when auth.uid() is NULL during OAuth race condition
-            // "RPC timeout" can happen when session isn't propagated to DB yet
-            const isRetryableError =
-              error.message?.includes('JWT') ||
-              error.message?.includes('token') ||
-              error.message?.includes('auth') ||
-              error.message?.includes('Access denied') ||
-              error.message?.includes('RPC timeout') ||
-              error.code === 'PGRST301';
-            if (isRetryableError && attempt < MAX_RETRIES) {
-              lastError = error;
-              continue;
-            }
-            throw error;
-          }
-
+          const data = await fetchWithTimeout(session.accessToken);
           const currentUser = get().user;
-          if (currentUser) {
-            const updatedUser: IUserData = {
-              ...currentUser,
-              profile: data?.profile ?? null,
-              subscription: data?.subscription ?? null,
-              role: data?.profile?.role ?? 'user',
-            };
-            set({
-              user: updatedUser,
-              lastFetched: Date.now(),
-              error: null,
-            });
-            saveUserCache(updatedUser);
+          if (!isCurrent() || !currentUser || data.userId !== userId) return;
 
-            // Identify user in analytics with latest profile data (non-blocking)
-            void loadAnalytics()
-              .then(analytics =>
-                analytics.identify({
-                  userId: updatedUser.id,
+          const updatedUser: IUserData = {
+            ...currentUser,
+            profile: data.profile,
+            subscription: data.subscription,
+            role: data.profile?.role ?? 'user',
+          };
+          set({ user: updatedUser, lastFetched: Date.now(), error: null });
+          saveUserCache(updatedUser);
+
+          void loadAnalytics()
+            .then(analytics => {
+              if (isCurrent()) {
+                return analytics.identify({
+                  userId,
                   email: updatedUser.email || undefined,
-                  subscriptionTier: data?.profile?.subscription_tier ?? undefined,
-                })
-              )
-              .catch(() => {});
-          }
-          return; // Success, exit retry loop
+                  subscriptionTier: data.profile?.subscription_tier ?? undefined,
+                });
+              }
+            })
+            .catch(() => {});
+          return;
         } catch (err) {
-          lastError = err instanceof Error ? err : new Error('Unknown error');
-          if (attempt === MAX_RETRIES) {
-            console.error('Failed to fetch user data after retries:', lastError);
-            set({ error: lastError.message });
+          if (!isCurrent()) return;
+          if (attempt === maxRetries) {
+            const error = err instanceof Error ? err : new Error('Unknown error');
+            console.error('Failed to fetch user data after retries:', error);
+            set({ error: error.message });
           }
         }
       }
     })();
 
-    await fetchPromise;
-    fetchPromise = null;
+    activeFetch = { session, promise };
+    try {
+      await promise;
+    } finally {
+      if (activeFetch?.promise === promise) activeFetch = null;
+    }
   },
 
   invalidate: () => {
@@ -236,6 +227,8 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   reset: () => {
+    activeSession = null;
+    activeFetch = null;
     set({
       user: null,
       isAuthenticated: false,
@@ -388,82 +381,71 @@ function clearUserCache(): void {
 }
 
 function registerAuthListener(client: SupabaseClient): void {
-  // Auth state listener (single source of truth)
   client.auth.onAuthStateChange(async (event: AuthChangeEvent, session: Session | null) => {
     const store = useUserStore.getState();
 
     if (event === 'SIGNED_OUT' || !session) {
-      // Clear user identity in analytics on sign out
-      void loadAnalytics()
-        .then(analytics => analytics.reset())
-        .catch(() => {});
       store.reset();
-      // Redirect to home page after sign out (skip in test mode to avoid flaky tests)
+      void loadAnalytics()
+        .then(analytics => {
+          if (!activeSession) return analytics.reset();
+        })
+        .catch(() => {});
       if (typeof window !== 'undefined' && event === 'SIGNED_OUT' && clientEnv.ENV !== 'test') {
         window.location.href = '/';
       }
       return;
     }
 
-    if (session?.user) {
-      const currentUser = store.user;
-      const isSameUser = currentUser?.id === session.user.id;
+    const userId = session.user.id;
+    const isNewSession = activeSession?.userId !== userId;
+    if (!activeSession || isNewSession)
+      activeSession = { userId, accessToken: session.access_token };
+    const identity = activeSession;
+    identity.accessToken = session.access_token;
 
-      // If same user, preserve existing profile/subscription data (avoids flicker on visibility change)
-      // Only reset to null for new users or fresh logins
-      const basicUser: IUserData = {
-        id: session.user.id,
-        email: session.user.email ?? '',
-        name: session.user.user_metadata?.name,
-        provider: session.user.app_metadata?.provider ?? 'email',
-        role: isSameUser ? (currentUser?.role ?? 'user') : 'user',
-        profile: isSameUser ? (currentUser?.profile ?? null) : null,
-        subscription: isSameUser ? (currentUser?.subscription ?? null) : null,
-      };
+    const previousUser = store.user?.id === userId ? store.user : null;
+    if (!previousUser) clearUserCache();
+    const basicUser: IUserData = {
+      id: userId,
+      email: session.user.email ?? '',
+      name: session.user.user_metadata?.name,
+      provider: session.user.app_metadata?.provider ?? 'email',
+      role: previousUser?.role ?? 'user',
+      profile: previousUser?.profile ?? null,
+      subscription: previousUser?.subscription ?? null,
+    };
+    useUserStore.setState({
+      user: basicUser,
+      isAuthenticated: true,
+      isLoading: false,
+      ...(!previousUser && { lastFetched: null, error: null }),
+    });
 
-      // NON-BLOCKING: Show UI immediately with user data
-      useUserStore.setState({
-        user: basicUser,
-        isAuthenticated: true,
-        isLoading: false,
-      });
-
-      // Identify user in analytics for all auth methods (email, OAuth, etc.)
-      // For new logins or when user data changes
-      if (!isSameUser || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
-        void loadAnalytics()
-          .then(analytics =>
-            analytics.identify({
-              userId: session.user.id,
+    if (isNewSession || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+      void loadAnalytics()
+        .then(analytics => {
+          if (activeSession === identity) {
+            return analytics.identify({
+              userId,
               email: session.user.email || undefined,
               subscriptionTier: basicUser.profile?.subscription_tier || undefined,
-            })
-          )
-          .catch(() => {
-            // Silently fail - don't block UI for analytics errors
-          });
-      }
+            });
+          }
+        })
+        .catch(() => {});
+    }
 
-      // Only fetch fresh data for new logins, not for visibility-triggered session recoveries
-      // Credits are refreshed explicitly: on dashboard visit and after processing
-      if (!isSameUser) {
-        // Use setTimeout with delay to allow OAuth PKCE code exchange to fully complete
-        // and for auth.uid() to be available in RPC calls
-        setTimeout(() => {
-          store.fetchUserData(session.user.id).catch(err => {
-            console.error('Background fetch failed:', err);
-          });
-        }, 1500);
-      }
+    // Initial session validation also refreshes profiles restored from cache.
+    if (isNewSession) void store.fetchUserData(userId);
 
-      // Redirect to dashboard for active login/signup (email/password only)
-      // OAuth redirects directly to /dashboard via redirectTo option
-      if (shouldRedirectToDashboard) {
-        shouldRedirectToDashboard = false;
-        try {
-          await completeAccountSetup(session.access_token);
-          await handlePostAuthRedirect();
-        } catch {
+    if (shouldRedirectToDashboard) {
+      shouldRedirectToDashboard = false;
+      try {
+        await completeAccountSetup(session.access_token);
+        if (activeSession === identity) await handlePostAuthRedirect();
+      } catch {
+        if (activeSession === identity) {
           useUserStore.setState({
             error: 'We could not finish setting up your account. Please try signing in again.',
           });

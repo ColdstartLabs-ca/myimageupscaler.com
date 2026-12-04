@@ -1,39 +1,54 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clientEnv } from '@shared/config/env';
+import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 
 const USER_CACHE_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_user_cache`;
 const AUTH_COOKIE_NAMES = ['sb-abc-auth-token', 'sb-abc-auth-token.0', 'sb-test-auth-token'];
 
-const { createClientMock, onAuthStateChangeMock, signInWithPasswordMock, rpcMock } = vi.hoisted(
-  () => {
-    const onAuthStateChange = vi.fn(() => ({
-      data: { subscription: { unsubscribe: vi.fn() } },
-    }));
-    const signInWithPassword = vi
-      .fn()
-      .mockResolvedValue({ data: { user: null, session: null }, error: null });
-    const rpc = vi.fn();
-    const client = {
-      auth: {
-        onAuthStateChange,
-        signInWithPassword,
-        getSession: vi.fn(),
-        signUp: vi.fn(),
-        signOut: vi.fn(),
-        updateUser: vi.fn(),
-        resetPasswordForEmail: vi.fn(),
-      },
-      rpc,
-    };
-    const createClient = vi.fn(() => client);
-    return {
-      createClientMock: createClient,
-      onAuthStateChangeMock: onAuthStateChange,
-      signInWithPasswordMock: signInWithPassword,
-      rpcMock: rpc,
-    };
-  }
-);
+type Listener = (event: AuthChangeEvent, session: Session | null) => void | Promise<void>;
+
+const mocks = vi.hoisted(() => {
+  const onAuthStateChange = vi.fn((_callback: Listener) => ({
+    data: { subscription: { unsubscribe: vi.fn() } },
+  }));
+  const signInWithPassword = vi
+    .fn()
+    .mockResolvedValue({ data: { user: null, session: null }, error: null });
+  const getSession = vi.fn();
+  const client = {
+    auth: {
+      onAuthStateChange,
+      signInWithPassword,
+      getSession,
+      signUp: vi.fn(),
+      signOut: vi.fn(),
+      updateUser: vi.fn(),
+      resetPasswordForEmail: vi.fn(),
+    },
+  };
+  return {
+    createClient: vi.fn(() => client),
+    onAuthStateChange,
+    signInWithPassword,
+    getSession,
+    fetchCurrentUser: vi.fn(),
+    identify: vi.fn(),
+  };
+});
+const {
+  createClient: createClientMock,
+  onAuthStateChange: onAuthStateChangeMock,
+  signInWithPassword: signInWithPasswordMock,
+} = mocks;
+
+vi.mock('@client/utils/current-user', () => ({ fetchCurrentUser: mocks.fetchCurrentUser }));
+vi.mock('@client/utils/loadAnalytics', () => ({
+  loadAnalytics: async () => ({ identify: mocks.identify, reset: vi.fn() }),
+}));
+
+function session(id: string, token = `token-${id}`): Session {
+  return { user: { id, email: `${id}@example.com` }, access_token: token } as Session;
+}
 
 type UserStoreModule = typeof import('@client/store/userStore');
 
@@ -60,6 +75,7 @@ describe('userStore lazy supabase init', () => {
     clearCookies();
     window.history.pushState({}, '', '/');
     vi.mocked(localStorage.getItem).mockReturnValue(null);
+    mocks.fetchCurrentUser.mockReset();
   });
 
   afterEach(() => {
@@ -181,24 +197,140 @@ describe('userStore lazy supabase init', () => {
     expect(createClientMock).toHaveBeenCalledTimes(1);
   });
 
-  it('exposes the rpc path to the lazily created client', async () => {
+  it('dedupes refreshes and sends the token from the auth listener', async () => {
     const { useUserStore, getSupabase } = await importStore();
-    const client = await getSupabase();
-
-    useUserStore.setState({
-      user: {
-        id: 'user-1',
-        email: 'a@b.co',
-        provider: 'email',
-        role: 'user',
-        profile: null,
-        subscription: null,
-      },
+    await getSupabase();
+    const listener = onAuthStateChangeMock.mock.lastCall![0];
+    let resolve!: (value: unknown) => void;
+    mocks.fetchCurrentUser.mockReturnValue(
+      new Promise(settle => {
+        resolve = settle;
+      })
+    );
+    await listener('SIGNED_IN', session('user-1'));
+    const refreshes = [
+      useUserStore.getState().fetchUserData('user-1'),
+      useUserStore.getState().fetchUserData('user-1'),
+    ];
+    resolve({
+      userId: 'user-1',
+      profile: { role: 'admin', subscription_tier: 'pro' },
+      subscription: { price_id: 'price-test' },
     });
-    rpcMock.mockResolvedValue({ data: { profile: null, subscription: null }, error: null });
-    await useUserStore.getState().fetchUserData('user-1');
+    await Promise.all(refreshes);
 
-    expect(client.rpc).toBe(rpcMock);
-    expect(rpcMock).toHaveBeenCalledWith('get_user_data', { target_user_id: 'user-1' });
+    expect(mocks.getSession).not.toHaveBeenCalled();
+    expect(mocks.fetchCurrentUser).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchCurrentUser).toHaveBeenCalledWith('token-user-1', expect.any(AbortSignal));
+    expect(useUserStore.getState().user).toMatchObject({
+      id: 'user-1',
+      role: 'admin',
+      subscription: { price_id: 'price-test' },
+    });
+    expect(localStorage.setItem).toHaveBeenCalledWith(
+      USER_CACHE_KEY,
+      expect.stringContaining('price-test')
+    );
+    expect(mocks.identify).toHaveBeenCalledWith(
+      expect.objectContaining({ subscriptionTier: 'pro' })
+    );
+  });
+
+  it('ignores stale responses after an account switch and after logout', async () => {
+    const { useUserStore, getSupabase } = await importStore();
+    await getSupabase();
+    const listener = onAuthStateChangeMock.mock.lastCall![0];
+    let resolveOld!: (value: unknown) => void;
+    let resolveCurrent!: (value: unknown) => void;
+    mocks.fetchCurrentUser
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveOld = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveCurrent = resolve;
+        })
+      );
+
+    await listener('SIGNED_IN', session('user-1'));
+    const old = useUserStore.getState().fetchUserData('user-1');
+    await listener('SIGNED_IN', session('user-2'));
+    const current = useUserStore.getState().fetchUserData('user-2');
+    expect(mocks.fetchCurrentUser.mock.calls.map(([token]) => token)).toEqual([
+      'token-user-1',
+      'token-user-2',
+    ]);
+
+    resolveOld({ userId: 'user-1', profile: { role: 'admin' }, subscription: null });
+    await old;
+    expect(useUserStore.getState().user).toMatchObject({
+      id: 'user-2',
+      role: 'user',
+      profile: null,
+    });
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    await listener('SIGNED_OUT', null);
+    resolveCurrent({ userId: 'user-2', profile: { role: 'admin' }, subscription: null });
+    await current;
+    expect(useUserStore.getState().user).toBeNull();
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a cached profile on the first live session and rejects a mismatched identity', async () => {
+    const cached = {
+      id: 'user-1',
+      email: 'user-1@example.com',
+      provider: 'email',
+      role: 'user',
+      profile: null,
+      subscription: null,
+    };
+    vi.mocked(localStorage.getItem).mockImplementation(key =>
+      key === USER_CACHE_KEY
+        ? JSON.stringify({ version: 1, timestamp: Date.now(), user: cached })
+        : null
+    );
+    const { useUserStore, getSupabase } = await importStore();
+    await getSupabase();
+    expect(useUserStore.getState().user).toEqual(cached);
+    const listener = onAuthStateChangeMock.mock.lastCall![0];
+    mocks.fetchCurrentUser.mockResolvedValue({
+      userId: 'user-2',
+      profile: { role: 'admin' },
+      subscription: null,
+    });
+    await listener('INITIAL_SESSION', session('user-1'));
+    await useUserStore.getState().fetchUserData('user-1');
+    expect(mocks.fetchCurrentUser).toHaveBeenCalledWith('token-user-1', expect.any(AbortSignal));
+    expect(useUserStore.getState().user).toEqual(cached);
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('retries timed-out reads with the refreshed access token', async () => {
+    const { useUserStore, getSupabase } = await importStore();
+    await getSupabase();
+    const listener = onAuthStateChangeMock.mock.lastCall![0];
+    vi.useFakeTimers();
+    try {
+      mocks.fetchCurrentUser
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockResolvedValueOnce({ userId: 'user-1', profile: null, subscription: null });
+      await listener('SIGNED_IN', session('user-1'));
+      const fetch = useUserStore.getState().fetchUserData('user-1');
+      await listener('TOKEN_REFRESHED', session('user-1', 'fresh-token'));
+      await vi.advanceTimersByTimeAsync(6_000);
+      await fetch;
+      expect(mocks.fetchCurrentUser.mock.calls.map(([token]) => token)).toEqual([
+        'token-user-1',
+        'fresh-token',
+      ]);
+      expect(mocks.fetchCurrentUser.mock.calls[0][1].aborted).toBe(true);
+      expect(useUserStore.getState().lastFetched).toBeTypeOf('number');
+      expect(useUserStore.getState().error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

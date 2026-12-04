@@ -155,7 +155,6 @@ export function getTestHeaders(): Record<string, string> {
  * Call this before navigating to any protected route
  *
  * @deprecated Use setupAuthenticatedStateWithSupabase instead for proper Supabase mocking
- * This function has a known issue where auth endpoints return hardcoded 'test-user-id'
  */
 export async function setupAuthenticatedState(
   page: import('@playwright/test').Page,
@@ -197,6 +196,9 @@ export async function setupAuthenticatedState(
       }),
     });
   });
+
+  const { mockCurrentUser } = await import('./supabase-mock');
+  await mockCurrentUser(page, user);
 }
 
 /**
@@ -205,8 +207,7 @@ export async function setupAuthenticatedState(
  *
  * Sets up:
  * - Auth session with correct user ID
- * - Supabase REST calls (profiles, subscriptions)
- * - Supabase RPC calls (get_user_data)
+ * - Current account API (profile, subscription and credits)
  * - Credit history API
  */
 export async function setupAuthenticatedStateWithSupabase(
@@ -224,18 +225,11 @@ export async function setupAuthenticatedStateWithSupabase(
   await page.setExtraHTTPHeaders(testHeaders);
 
   // Import and use the Supabase mock helpers
-  const {
-    mockSupabaseAuth,
-    mockSupabaseBillingData,
-    mockSupabaseRpc,
-    mockCreditHistory,
-    mockCheckoutEndpoint,
-  } = await import('./supabase-mock');
+  const { mockSupabaseAuth, mockCurrentUser, mockCreditHistory, mockCheckoutEndpoint } =
+    await import('./supabase-mock');
 
-  // Mock all Supabase-related calls
   await mockSupabaseAuth(page, user);
-  await mockSupabaseBillingData(page, user);
-  await mockSupabaseRpc(page, user);
+  await mockCurrentUser(page, user);
   await mockCreditHistory(page, []);
   await mockCheckoutEndpoint(page);
 }

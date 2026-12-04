@@ -49,11 +49,12 @@ async function setupFreeUserMocks(page: import('@playwright/test').Page) {
   });
 
   // Mock user data endpoint — free user (no subscription)
-  await page.route('**/rest/v1/rpc/get_user_data', async route => {
+  await page.route('**/api/me', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        userId: 'test-user-id',
         profile: {
           id: 'test-user-id',
           email: 'test@example.com',

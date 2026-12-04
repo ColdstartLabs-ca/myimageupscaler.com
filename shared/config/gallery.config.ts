@@ -25,8 +25,6 @@ export const GALLERY_LIMITS: Record<GalleryTier, number> = {
  * Storage bucket configuration
  */
 export const GALLERY_STORAGE_CONFIG = {
-  /** Name of the Supabase storage bucket */
-  bucketName: 'saved-images',
   /** Maximum file size in bytes (10MB) */
   maxFileSizeBytes: 10 * 1024 * 1024,
   /** Allowed MIME types for saved images */
@@ -34,15 +32,7 @@ export const GALLERY_STORAGE_CONFIG = {
   /** Path pattern: {user_id}/{filename} */
   pathPattern: '{user_id}/{filename}',
   /** Allowed domains for image URL fetching (SSRF protection) */
-  allowedDomains: [
-    // Replicate CDN
-    'replicate.delivery',
-    'replicate.com',
-    // Our own CDN/storage
-    'supabase.co',
-    // Cloudflare R2 (if used)
-    'r2.cloudflarestorage.com',
-  ] as const,
+  allowedDomains: ['replicate.delivery', 'replicate.com', 'r2.cloudflarestorage.com'] as const,
   /** Fetch timeout in milliseconds (15 seconds) */
   fetchTimeoutMs: 15000,
 } as const;
@@ -64,15 +54,7 @@ export const GALLERY_QUERY_CONFIG = {
  */
 export const GALLERY_FETCH_CONFIG = {
   /** Allowed domains for image URL fetching (SSRF protection) */
-  allowedDomains: [
-    // Replicate CDN
-    'replicate.delivery',
-    'replicate.com',
-    // Our own CDN/storage
-    'supabase.co',
-    // Cloudflare R2 (if used)
-    'r2.cloudflarestorage.com',
-  ] as const,
+  allowedDomains: GALLERY_STORAGE_CONFIG.allowedDomains,
   /** Fetch timeout in milliseconds (15 seconds) */
   fetchTimeoutMs: 15000,
 } as const;

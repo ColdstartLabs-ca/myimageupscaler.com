@@ -69,27 +69,8 @@ async function assertVisibleCredits(
   page: import('@playwright/test').Page,
   expectedCredits: number
 ): Promise<void> {
-  // Look for credits display in various formats
-  const creditsText = expectedCredits.toString();
-
-  // Try multiple selectors for credits display
-  const creditsLocator = page
-    .locator(
-      [
-        // Success page: credits in accent-hover colored div
-        '.text-accent-hover:has-text("' + creditsText + '")',
-        // Billing page: text-2xl in current plan section
-        '.text-2xl:has-text("' + creditsText + '")',
-        // Generic: p with exact text
-        'p:text-is("' + creditsText + '")',
-        // Credits display component
-        '[data-testid="credits-display"]',
-      ].join(', ')
-    )
-    .or(page.getByText(new RegExp(creditsText)))
-    .or(page.getByText(`${creditsText} credits`));
-
-  await expect(creditsLocator.first()).toBeVisible({ timeout: 10000 });
+  const creditsBalance = page.getByText('Credits balance', { exact: true }).locator('..');
+  await expect(creditsBalance.getByText(String(expectedCredits), { exact: true })).toBeVisible();
 }
 
 /**

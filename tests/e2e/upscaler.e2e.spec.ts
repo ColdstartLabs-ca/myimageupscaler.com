@@ -83,13 +83,14 @@ async function setupAuthAndApiMocks(
     });
   });
 
-  // Mock the get_user_data RPC endpoint with credits
-  await page.route('**/rest/v1/rpc/get_user_data**', async route => {
-    console.log('🔐 AUTH MOCK: get_user_data RPC called');
+  // Mock the current account endpoint with credits
+  await page.route('**/api/me', async route => {
+    console.log('🔐 AUTH MOCK: /api/me called');
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        userId: 'test-user-id',
         profile: {
           id: 'test-user-id',
           email: 'test@example.com',

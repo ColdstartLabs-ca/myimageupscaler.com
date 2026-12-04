@@ -61,8 +61,7 @@ export {
 
 // Supabase mocking helpers for E2E tests
 export {
-  mockSupabaseBillingData,
-  mockSupabaseRpc,
+  mockCurrentUser,
   mockSupabaseAuth,
   mockCreditHistory,
   mockSupabaseForUser,
