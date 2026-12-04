@@ -1,4 +1,7 @@
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import {
   activateD1AutoTopUpConsent,
   expireD1AutoTopUpConsent,
@@ -1638,12 +1641,51 @@ export class PaymentHandler {
       }
   }
 
+  private static async refundOwner(
+    database: IAccountDatabase | undefined,
+    customerId: string | null
+  ) {
+    if (database) {
+      const [profiles] = await database.batch([
+        database.prepare('SELECT id FROM profiles WHERE stripe_customer_id = ?').bind(customerId),
+      ]);
+      return profiles.results[0] as { id: string } | undefined;
+    }
+    const { data } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .eq('stripe_customer_id', customerId)
+      .maybeSingle();
+    return data;
+  }
+
+  private static async clawbackD1Refund(userId: string, references: string[], reason: string) {
+    const binding = configuredCreditAuthority<{
+      clawbackCreditGrant(
+        userId: string,
+        reference: string,
+        reason: string
+      ): Promise<{ outcome: 'missing' | 'clawed_back' | 'replayed' }>;
+      flush(): Promise<void>;
+    }>();
+    if (!binding) throw new Error('Credit authority unavailable for Stripe refund');
+    for (const reference of references) {
+      const result = await binding.authority.clawbackCreditGrant(userId, reference, reason);
+      if (result.outcome !== 'missing') {
+        await binding.authority.flush();
+        return;
+      }
+    }
+    throw new Error('Original Stripe credit grant not found for refund');
+  }
+
   /**
    * Handle charge refund - clawback credits from appropriate pool
    * FIXED: Support multiple reference prefixes (invoice_, pi_, session_)
    */
   static async handleChargeRefunded(charge: IStripeChargeExtended): Promise<void> {
-    const customerId = charge.customer;
+    const database = configuredApplicationDatabase('REFUNDS_ON_DO');
+    const customerId = this.getStripeCustomerId(charge.customer);
     const refundAmount = charge.amount_refunded || 0;
 
     if (refundAmount === 0) {
@@ -1651,12 +1693,7 @@ export class PaymentHandler {
       return;
     }
 
-    // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile = await this.refundOwner(database, customerId);
 
     // FIX: Throw error instead of silent return - Stripe will retry
     if (!profile) {
@@ -1670,7 +1707,9 @@ export class PaymentHandler {
 
     const userId = profile.id;
     const invoiceId = charge.invoice;
-    const paymentIntentId = charge.payment_intent as string | null;
+    const expandedIntent = typeof charge.payment_intent === 'object' ? charge.payment_intent : null;
+    const paymentIntentId =
+      typeof charge.payment_intent === 'string' ? charge.payment_intent : expandedIntent?.id;
 
     console.log(`[CHARGE_REFUND] Processing refund for charge ${charge.id}:`, {
       userId,
@@ -1679,14 +1718,12 @@ export class PaymentHandler {
       paymentIntentId,
       timestamp: new Date().toISOString(),
     });
-    await this.recordRetentionRefund(userId, charge.id, refundAmount, invoiceId);
+    if (!database) await this.recordRetentionRefund(userId, charge.id, refundAmount, invoiceId);
 
     if (paymentIntentId) {
       try {
         const paymentIntent =
-          typeof charge.payment_intent === 'object' && charge.payment_intent
-            ? charge.payment_intent
-            : await stripe.paymentIntents.retrieve(paymentIntentId);
+          expandedIntent ?? (await stripe.paymentIntents.retrieve(paymentIntentId));
         const refundEvent =
           paymentIntent.metadata?.auto_top_up === 'true'
             ? 'auto_top_up_refunded'
@@ -1712,6 +1749,20 @@ export class PaymentHandler {
       paymentIntentId ? `pi_${paymentIntentId}` : null,
       `session_${charge.id}`, // Fallback: some old transactions used session ID
     ].filter(Boolean) as string[];
+
+    if (database) {
+      if (paymentIntentId) {
+        const topUp = `auto_top_up:${paymentIntentId}`;
+        if (expandedIntent?.metadata?.auto_top_up === 'true') referenceIds.unshift(topUp);
+        else referenceIds.push(topUp);
+      }
+      await this.clawbackD1Refund(
+        userId,
+        referenceIds,
+        `Refund for charge ${charge.id} (${refundAmount} cents)`
+      );
+      return;
+    }
 
     let clawbackSucceeded = false;
 
@@ -1757,15 +1808,12 @@ export class PaymentHandler {
    * Handle invoice payment refunded - clawback subscription credits
    */
   static async handleInvoicePaymentRefunded(invoice: Stripe.Invoice): Promise<void> {
-    const customerId = invoice.customer as string;
+    const database = configuredApplicationDatabase('REFUNDS_ON_DO');
+    const customerId = this.getStripeCustomerId(invoice.customer);
 
     console.log(`[INVOICE_REFUND] Invoice ${invoice.id} payment refunded`);
 
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile = await this.refundOwner(database, customerId);
 
     // FIX: Throw error instead of silent return - Stripe will retry
     if (!profile) {
@@ -1777,6 +1825,14 @@ export class PaymentHandler {
       throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
     }
 
+    if (database) {
+      await this.clawbackD1Refund(
+        profile.id,
+        [`invoice_${invoice.id}`],
+        `Invoice refund: ${invoice.id}`
+      );
+      return;
+    }
     await this.recordRetentionRefund(profile.id, invoice.id, invoice.amount_paid, invoice.id);
 
     try {

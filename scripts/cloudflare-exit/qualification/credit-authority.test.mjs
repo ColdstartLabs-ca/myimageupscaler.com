@@ -904,6 +904,38 @@ test('credit grants preserve source references, pool balances and durable projec
         { subscription: 5, purchased: 7 }
       );
     }
+    const refundOwner = '79555555-5555-4555-8555-555555555555';
+    const sourceReference = 'auto_top_up:pi_credit_clawback_fixture';
+    await call('importBalances', refundOwner, 10, 0);
+    await call('addPurchasedCredits', refundOwner, 30, sourceReference, 'Fixture automatic top-up');
+    await call('consumeCredits', refundOwner, 20, '79555555-5555-4555-8555-555555555556');
+    assert.deepEqual(await call('clawbackCreditGrant', other, sourceReference, 'Wrong account'), {
+      outcome: 'missing',
+    });
+    const corrections = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        call('clawbackCreditGrant', refundOwner, sourceReference, 'Fixture payment refund')
+      )
+    );
+    assert.equal(corrections.filter(result => result.outcome === 'clawed_back').length, 1);
+    assert.equal(corrections.filter(result => result.outcome === 'replayed').length, 7);
+    await call('flush');
+    assert.deepEqual(
+      await sink
+        .prepare(
+          "SELECT type, amount, reference_id FROM credit_transactions WHERE user_id = ? AND type = 'clawback'"
+        )
+        .bind(refundOwner)
+        .first(),
+      { type: 'clawback', amount: -20, reference_id: sourceReference + '_clawback' }
+    );
+    assert.deepEqual(
+      await sink
+        .prepare('SELECT subscription, purchased FROM credit_balance_projection WHERE user_id = ?')
+        .bind(refundOwner)
+        .first(),
+      { subscription: 0, purchased: 0 }
+    );
   } finally {
     await runtime.dispose();
   }

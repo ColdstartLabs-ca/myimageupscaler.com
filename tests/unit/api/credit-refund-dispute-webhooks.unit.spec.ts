@@ -3,6 +3,14 @@ import { PaymentHandler } from '../../../app/api/webhooks/stripe/handlers/paymen
 import { DisputeHandler } from '../../../app/api/webhooks/stripe/handlers/dispute.handler';
 import Stripe from 'stripe';
 
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
+
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase: vi.fn() }));
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: vi.fn(),
+}));
+
 // Mock dependencies
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
@@ -42,6 +50,8 @@ describe('Credit Refund Webhook Handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(configuredApplicationDatabase).mockReturnValue(undefined);
+    vi.mocked(configuredCreditAuthority).mockReturnValue(undefined);
     consoleSpy = {
       log: vi.spyOn(console, 'log').mockImplementation(() => {}),
       error: vi.spyOn(console, 'error').mockImplementation(() => {}),
@@ -54,6 +64,34 @@ describe('Credit Refund Webhook Handlers', () => {
   });
 
   describe('PaymentHandler.handleChargeRefunded', () => {
+    test('uses the verified D1 owner and durable original reference for an expanded PaymentIntent', async () => {
+      const clawbackCreditGrant = vi.fn().mockResolvedValue({ outcome: 'replayed' });
+      const flush = vi.fn().mockResolvedValue(undefined);
+      const authority = { clawbackCreditGrant, flush };
+      vi.mocked(configuredCreditAuthority).mockReturnValue({ authority, env: {} });
+      const bind = vi.fn();
+      vi.mocked(configuredApplicationDatabase).mockReturnValue({
+        prepare: () => ({ bind }),
+        batch: vi.fn().mockResolvedValue([{ results: [{ id: mockUserId }] }]),
+      });
+      const charge = {
+        id: mockChargeId,
+        customer: { id: mockCustomerId },
+        amount_refunded: 499,
+        payment_intent: { id: mockPaymentIntentId, metadata: { auto_top_up: 'true' } },
+      } as unknown as Stripe.Charge;
+      await PaymentHandler.handleChargeRefunded(charge);
+      expect(bind).toHaveBeenCalledWith(mockCustomerId);
+      expect(clawbackCreditGrant).toHaveBeenCalledWith(
+        mockUserId,
+        `auto_top_up:${mockPaymentIntentId}`,
+        expect.stringContaining(mockChargeId)
+      );
+      expect(flush).toHaveBeenCalledOnce();
+      expect(supabaseAdmin.from).not.toHaveBeenCalled();
+      expect(supabaseAdmin.rpc).not.toHaveBeenCalled();
+    });
+
     test('should clawback credits from subscription pool for invoice-based refunds', async () => {
       // Arrange
       const charge: IStripeChargeExtended = {

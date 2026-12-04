@@ -311,6 +311,61 @@ export class CreditAuthority extends DurableObject {
     return this.#grant('purchase', userId, amount, reference, description);
   }
 
+  async clawbackCreditGrant(userId, reference, reason) {
+    if (
+      !validUserId(userId) ||
+      typeof reference !== 'string' ||
+      !reference.trim() ||
+      reference.length > 255 ||
+      typeof reason !== 'string' ||
+      !reason.trim() ||
+      reason.length > 1000
+    ) {
+      throw new Error('Valid owner, payment reference and reason are required');
+    }
+    const debitReference = reference + '_clawback';
+    const { results: projected } = await this.env.APP_DB.prepare(
+      `SELECT id, type, amount FROM credit_transactions WHERE user_id = ? AND (
+         (reference_id = ? AND type IN ('purchase', 'subscription') AND amount > 0)
+         OR (reference_id = ? AND type = 'clawback')
+       ) LIMIT 129`
+    )
+      .bind(userId, reference, debitReference)
+      .all();
+    if (projected.length > 128) throw new Error('Credit grant requires manual review');
+
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const local = this.storage.sql
+        .exec(
+          `SELECT transaction_id AS id, type, amount FROM credit_ledger WHERE user_id = ? AND (
+           (reference_id = ? AND type IN ('purchase', 'subscription') AND amount > 0)
+           OR (reference_id = ? AND type = 'clawback')
+         )`,
+          userId,
+          reference,
+          debitReference
+        )
+        .toArray();
+      const entries = [...new Map([...projected, ...local].map(row => [row.id, row])).values()];
+      if (entries.some(row => row.type === 'clawback')) return { outcome: 'replayed' };
+      if (!entries.length) return { outcome: 'missing' };
+
+      const amount = entries.reduce((sum, row) => sum + row.amount, 0);
+      const account = this.#account(userId);
+      const [first, second] = entries.some(row => row.type === 'subscription')
+        ? ['subscription', 'purchased']
+        : ['purchased', 'subscription'];
+      const primary = Math.min(account[first], amount);
+      const remaining = Math.min(account[second], amount - primary);
+      account[first] -= primary;
+      account[second] -= remaining;
+      const debit = primary + remaining;
+      this.#recordCreditChange(account, userId, -debit, 'clawback', debitReference, reason);
+      return { outcome: 'clawed_back', debit };
+    });
+  }
+
   checkAndIncrementBatchLimit(userId, limit, windowHours = 1) {
     if (
       !validUserId(userId) ||

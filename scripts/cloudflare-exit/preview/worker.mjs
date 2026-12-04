@@ -119,6 +119,14 @@ globalThis.fetch = async (input, init) => {
         data: { object: { id: 'pi_preview_recovery', metadata: {} } },
       });
     }
+    if (request.method === 'GET' && url.pathname === '/v1/payment_intents/pi_preview_refund_v2') {
+      return Response.json({
+        id: 'pi_preview_refund_v2',
+        customer: 'cus_preview_refund_v2',
+        status: 'succeeded',
+        metadata: {},
+      });
+    }
     const checkoutOwner = '63333333-3333-4333-8333-333333333333';
     const checkoutCustomer = 'cus_preview_checkout_admin';
     const checkoutPrice = 'price_preview_credit_pack_small';
@@ -1032,8 +1040,26 @@ async function replayWebhookFixture(request, env, ctx) {
     const session = event.data?.object;
     const purchaseMode = session?.metadata?.preview_purchase;
     const topUpCheckout = purchaseMode === 'application_top_up';
-    const applicationPurchase = purchaseMode === 'application' || topUpCheckout;
-    if (topUpCheckout) {
+    const refund = session?.metadata?.preview_refund === 'application';
+    const applicationPurchase = purchaseMode === 'application' || topUpCheckout || refund;
+    if (refund) {
+      const charge =
+        event.type === 'charge.refunded' &&
+        session.object === 'charge' &&
+        session.id === 'ch_preview_refund_v2' &&
+        session.customer === 'cus_preview_refund_v2' &&
+        session.payment_intent === 'pi_preview_refund_v2' &&
+        session.amount_refunded === 499;
+      const invoice =
+        event.type === 'invoice.payment_refunded' &&
+        session.object === 'invoice' &&
+        session.id === 'in_preview_refund_v2' &&
+        session.customer === 'cus_preview_invoice_refund_v2' &&
+        session.amount_paid === 900;
+      if ((!charge && !invoice) || Object.keys(session.metadata).length !== 1)
+        throw new Error('Invalid preview refund');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (topUpCheckout) {
       const owner = '63333333-3333-4333-8333-333333333333';
       const customer = 'cus_preview_checkout_admin';
       const version = session.metadata.auto_top_up_consent_version;
