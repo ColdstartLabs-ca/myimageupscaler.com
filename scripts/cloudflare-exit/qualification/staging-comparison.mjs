@@ -89,12 +89,25 @@ try {
       reference: `pi_test_${randomUUID().replaceAll('-', '')}`,
       jobId: randomUUID(),
     }));
-    const results = {};
-    for (const lane of order) {
-      console.error(`Measuring ${lane}, round ${rounds.length + 1}`);
-      results[lane] = await measure(lane, origins[lane], users, cycles);
+    let begin;
+    let warmed = 0;
+    const start = new Promise(resolve => {
+      begin = resolve;
+    });
+    function ready() {
+      if (++warmed === order.length) begin(performance.now() + 100);
+      return start;
     }
-    rounds.push({ order, ...results });
+    console.error(`Measuring round ${rounds.length + 1}: ${order.join(', ')}`);
+    const results = await Promise.allSettled(
+      order.map((lane, slot) => measure(lane, origins[lane], users, cycles, ready, slot))
+    );
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    rounds.push({
+      order,
+      ...Object.fromEntries(order.map((lane, slot) => [lane, results[slot].value])),
+    });
   }
   const comparisons = Object.fromEntries(
     ['doD1', 'd1Only'].map(lane => [
@@ -122,7 +135,7 @@ try {
   await Promise.all([mf.dispose(), control?.close()]);
 }
 
-async function measure(lane, origin, users, cycles) {
+async function measure(lane, origin, users, cycles, ready, slot) {
   const runId = randomUUID();
   const timings = new Map();
   const path = lane === 'd1Only' ? 'option-b' : 'finance';
@@ -146,10 +159,6 @@ async function measure(lane, origin, users, cycles) {
   }
 
   const expected = new Map();
-  for (const userId of users) {
-    assert.equal((await call('seed', { userId, ...sample })).outcome, 'imported');
-    expected.set(`seed:${userId}`, { userId, subscriptionDelta: 3, purchasedDelta: 24 });
-  }
   async function cycle(input, timed) {
     const events = await exerciseFinanceCycle(
       (operation, body) => call(operation, body, timed),
@@ -157,10 +166,21 @@ async function measure(lane, origin, users, cycles) {
     );
     for (const [key, event] of events) expected.set(key, event);
   }
-  for (const input of cycles.slice(0, warmCycles)) await cycle(input, false);
-
-  const started = performance.now();
+  let warmed;
+  try {
+    for (const userId of users) {
+      assert.equal((await call('seed', { userId, ...sample })).outcome, 'imported');
+      expected.set(`seed:${userId}`, { userId, subscriptionDelta: 3, purchasedDelta: 24 });
+    }
+    for (const input of cycles.slice(0, warmCycles)) await cycle(input, false);
+  } finally {
+    warmed = ready();
+  }
+  // Give each backend the same time window with staggered launches to limit queue interference.
+  const slotMs = 300;
+  const started = (await warmed) + slot * slotMs;
   let maxLaunchDelayMs = 0;
+  let maxCycleMs = 0;
   const active = new Map();
   const errors = [];
   for (const [index, input] of cycles.slice(warmCycles).entries()) {
@@ -170,11 +190,16 @@ async function measure(lane, origin, users, cycles) {
     await active.get(input.userId);
     maxLaunchDelayMs = Math.max(maxLaunchDelayMs, performance.now() - target);
     if (errors.length > 0) break;
+    const launched = performance.now();
     active.set(
       input.userId,
-      cycle(input, true).catch(error => {
-        errors.push(error);
-      })
+      cycle(input, true)
+        .catch(error => {
+          errors.push(error);
+        })
+        .finally(() => {
+          maxCycleMs = Math.max(maxCycleMs, performance.now() - launched);
+        })
     );
   }
   await Promise.all(active.values());
@@ -183,6 +208,7 @@ async function measure(lane, origin, users, cycles) {
   const durationMs = Math.max(performance.now() - started, measuredCycles * 1000);
   await sleep(Math.max(0, started + durationMs - performance.now()));
   assert(maxLaunchDelayMs <= 100, `Missed the cycle launch by ${maxLaunchDelayMs} ms`);
+  assert(maxCycleMs + maxLaunchDelayMs <= slotMs, 'Measured lane windows overlapped');
 
   if (lane !== 'postgres') {
     if (lane === 'doD1') {
@@ -228,6 +254,7 @@ async function measure(lane, origin, users, cycles) {
     requestCount,
     requestsPerSecond: (requestCount * 1000) / durationMs,
     maxLaunchDelayMs,
+    maxCycleMs,
     timing: Object.fromEntries(
       [...timings].map(([operation, times]) => {
         assert.equal(times.length, measuredCycles * 2);

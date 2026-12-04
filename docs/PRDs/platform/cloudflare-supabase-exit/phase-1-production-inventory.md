@@ -146,3 +146,7 @@ The comparison on commit `256c2373` ran DO+D1, D1-only and restored PostgreSQL i
 | Clawback  | 0.419 / 1.198 / 0.826 |   2.046 / 1.321 / 1.164 |
 
 DO+D1 missed admission and refund p95 in round 2. D1-only missed every operation in round 1 and three operations in round 2. Both passed round 3. The run verified financial behavior for the workload and did not clear the architecture gate.
+
+A settlement candidate combined the reservation and owner-balance lookups. It passed the Workerd race tests and the three-way ledger checks, but its refund p95 ratios were 0.237×, 4.881× and 1.242×. The candidate was kept out of the branch.
+
+The staggered follow-up ran all three backends in the same 64-second measurement windows. Each hosted-equivalent lane offered eight calls per second, with cycle starts separated by 300 ms. No measured cycle exceeded 27 ms. All 4,608 measured calls passed the same parity assertions. DO+D1 exceeded the threshold for admission in round 2 (1.275×) and refund and clawback in round 3 (1.296× and 1.211×). D1-only exceeded it for admission in every round and for grants, refunds and clawbacks in rounds 2 and 3. These matched windows reduce drift between backends, and the latency gate remains open.
