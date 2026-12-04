@@ -21,9 +21,14 @@ assert.equal(fence.status, 200);
 const { fenced, epoch } = await fence.json();
 assert.equal(fenced, true);
 
-const applicationPurchase = mode === '--application-purchase';
+const discountPurchase = mode === '--discount-purchase';
+const applicationPurchase = mode === '--application-purchase' || discountPurchase;
 const purchase = mode === '--purchase' || applicationPurchase;
-const userId = purchase ? randomUUID() : undefined;
+const userId = discountPurchase
+  ? '65333333-3333-4333-8333-333333333333'
+  : purchase
+    ? randomUUID()
+    : undefined;
 if (purchase) {
   const initialized = await request(
     '/__preview/credit-authority',
@@ -32,6 +37,54 @@ if (purchase) {
   );
   assert.equal(initialized.status, 200);
   await initialized.body?.cancel();
+}
+if (discountPurchase) {
+  async function cookieFor(email) {
+    const login = await request(
+      '/__preview/supabase/auth/v1/token?grant_type=password',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ email, password: 'PreviewOnly2026!' })
+    );
+    assert.equal(login.status, 200);
+    const { access_token } = await login.json();
+    const bridge = await request('/api/auth/bridge', {
+      origin,
+      authorization: 'Bearer ' + access_token,
+    });
+    assert.equal(bridge.status, 204);
+    return bridge.headers
+      .getSetCookie()
+      .map(value => value.split(';')[0])
+      .join('; ');
+  }
+  const [cookie, paidCookie] = await Promise.all([
+    cookieFor('preview-discount@example.test'),
+    cookieFor('preview-admin@example.test'),
+  ]);
+  const endpoint = '/api/engagement-discount/eligibility';
+  assert.equal((await request(endpoint, { origin })).status, 401);
+  assert.equal(
+    (await request(endpoint, { origin: 'https://foreign.example.test', cookie })).status,
+    403
+  );
+  const paid = await request(endpoint, { origin, cookie: paidCookie });
+  assert.equal(paid.status, 200);
+  assert.deepEqual(await paid.json(), { eligible: false, reason: 'not_free_user' });
+  const offers = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      request(endpoint, {
+        origin,
+        cookie: cookie,
+        'x-user-id': '63333333-3333-4333-8333-333333333333',
+      })
+    )
+  );
+  for (const offer of offers) assert.equal(offer.status, 200);
+  const eligible = (await Promise.all(offers.map(offer => offer.json()))).filter(
+    offer => offer.eligible
+  );
+  assert.equal(eligible.length, 1);
+  assert.equal(eligible[0].discountPercent, 20);
 }
 const now = Math.floor(Date.now() / 1000);
 const event = {
@@ -48,7 +101,12 @@ const event = {
         mode: 'payment',
         payment_intent: 'pi_preview_' + randomUUID(),
         metadata: applicationPurchase
-          ? { preview_purchase: 'application', user_id: userId, credits: '6' }
+          ? {
+              preview_purchase: 'application',
+              user_id: userId,
+              credits: '6',
+              ...(discountPurchase && { engagement_discount_applied: 'true' }),
+            }
           : { preview_purchase: 'true', user_id: userId },
       }),
     },

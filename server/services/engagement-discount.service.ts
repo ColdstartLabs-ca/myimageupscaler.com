@@ -10,10 +10,32 @@
  * @see docs/PRDs/revenue/engagement-based-first-purchase-discount.md
  */
 
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 import { ENGAGEMENT_DISCOUNT_CONFIG } from '@shared/config/engagement-discount';
 import type { IEligibilityCheckResponse, IDiscountOffer } from '@shared/types/engagement-discount';
+
+interface IDiscountProfile {
+  subscription_status: string | null;
+  engagement_discount_offered_at: string | null;
+  engagement_discount_expires_at: string | null;
+}
+
+async function readDiscountProfile(database: IAccountDatabase, userId: string) {
+  const [query] = await database.batch([
+    database
+      .prepare(
+        `SELECT subscription_status, engagement_discount_offered_at, engagement_discount_expires_at
+         FROM profiles WHERE id = ?`
+      )
+      .bind(userId),
+  ]);
+  return (query.results[0] as IDiscountProfile | undefined) ?? null;
+}
 
 /**
  * Check if a user is eligible for the engagement discount.
@@ -31,18 +53,16 @@ export async function checkEligibility(userId: string): Promise<IEligibilityChec
     };
   }
 
-  // Fetch user profile to check eligibility
-  const { data: profile, error } = await supabaseAdmin
-    .from('profiles')
-    .select(
-      `
-      subscription_status,
-      engagement_discount_offered_at,
-      engagement_discount_expires_at
-    `
-    )
-    .eq('id', userId)
-    .single();
+  const database = configuredApplicationDatabase('ENGAGEMENT_DISCOUNT_ON_D1');
+  const { data: profile, error } = database
+    ? { data: await readDiscountProfile(database, userId), error: null }
+    : await supabaseAdmin
+        .from('profiles')
+        .select(
+          'subscription_status, engagement_discount_offered_at, engagement_discount_expires_at'
+        )
+        .eq('id', userId)
+        .single();
 
   if (error || !profile) {
     console.error('[EngagementDiscount] Error fetching profile:', error);
@@ -53,7 +73,7 @@ export async function checkEligibility(userId: string): Promise<IEligibilityChec
   }
 
   // Check if user already has a subscription (not a free user)
-  const hasSubscription = ['active', 'trialing'].includes(profile.subscription_status);
+  const hasSubscription = ['active', 'trialing'].includes(profile.subscription_status ?? '');
   if (hasSubscription) {
     return {
       eligible: false,
@@ -95,15 +115,32 @@ export async function offerDiscount(userId: string): Promise<IDiscountOffer | nu
     now.getTime() + ENGAGEMENT_DISCOUNT_CONFIG.offerValidityMinutes * 60 * 1000
   );
 
-  const { data: updatedRows, error } = await supabaseAdmin
-    .from('profiles')
-    .update({
-      engagement_discount_offered_at: now.toISOString(),
-      engagement_discount_expires_at: expiresAt.toISOString(),
-    })
-    .eq('id', userId)
-    .is('engagement_discount_offered_at', null) // Only update if not already set (compare-and-swap)
-    .select('id');
+  const database = configuredApplicationDatabase('ENGAGEMENT_DISCOUNT_ON_D1');
+  const { data: updatedRows, error } = database
+    ? {
+        data: (
+          await database.batch([
+            database
+              .prepare(
+                `UPDATE profiles SET engagement_discount_offered_at = ?, engagement_discount_expires_at = ?
+               WHERE id = ? AND engagement_discount_offered_at IS NULL
+                 AND (subscription_status IS NULL OR subscription_status NOT IN ('active', 'trialing'))
+               RETURNING id`
+              )
+              .bind(now.toISOString(), expiresAt.toISOString(), userId),
+          ])
+        )[0].results,
+        error: null,
+      }
+    : await supabaseAdmin
+        .from('profiles')
+        .update({
+          engagement_discount_offered_at: now.toISOString(),
+          engagement_discount_expires_at: expiresAt.toISOString(),
+        })
+        .eq('id', userId)
+        .is('engagement_discount_offered_at', null)
+        .select('id');
 
   if (error) {
     console.error('[EngagementDiscount] Error offering discount:', error);
@@ -141,11 +178,14 @@ export async function isDiscountValid(userId: string): Promise<{
     return { valid: false, reason: 'not_offered' };
   }
 
-  const { data: profile, error } = await supabaseAdmin
-    .from('profiles')
-    .select('engagement_discount_offered_at, engagement_discount_expires_at')
-    .eq('id', userId)
-    .single();
+  const database = configuredApplicationDatabase('ENGAGEMENT_DISCOUNT_ON_D1');
+  const { data: profile, error } = database
+    ? { data: await readDiscountProfile(database, userId), error: null }
+    : await supabaseAdmin
+        .from('profiles')
+        .select('engagement_discount_offered_at, engagement_discount_expires_at')
+        .eq('id', userId)
+        .single();
 
   if (error || !profile) {
     return { valid: false, reason: 'not_offered' };
@@ -154,6 +194,10 @@ export async function isDiscountValid(userId: string): Promise<{
   // Never offered
   if (!profile.engagement_discount_offered_at) {
     return { valid: false, reason: 'not_offered' };
+  }
+
+  if (database && !profile.engagement_discount_expires_at) {
+    return { valid: false, reason: 'redeemed' };
   }
 
   // Check if expired
@@ -178,6 +222,23 @@ export async function redeemDiscount(userId: string): Promise<{
 }> {
   if (!userId) {
     return { success: false, error: 'No user ID provided' };
+  }
+
+  const database = configuredApplicationDatabase('ENGAGEMENT_DISCOUNT_ON_D1');
+  if (database) {
+    const [redemption] = await database.batch([
+      database
+        .prepare(
+          `UPDATE profiles SET engagement_discount_expires_at = NULL
+           WHERE id = ? AND engagement_discount_offered_at IS NOT NULL
+             AND julianday(engagement_discount_expires_at) >= julianday('now')
+           RETURNING id`
+        )
+        .bind(userId),
+    ]);
+    return redemption.results.length
+      ? { success: true }
+      : { success: false, error: (await isDiscountValid(userId)).reason || 'Discount not valid' };
   }
 
   // Verify discount is still valid before redeeming

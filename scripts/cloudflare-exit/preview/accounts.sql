@@ -87,3 +87,13 @@ INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
 VALUES ('64333333-3333-4333-8333-333333333333', 'Preview password recovery',
         'preview-reset@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
 ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO profiles (id, created_at, updated_at)
+VALUES ('65333333-3333-4333-8333-333333333333', '2026-12-04T04:00:00.000Z',
+        '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+VALUES ('65333333-3333-4333-8333-333333333333', 'Preview engagement discount',
+        'preview-discount@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;

@@ -16,6 +16,7 @@
 import { useEffect, useRef } from 'react';
 import { onAnalyticsEvent, offAnalyticsEvent } from '@client/analytics/analyticsClient';
 import { useEngagementDiscountStore } from '@client/store/engagementDiscountStore';
+import { clientEnv } from '@shared/config/env';
 import { createClient } from '@shared/utils/supabase/client';
 
 // sessionStorage key to enforce once-per-session firing
@@ -87,15 +88,13 @@ export function useUpgradeAbandonmentDetector({
             data: { session },
           } = await supabase.auth.getSession();
 
-          if (!session?.access_token) return;
-          accessToken = session.access_token;
+          if (!session?.access_token && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') return;
+          accessToken = session?.access_token ?? null;
         }
 
         const response = await fetch('/api/engagement-discount/eligibility', {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
+          method: accessToken ? 'GET' : 'POST',
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
         });
 
         if (!response.ok) return;

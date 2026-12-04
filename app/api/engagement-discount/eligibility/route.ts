@@ -16,6 +16,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { checkEligibility, offerDiscount } from '@server/services/engagement-discount.service';
 import { trackServerEvent } from '@server/analytics';
@@ -53,10 +54,17 @@ async function getAuthenticatedUser(request: NextRequest): Promise<string | null
   }
 }
 
-export async function GET(request: NextRequest): Promise<NextResponse<IEligibilityCheckResponse>> {
+async function checkAndOffer(
+  request: NextRequest
+): Promise<NextResponse<IEligibilityCheckResponse>> {
   try {
-    // 1. Authenticate user
-    const userId = await getAuthenticatedUser(request);
+    const database = configuredApplicationDatabase('ENGAGEMENT_DISCOUNT_ON_D1');
+    if (request.method === 'POST' && !database) {
+      return NextResponse.json({ eligible: false }, { status: 404 });
+    }
+    const userId = database
+      ? request.headers.get('x-user-id')
+      : await getAuthenticatedUser(request);
     if (!userId) {
       return NextResponse.json(
         {
@@ -118,3 +126,6 @@ export async function GET(request: NextRequest): Promise<NextResponse<IEligibili
     );
   }
 }
+
+export const GET = checkAndOffer;
+export const POST = checkAndOffer;

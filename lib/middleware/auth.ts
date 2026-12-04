@@ -96,6 +96,7 @@ export async function verifyApiAuth(
         '/api/upscale/failure-observation',
         '/api/gallery',
         '/api/credit-estimate',
+        '/api/engagement-discount/eligibility',
         '/api/users/setup',
         '/api/bg-removal/deduct',
         '/api/analyze-image',

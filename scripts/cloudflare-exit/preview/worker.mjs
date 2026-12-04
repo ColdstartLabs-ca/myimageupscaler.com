@@ -332,6 +332,7 @@ export default {
           '/api/upscale/output',
           '/api/upscale/failure-observation',
           '/api/credit-estimate',
+          '/api/engagement-discount/eligibility',
           '/api/bg-removal/deduct',
           '/api/analyze-image',
         ].includes(path) &&
@@ -460,8 +461,14 @@ async function replayWebhookFixture(request, env, ctx) {
           session.amount_total ||
           session.metadata.credits !== '6' ||
           Object.keys(session.metadata).some(
-            key => !['credits', 'user_id', 'preview_purchase'].includes(key)
-          )
+            key =>
+              !['credits', 'user_id', 'preview_purchase', 'engagement_discount_applied'].includes(
+                key
+              )
+          ) ||
+          (session.metadata.engagement_discount_applied !== undefined &&
+            (session.metadata.engagement_discount_applied !== 'true' ||
+              userId !== '65333333-3333-4333-8333-333333333333'))
         ) {
           throw new Error('Preview application purchase must use a synthetic, no-charge session');
         }
