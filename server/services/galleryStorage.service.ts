@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '../supabase/supabaseAdmin';
 import {
   buildSavedKey,
@@ -327,20 +328,33 @@ export async function listImages(
   // Determine sort direction
   const ascending = sortOrder === 'created_at_asc';
 
-  // Query with count
-  const { data, error, count } = await supabaseAdmin
-    .from('saved_images')
-    .select('*', { count: 'exact' })
-    .eq('user_id', userId)
-    .order('created_at', { ascending })
-    .range(offset, offset + validLimit - 1);
+  const db = configuredApplicationDatabase('GALLERY_READS_ON_D1');
+  let images: IGalleryImage[];
+  let total: number;
+  if (db) {
+    const [rows, count] = await db.batch([
+      db
+        .prepare(
+          `SELECT * FROM saved_images WHERE user_id = ?
+          ORDER BY created_at ${ascending ? 'ASC' : 'DESC'}, id LIMIT ? OFFSET ?`
+        )
+        .bind(userId, validLimit, offset),
+      db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
+    ]);
+    images = rows.results as IGalleryImage[];
+    ({ total } = count.results[0] as { total: number });
+  } else {
+    const { data, error, count } = await supabaseAdmin
+      .from('saved_images')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .order('created_at', { ascending })
+      .range(offset, offset + validLimit - 1);
 
-  if (error) {
-    throw new Error(`Failed to list images: ${error.message}`);
+    if (error) throw new Error(`Failed to list images: ${error.message}`);
+    images = (data as IGalleryImage[]) ?? [];
+    total = count ?? 0;
   }
-
-  const images = (data as IGalleryImage[]) ?? [];
-  const total = count ?? 0;
 
   // Generate signed URLs for each image. One unreadable or unknown backend must
   // not make the whole gallery unavailable, so each row is signed independently
@@ -449,27 +463,46 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
  * @returns Gallery usage stats including count and limit
  */
 export async function getUsage(userId: string, tier?: GalleryTier): Promise<IGalleryStats> {
-  // Get count of user's images
-  const { count, error } = await supabaseAdmin
-    .from('saved_images')
-    .select('*', { count: 'exact', head: true })
-    .eq('user_id', userId);
+  const db = configuredApplicationDatabase('GALLERY_READS_ON_D1');
+  let currentCount: number;
+  let profile: { subscription_status: string | null; subscription_tier: string | null } | null =
+    null;
+  if (db) {
+    const [count, profiles] = await db.batch([
+      db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
+      ...(!tier
+        ? [
+            db
+              .prepare('SELECT subscription_tier, subscription_status FROM profiles WHERE id = ?')
+              .bind(userId),
+          ]
+        : []),
+    ]);
+    currentCount = (count.results[0] as { total: number }).total;
+    profile =
+      (profiles?.results[0] as
+        | { subscription_status: string | null; subscription_tier: string | null }
+        | undefined) ?? null;
+  } else {
+    const { count, error } = await supabaseAdmin
+      .from('saved_images')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', userId);
 
-  if (error) {
-    throw new Error(`Failed to get image count: ${error.message}`);
+    if (error) throw new Error(`Failed to get image count: ${error.message}`);
+    currentCount = count ?? 0;
+    if (!tier) {
+      const { data } = await supabaseAdmin
+        .from('profiles')
+        .select('subscription_tier, subscription_status')
+        .eq('id', userId)
+        .maybeSingle();
+      profile = data;
+    }
   }
 
-  const currentCount = count ?? 0;
-
-  // If tier not provided, fetch from profile
   let userTier = tier;
   if (!userTier) {
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('subscription_tier, subscription_status')
-      .eq('id', userId)
-      .maybeSingle();
-
     // Determine tier based on subscription status
     if (profile?.subscription_status === 'active' || profile?.subscription_status === 'trialing') {
       userTier = (profile.subscription_tier as GalleryTier) || 'hobby';

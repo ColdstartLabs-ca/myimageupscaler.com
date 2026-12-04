@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { buildSavedKey, presignGet, R2_PRIVATE_BUCKET } from '@server/services/r2-storage.service';
 import { resolveGalleryObjectKeys } from '@server/services/gallery-expiry-read.service';
@@ -28,11 +29,33 @@ export async function GET(
     );
 
   try {
-    const { data: image, error } = await supabaseAdmin
-      .from('saved_images')
-      .select('id,user_id,storage_path,storage_backend')
-      .eq('id', id)
-      .maybeSingle();
+    const db = configuredApplicationDatabase('GALLERY_READS_ON_D1');
+    const { data: image, error } = db
+      ? await db
+          .batch([
+            db
+              .prepare(
+                'SELECT id,user_id,storage_path,storage_backend FROM saved_images WHERE id = ?'
+              )
+              .bind(id),
+          ])
+          .then(([result]) => ({
+            data: result.results[0] as
+              | {
+                  id: string;
+                  user_id: string;
+                  storage_path: string;
+                  storage_backend: string;
+                }
+              | undefined,
+            error: null,
+          }))
+          .catch(error => ({ data: undefined, error }))
+      : await supabaseAdmin
+          .from('saved_images')
+          .select('id,user_id,storage_path,storage_backend')
+          .eq('id', id)
+          .maybeSingle();
     if (error)
       return NextResponse.json(
         { error: 'Unable to load image' },

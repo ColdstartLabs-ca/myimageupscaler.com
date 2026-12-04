@@ -83,6 +83,46 @@ const tables = {
       credits_charged: integer.nullable(),
     },
   },
+  saved_images: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      user_id: uuid,
+      storage_path: text,
+      storage_backend: z.enum(['r2', 'supabase']),
+      original_filename: text,
+      file_size_bytes: integer.positive(),
+      width: integer.positive(),
+      height: integer.positive(),
+      model_used: text,
+      processing_mode: z.enum(['upscale', 'enhance', 'both', 'custom']),
+      created_at: timestamp,
+    },
+  },
+  gallery_expiry_backups: {
+    cursorType: 'uuid',
+    key: 'image_id',
+    shape: {
+      image_id: uuid,
+      user_id: uuid,
+      storage_path: text,
+      saved_row: z.record(z.unknown()).transform(value => JSON.stringify(value)),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      size_bytes: z.number().int().positive().safe(),
+      source_etag: text,
+      archive_key: text,
+      archive_etag: text,
+      backup_run_id: text,
+      manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      local_verified_at: timestamp,
+      remote_verified_at: timestamp,
+      registered_at: timestamp,
+      state: z.enum(['ready', 'deleting', 'completed']),
+      attempt_id: uuid.nullable(),
+      started_at: timestamp.nullable(),
+      completed_at: timestamp.nullable(),
+    },
+  },
   free_credit_grants: {
     cursorType: 'uuid',
     shape: {
@@ -102,12 +142,12 @@ const replicationSource = 'public.account_state';
 
 export async function readAccountSnapshotPage(connection, table, afterId = null) {
   if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
-  const { cursorType, shape } = tables[table];
+  const { cursorType, shape, key = 'id' } = tables[table];
   const { rows } = await connection.query(
     `SELECT to_jsonb(source) AS row FROM (
       SELECT ${Object.keys(shape).join(', ')} FROM public.${table}
-      WHERE ($1::${cursorType} IS NULL OR id > $1)
-      ORDER BY id LIMIT ${pageSize}
+      WHERE ($1::${cursorType} IS NULL OR ${key} > $1)
+      ORDER BY ${key} LIMIT ${pageSize}
     ) source`,
     [afterId]
   );
@@ -116,19 +156,21 @@ export async function readAccountSnapshotPage(connection, table, afterId = null)
 
 export async function importAccountSnapshotPage(db, table, rows) {
   if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
-  const { shape } = tables[table];
+  const { shape, key = 'id' } = tables[table];
   const parsed = z.array(z.object(shape)).min(1).max(pageSize).safeParse(rows);
   if (!parsed.success) throw new Error('Invalid account snapshot page for ' + table);
-  if (new Set(parsed.data.map(({ id }) => id)).size !== parsed.data.length) {
+  if (new Set(parsed.data.map(row => row[key])).size !== parsed.data.length) {
     throw new Error('Repeated source account snapshot identifier');
   }
   const columns = Object.keys(shape);
-  const matches = columns.slice(1).map(column => `${table}.${column} IS excluded.${column}`);
+  const matches = columns
+    .filter(column => column !== key)
+    .map(column => `${table}.${column} IS excluded.${column}`);
   // A non-identical repeat violates the existing ID constraint and rolls back the batch.
   const insert = `INSERT INTO ${table} (${columns.join(', ')})
     VALUES (${columns.map(() => '?').join(', ')})
-    ON CONFLICT(id) DO UPDATE SET id = CASE WHEN ${matches.join(' AND ')}
-      THEN excluded.id ELSE NULL END`;
+    ON CONFLICT(${key}) DO UPDATE SET ${key} = CASE WHEN ${matches.join(' AND ')}
+      THEN excluded.${key} ELSE NULL END`;
   await db.batch(
     parsed.data.map(row => db.prepare(insert).bind(...columns.map(column => row[column])))
   );
@@ -141,11 +183,11 @@ export function decodeAccountTransaction(transaction) {
     if (change.schema !== 'public' || !Object.hasOwn(tables, table)) {
       throw new Error('Unexpected account replication source');
     }
-    const keyIndex = change.oldkeys?.keynames.indexOf('id');
+    const { shape, key = 'id' } = tables[table];
+    const keyIndex = change.oldkeys?.keynames.indexOf(key);
     const previousId = keyIndex >= 0 ? change.oldkeys.keyvalues[keyIndex] : undefined;
-    const { shape } = tables[table];
     if (change.kind === 'delete') {
-      const id = shape.id.parse(previousId);
+      const id = shape[key].parse(previousId);
       return { table, kind: 'delete', id };
     }
     if (change.kind !== 'insert' && change.kind !== 'update') {
@@ -164,7 +206,7 @@ export function decodeAccountTransaction(transaction) {
       })
     );
     z.object(shape).parse(row);
-    if (previousId !== undefined && previousId !== row.id) {
+    if (previousId !== undefined && previousId !== row[key]) {
       throw new Error('Account WAL source ID changed');
     }
     return { table, kind: 'upsert', row };
@@ -175,11 +217,11 @@ export function applyAccountBatch(db, batch) {
   return applyPostgresBatch(db, replicationSource, batch, (database, change, previous) => {
     const { table } = change;
     if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
-    const { shape } = tables[table];
+    const { shape, key = 'id' } = tables[table];
     if (change.kind === 'delete') {
       return database
-        .prepare(`DELETE FROM ${table} WHERE id = ? AND ${atCheckpoint}`)
-        .bind(shape.id.parse(change.id), replicationSource, previous);
+        .prepare(`DELETE FROM ${table} WHERE ${key} = ? AND ${atCheckpoint}`)
+        .bind(shape[key].parse(change.id), replicationSource, previous);
     }
     if (change.kind !== 'upsert') throw new Error('Unsupported account replication operation');
     const row = z.object(shape).parse(change.row);
@@ -188,8 +230,8 @@ export function applyAccountBatch(db, batch) {
       .prepare(
         `INSERT INTO ${table} (${columns.join(', ')})
       SELECT ${columns.map(() => '?').join(', ')} WHERE ${atCheckpoint}
-      ON CONFLICT(id) DO UPDATE SET ${columns
-        .slice(1)
+      ON CONFLICT(${key}) DO UPDATE SET ${columns
+        .filter(column => column !== key)
         .map(column => column + ' = excluded.' + column)
         .join(', ')}`
       )

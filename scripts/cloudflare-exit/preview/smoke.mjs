@@ -138,6 +138,28 @@ try {
   assert.ok(destination.searchParams.has('signature'));
   assert.equal((await fetchPreview('/pt/dashboard', { redirect: 'manual' })).status, 307);
   assert.equal((await fetchPreview('/pt/dashboard', nativeOnly)).status, 200);
+  const archivedId = 'aaaabbbb-cccc-4ddd-8eee-eeeeeeeeeeee';
+  const listPath = '/api/gallery?page_size=1';
+  const list = await fetchPreview(listPath, nativeOnly);
+  assert.equal(list.status, 200);
+  assert.equal(list.headers.get('cache-control'), 'private, no-store');
+  const { data: gallery, usage } = await list.json();
+  assert.equal(gallery.total, 2);
+  assert.equal(gallery.has_more, true);
+  assert.equal(gallery.images[0].id, archivedId);
+  assert.equal(usage.current_count, 2);
+  const secondPage = await fetchPreview(listPath + '&page=2', nativeOnly);
+  assert.equal((await secondPage.json()).data.images[0].id, image.split('/').at(-1));
+  const denied = await fetchPreview(listPath, {
+    headers: { ...auth(other), 'X-User-Id': owner.user.id },
+  });
+  assert.deepEqual((await denied.json()).data.images, []);
+  const archivedThumbnail = await fetchPreview('/api/gallery/thumb/' + archivedId, nativeOnly);
+  assert.equal(archivedThumbnail.status, 200);
+  assert.deepEqual(
+    Buffer.from(await archivedThumbnail.arrayBuffer()),
+    await readFile(new URL('../../../public/before-after/women-after.webp', import.meta.url))
+  );
   const nativeThumbnail = await fetchPreview(image, nativeOnly);
   assert.equal(nativeThumbnail.status, 200);
   assert.deepEqual(
@@ -154,6 +176,23 @@ try {
       timeout: 10000,
     });
     assert.match(continuation.url(), /\/dashboard$/);
+    await continuation.goto(origin + '/dashboard/gallery');
+    await continuation.waitForFunction(() =>
+      ['archived-only.webp', 'gallery.webp'].every(filename =>
+        [...document.images].some(image => image.alt === filename && image.naturalWidth > 0)
+      )
+    );
+    const archivedCard = continuation.getByTestId('gallery-image-card').filter({
+      has: continuation.getByAltText('archived-only.webp'),
+    });
+    const savedDownload = continuation.waitForEvent('download');
+    await archivedCard.getByTitle('Download', { exact: true }).click();
+    const file = await savedDownload;
+    assert.equal(file.suggestedFilename(), 'archived-only.webp');
+    assert.deepEqual(
+      await readFile(await file.path()),
+      await readFile(new URL('../../../public/before-after/women-after.webp', import.meta.url))
+    );
     assert.equal(
       (await nativeBrowser.cookies()).some(cookie => /sb-.*-auth-token/.test(cookie.name)),
       false

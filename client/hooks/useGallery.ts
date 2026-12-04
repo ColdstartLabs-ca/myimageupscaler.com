@@ -3,6 +3,7 @@
 import { useState, useCallback } from 'react';
 import { useToastStore } from '@client/store/toastStore';
 import { analytics } from '@client/analytics/analyticsClient';
+import { clientEnv } from '@shared/config/env';
 import { createClient } from '@shared/utils/supabase/client';
 import { GALLERY_QUERY_CONFIG, GALLERY_STORAGE_CONFIG } from '@shared/config/gallery.config';
 import type {
@@ -88,7 +89,7 @@ const GALLERY_WEBP_CONFIG = {
   quality: 0.82,
 };
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+async function getAuthHeaders(allowNative = false): Promise<Record<string, string>> {
   const supabase = createClient();
   const {
     data: { session },
@@ -105,6 +106,8 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
         Authorization: 'Bearer fake-test-token',
       };
     }
+
+    if (allowNative && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true') return {};
 
     throw new Error('Authentication required');
   }
@@ -278,7 +281,7 @@ export function useGallery(): IUseGalleryReturn {
 
     try {
       const response = await fetch('/api/gallery?page_size=1', {
-        headers: await getAuthHeaders(),
+        headers: await getAuthHeaders(true),
       });
       if (!response.ok) {
         const data = (await response.json().catch(() => null)) as ApiErrorBody | null;
@@ -314,7 +317,7 @@ export function useGallery(): IUseGalleryReturn {
         });
 
         const response = await fetch(`/api/gallery?${params.toString()}`, {
-          headers: await getAuthHeaders(),
+          headers: await getAuthHeaders(true),
         });
         const data = (await response.json()) as ApiErrorBody & {
           success?: boolean;

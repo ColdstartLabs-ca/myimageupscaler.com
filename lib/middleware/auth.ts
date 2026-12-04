@@ -59,7 +59,8 @@ export async function verifyApiAuth(
   const authHeader = req.headers.get('Authorization');
   const pathname = req.nextUrl.pathname;
   const nativeRead =
-    req.method === 'GET' && ['/api/me', '/api/upscale', '/api/credits/history'].includes(pathname);
+    req.method === 'GET' &&
+    ['/api/me', '/api/upscale', '/api/credits/history', '/api/gallery'].includes(pathname);
   const nativeMutation =
     req.method === 'POST' &&
     [

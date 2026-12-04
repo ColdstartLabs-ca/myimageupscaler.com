@@ -19,11 +19,14 @@ import { NextRequest } from 'next/server';
 
 const h = vi.hoisted(() => ({
   supabaseFrom: vi.fn(),
+  cloudflare: vi.fn(),
   storageFrom: vi.fn(),
   createSignedUrl: vi.fn(),
   presignGet: vi.fn(),
   buildSavedKey: vi.fn((storagePath: string) => `saved/${storagePath}`),
 }));
+
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: h.cloudflare }));
 
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: { from: h.supabaseFrom, storage: { from: h.storageFrom } },
@@ -104,6 +107,7 @@ function imageResponse(contentType = 'image/webp', bytes = [1, 2, 3]) {
 describe('GET /api/gallery/thumb/[id]', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    h.cloudflare.mockReturnValue(undefined);
     setSupabase(null);
     h.presignGet.mockResolvedValue(SIGNED_URL);
     h.createSignedUrl.mockResolvedValue({
@@ -334,6 +338,45 @@ describe('GET /api/gallery/thumb/[id]', () => {
       3600
     );
     expect(res.status).toBe(200);
+  });
+
+  test('loads the owned image and its archive proof from D1 when selected', async () => {
+    const sha = 'a'.repeat(64);
+    const archiveKey = `archive/gallery/${VALID_ID}/${sha}`;
+    const batch = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          results: [
+            { id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH, storage_backend: 'r2' },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          results: [
+            {
+              image_id: VALID_ID,
+              user_id: 'user-1',
+              storage_path: STORAGE_PATH,
+              sha256: sha,
+              archive_key: archiveKey,
+            },
+          ],
+        },
+      ]);
+    const prepare = vi.fn((sql: string) => ({
+      bind: (...values: unknown[]) => ({ sql, values }),
+    }));
+    h.cloudflare.mockReturnValue({ env: { GALLERY_READS_ON_D1: '1', APP_DB: { batch, prepare } } });
+    const response = await GET(request('user-1'), ctx());
+    expect(response.status).toBe(200);
+    expect(h.supabaseFrom).not.toHaveBeenCalled();
+    expect(batch.mock.calls[1]?.[0][0]).toEqual({
+      sql: expect.stringMatching(/WHERE user_id = \?/),
+      values: ['user-1', JSON.stringify([VALID_ID])],
+    });
+    expect(h.presignGet).toHaveBeenCalledWith('miu-private', archiveKey, 3600);
   });
 
   test('checks ownership before any archive lookup or signing', async () => {

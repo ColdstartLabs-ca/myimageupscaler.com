@@ -89,12 +89,25 @@ globalThis.fetch = async (input, init) => {
     );
   }
   if (url.hostname === fixtureR2 || url.hostname === fixtureDelivery) {
-    const fixturePath =
-      url.hostname === fixtureR2 ? '/miu-private/saved/preview/gallery.webp' : '/synthetic.webp';
-    if (url.pathname !== fixturePath || (init?.method ?? 'GET') !== 'GET') {
+    const key =
+      url.hostname === fixtureR2
+        ? url.pathname.slice('/miu-private/'.length)
+        : 'saved/preview/gallery.webp';
+    const isPrivateFixture =
+      url.hostname === fixtureR2 &&
+      url.pathname.startsWith('/miu-private/') &&
+      (key === 'saved/preview/gallery.webp' ||
+        /^archive\/gallery\/[a-f0-9-]{36}\/[a-f0-9]{64}$/.test(key));
+    if (
+      !(
+        isPrivateFixture ||
+        (url.hostname === fixtureDelivery && url.pathname === '/synthetic.webp')
+      ) ||
+      (init?.method ?? 'GET') !== 'GET'
+    ) {
       return new Response(null, { status: 404 });
     }
-    const object = await env.PREVIEW_R2.get('saved/preview/gallery.webp');
+    const object = await env.PREVIEW_R2.get(key);
     if (!object) return new Response(null, { status: 404 });
     const headers = new Headers({ 'content-length': String(object.size) });
     object.writeHttpMetadata(headers);
@@ -208,6 +221,16 @@ export default {
         response = (await control.status()).fenced
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
+      } else if (path === '/api/gallery' && request.method === 'GET') {
+        response = await application.fetch(request, env, ctx);
+        if (response.ok) {
+          const gallery = await response.json();
+          // The private thumbnail handler returns full fixture bytes on this Worker.
+          for (const image of gallery.data.images) image.signed_url = image.thumbnail_signed_url;
+          const headers = new Headers(response.headers);
+          headers.delete('content-length');
+          response = Response.json(gallery, { headers });
+        }
       } else if (path === '/api/upscale/upload' && request.method === 'POST') {
         const original = request.clone();
         response = await application.fetch(request, env, ctx);

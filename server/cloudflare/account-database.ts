@@ -9,7 +9,11 @@ export interface IAccountDatabase {
   batch(statements: IAccountStatement[]): Promise<{ results: unknown[] }[]>;
 }
 
-type ApplicationDatabaseFlag = 'ACCOUNT_READS_ON_D1' | 'PROCESSING_JOBS_ON_D1' | 'APP_HEALTH_ON_D1';
+type ApplicationDatabaseFlag =
+  | 'ACCOUNT_READS_ON_D1'
+  | 'PROCESSING_JOBS_ON_D1'
+  | 'APP_HEALTH_ON_D1'
+  | 'GALLERY_READS_ON_D1';
 
 export function configuredApplicationDatabase(
   feature: ApplicationDatabaseFlag

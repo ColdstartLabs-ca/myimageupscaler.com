@@ -7,6 +7,7 @@ import {
   applyAccountBatch,
   decodeAccountTransaction,
   importAccountSnapshotPage,
+  readAccountSnapshotPage,
 } from '../account-snapshot.mjs';
 
 test('account snapshot preserves roles and scheduled subscription changes and rejects drift atomically', async () => {
@@ -21,6 +22,7 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '0005_account_reads',
       '0018_free_credit_grant_decisions',
       '0019_processing_jobs',
+      '0021_gallery_reads',
     ]) {
       const schema = await readFile(
         new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
@@ -148,6 +150,62 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       },
     ]);
 
+    const image = {
+      id: randomUUID(),
+      user_id: id,
+      storage_path: id + '/fixture.webp',
+      storage_backend: 'r2',
+      original_filename: 'fixture.webp',
+      file_size_bytes: 83214,
+      width: 1200,
+      height: 810,
+      model_used: 'real-esrgan',
+      processing_mode: 'upscale',
+      created_at: at,
+    };
+    const sha = 'a'.repeat(64);
+    const backup = {
+      image_id: image.id,
+      user_id: id,
+      storage_path: image.storage_path,
+      saved_row: image,
+      sha256: sha,
+      size_bytes: image.file_size_bytes,
+      source_etag: '"source"',
+      archive_key: `archive/gallery/${image.id}/${sha}`,
+      archive_etag: '"archive"',
+      backup_run_id: 'synthetic',
+      manifest_sha256: 'b'.repeat(64),
+      local_verified_at: at,
+      remote_verified_at: at,
+      registered_at: at,
+      state: 'ready',
+      attempt_id: null,
+      started_at: null,
+      completed_at: null,
+    };
+    const reader = {
+      async query(sql, values) {
+        assert.match(sql, /OR image_id > \$1/);
+        assert.match(sql, /ORDER BY image_id LIMIT/);
+        assert.deepEqual(values, [image.id]);
+        return { rows: [] };
+      },
+    };
+    assert.deepEqual(await readAccountSnapshotPage(reader, 'gallery_expiry_backups', image.id), []);
+    await importAccountSnapshotPage(db, 'saved_images', [image]);
+    await importAccountSnapshotPage(db, 'gallery_expiry_backups', [backup]);
+    await importAccountSnapshotPage(db, 'gallery_expiry_backups', [backup]);
+    assert.equal(
+      await db.prepare('SELECT archive_key FROM gallery_expiry_backups').first('archive_key'),
+      backup.archive_key
+    );
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'gallery_expiry_backups', [
+        { ...backup, archive_key: 'archive/gallery/incorrect' },
+      ])
+    );
+
     await db
       .prepare(
         'CREATE TABLE migration_checkpoints (source TEXT PRIMARY KEY, position TEXT, batch_digest TEXT)'
@@ -193,6 +251,31 @@ test('account snapshot preserves roles and scheduled subscription changes and re
         },
       ],
     });
+    changes.push(
+      ...decodeAccountTransaction({
+        change: [
+          {
+            schema: 'public',
+            table: 'saved_images',
+            kind: 'delete',
+            oldkeys: { keynames: ['id'], keyvalues: [image.id] },
+          },
+          {
+            schema: 'public',
+            table: 'gallery_expiry_backups',
+            kind: 'update',
+            columnnames: Object.keys(backup),
+            columnvalues: Object.values({
+              ...backup,
+              saved_row: JSON.stringify(image),
+              state: 'completed',
+            }),
+            columntypes: Object.keys(backup).map(key => (key === 'saved_row' ? 'jsonb' : 'text')),
+            oldkeys: { keynames: ['image_id'], keyvalues: [image.id] },
+          },
+        ],
+      })
+    );
     assert.equal(Object.hasOwn(changes[0].row, 'signup_ip'), false);
     const batch = { previousPosition: '0/0', position: '0/C0', changes };
     assert.equal(await applyAccountBatch(db, batch), 'applied');
@@ -203,6 +286,11 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '2026-12-04T02:00:00.123456Z'
     );
     assert.equal(await db.prepare('SELECT count(*) AS n FROM subscriptions').first('n'), 0);
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM saved_images').first('n'), 0);
+    assert.equal(
+      await db.prepare('SELECT state FROM gallery_expiry_backups').first('state'),
+      'completed'
+    );
     assert.equal(
       await db
         .prepare("SELECT json_extract(settings, '$.source') AS source FROM processing_jobs")

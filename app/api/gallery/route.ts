@@ -68,10 +68,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       pageSize: url.searchParams.get('page_size')
         ? parseInt(url.searchParams.get('page_size')!, 10)
         : undefined,
-      sortOrder: url.searchParams.get('sort_order') as
-        | 'created_at_desc'
-        | 'created_at_asc'
-        | undefined,
+      sortOrder: url.searchParams.get('sort_order') ?? undefined,
     };
 
     const validatedQuery = galleryListQuerySchema.parse(queryParams);
@@ -95,7 +92,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       usage,
     };
 
-    return NextResponse.json(response);
+    return NextResponse.json(response, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     // Handle validation errors
     if (error instanceof ZodError) {
