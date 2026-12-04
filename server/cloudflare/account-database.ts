@@ -1,4 +1,5 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
+import type { ICurrentUserResponse } from '@shared/types/current-user';
 
 interface IAccountStatement {
   bind(...values: (string | number | null)[]): IAccountStatement;
@@ -12,6 +13,7 @@ export interface IAccountDatabase {
 type ApplicationDatabaseFlag =
   | 'ACCOUNT_READS_ON_D1'
   | 'SUBSCRIPTION_MANAGEMENT_ON_D1'
+  | 'SUBSCRIPTION_EXPIRATION_ON_D1'
   | 'ACCOUNT_SETUP_ON_D1'
   | 'ADMIN_CREDIT_WRITES_ON_DO'
   | 'PAYMENT_RECOVERY_ON_D1'
@@ -47,4 +49,26 @@ export function configuredApplicationDatabase(
 
 export function configuredAccountDatabase(): IAccountDatabase | undefined {
   return configuredApplicationDatabase('ACCOUNT_READS_ON_D1');
+}
+
+export function accountProfileStatement(db: IAccountDatabase, userId: string): IAccountStatement {
+  return db
+    .prepare(
+      `SELECT p.id, p.stripe_customer_id, b.subscription AS subscription_credits_balance,
+       b.purchased AS purchased_credits_balance, p.subscription_status, p.subscription_tier,
+       p.role, p.created_at, p.updated_at
+       FROM profiles p LEFT JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
+    )
+    .bind(userId);
+}
+
+export function accountProfile(results: unknown[]): ICurrentUserResponse['profile'] {
+  const profile = (results[0] ?? null) as ICurrentUserResponse['profile'];
+  if (
+    profile &&
+    (profile.subscription_credits_balance == null || profile.purchased_credits_balance == null)
+  ) {
+    throw new Error('Account credit projection is unavailable');
+  }
+  return profile;
 }

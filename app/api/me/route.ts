@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  accountProfile,
+  accountProfileStatement,
   configuredAccountDatabase,
   type IAccountDatabase,
 } from '@server/cloudflare/account-database';
@@ -25,14 +27,7 @@ async function readCloudflareAccount(
   userId: string
 ): Promise<ICurrentUserResponse> {
   const [profiles, subscriptions] = await db.batch([
-    db
-      .prepare(
-        `SELECT p.id, p.stripe_customer_id, b.subscription AS subscription_credits_balance,
-        b.purchased AS purchased_credits_balance, p.subscription_status, p.subscription_tier,
-        p.role, p.created_at, p.updated_at
-       FROM profiles p LEFT JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
-      )
-      .bind(userId),
+    accountProfileStatement(db, userId),
     db
       .prepare(
         `SELECT ${subscriptionFields}, ${scheduledChangeFields}
@@ -41,17 +36,10 @@ async function readCloudflareAccount(
       )
       .bind(userId),
   ]);
-  const profile = (profiles.results[0] ?? null) as ICurrentUserResponse['profile'];
-  if (
-    profile &&
-    (profile.subscription_credits_balance == null || profile.purchased_credits_balance == null)
-  ) {
-    throw new Error('Account credit projection is unavailable');
-  }
   const subscription = subscriptions.results[0] as D1Subscription | undefined;
   return {
     userId,
-    profile,
+    profile: accountProfile(profiles.results),
     subscription: subscription
       ? { ...subscription, cancel_at_period_end: subscription.cancel_at_period_end === 1 }
       : null,

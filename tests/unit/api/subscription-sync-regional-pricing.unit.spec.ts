@@ -51,6 +51,7 @@ vi.mock('dayjs', () => {
 
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getPlanForPriceId } from '@shared/config/stripe';
+import { stripe } from '@server/stripe/config';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
 
 const MockedGetPlanForPriceId = getPlanForPriceId as ReturnType<typeof vi.fn>;
@@ -110,6 +111,18 @@ describe('syncSubscriptionFromStripe — regional pricing fallback', () => {
 
   afterEach(() => {
     Object.values(consoleSpy).forEach(spy => spy.mockRestore());
+  });
+
+  test('uses Stripe subscription item periods without re-fetching the same subscription', async () => {
+    MockedGetPlanForPriceId.mockReturnValue(mockPlan);
+    const { current_period_start, current_period_end, ...subscription } =
+      makeSubscription(BASE_PRICE_ID);
+    Object.assign(subscription.items.data[0], { current_period_start, current_period_end });
+
+    await syncSubscriptionFromStripe('user_123', subscription);
+
+    expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+    expect(MockedSupabaseAdmin.from).toHaveBeenCalledWith('subscriptions');
   });
 
   test('syncs normally when raw price ID resolves directly', async () => {

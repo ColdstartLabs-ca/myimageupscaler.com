@@ -78,6 +78,7 @@ export async function verifyApiAuth(
     req.method === 'GET' &&
     ([
       '/api/me',
+      '/api/protected/example',
       '/api/upscale',
       '/api/credits/history',
       '/api/email/preferences',
@@ -92,6 +93,8 @@ export async function verifyApiAuth(
     (req.method === 'POST' &&
       [
         '/api/upscale',
+        '/api/email/send',
+        '/api/protected/example',
         '/api/upscale/output',
         '/api/upscale/upload',
         '/api/upscale/failure-observation',
@@ -109,7 +112,8 @@ export async function verifyApiAuth(
         '/api/analytics/event',
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
-    (req.method === 'PATCH' && pathname === '/api/email/preferences');
+    (req.method === 'PATCH' && pathname === '/api/email/preferences') ||
+    (['PATCH', 'DELETE'].includes(req.method) && pathname === '/api/protected/example');
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
     try {
       const user = await getRequestNativeUser(req);

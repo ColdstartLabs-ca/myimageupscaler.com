@@ -81,6 +81,43 @@ globalThis.fetch = async (input, init) => {
         });
       }
     }
+    if (request.method === 'GET') {
+      const id = url.pathname.split('/').at(-1);
+      if (url.pathname === '/v1/subscriptions/sub_preview_expiration_missing') {
+        return Response.json(
+          {
+            error: {
+              type: 'invalid_request_error',
+              code: 'resource_missing',
+              message: 'No such subscription',
+            },
+          },
+          { status: 404 }
+        );
+      }
+      if (
+        id &&
+        ['renewed', 'wrong_customer'].some(
+          state => url.pathname === '/v1/subscriptions/sub_preview_expiration_' + state
+        )
+      ) {
+        return Response.json({
+          id,
+          customer: 'cus_preview_expiration_renewed',
+          status: 'active',
+          cancel_at_period_end: false,
+          items: {
+            data: [
+              {
+                current_period_start: 1_800_000_000,
+                current_period_end: 1_802_592_000,
+                price: { id: 'price_preview_pro_monthly' },
+              },
+            ],
+          },
+        });
+      }
+    }
     const subscriptionId = 'sub_preview_plan_change';
     const scheduleId = 'sub_sched_preview_plan_change';
     const currentPrice = 'price_preview_pro_monthly';
@@ -91,9 +128,16 @@ globalThis.fetch = async (input, init) => {
         id: subscriptionId,
         status: 'active',
         schedule: scheduleId,
-        current_period_start: endsAt - 2_592_000,
-        current_period_end: endsAt,
-        items: { data: [{ id: 'si_preview_plan_change', price: { id: currentPrice } }] },
+        items: {
+          data: [
+            {
+              id: 'si_preview_plan_change',
+              price: { id: currentPrice },
+              current_period_start: endsAt - 2_592_000,
+              current_period_end: endsAt,
+            },
+          ],
+        },
       });
     }
     const schedulePath = '/v1/subscription_schedules/' + scheduleId;
@@ -272,6 +316,7 @@ globalThis.fetch = async (input, init) => {
         'preview-lifecycle@example.test',
         'preview-scheduler-recovery@example.test',
         'preview-gallery-warning@example.test',
+        'preview-admin-mail@example.test',
       ].includes(to)
     ) {
       if (typeof html !== 'string' || !html || typeof subject !== 'string' || !subject) {
@@ -580,6 +625,7 @@ export default {
           '/api/cron/database-retention',
           '/api/cron/upscale-completion-health',
           '/api/cron/refresh-3kings-sitemap',
+          '/api/cron/check-expirations',
         ].includes(path) &&
         request.method === 'POST'
       ) {
@@ -623,6 +669,15 @@ export default {
         (path === '/api/email/preferences' && request.method === 'PATCH')
       ) {
         response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/email/send' && request.method === 'POST') {
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response =
+          body?.to === 'preview-admin-mail@example.test'
+            ? await application.fetch(request, env, ctx)
+            : new Response(null, { status: 400 });
       } else if (path === '/api/geo' && url.searchParams.get('__preview_country') === 'BR') {
         if (!isPreviewOperator(request, env)) {
           response = new Response(null, { status: 401 });

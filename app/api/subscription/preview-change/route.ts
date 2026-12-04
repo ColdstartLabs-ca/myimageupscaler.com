@@ -4,6 +4,7 @@ import { readD1ActiveSubscription } from '@server/cloudflare/subscription-manage
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { stripe } from '@server/stripe';
+import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 import { getPlanForPriceId, assertKnownPriceId } from '@shared/config/stripe';
@@ -390,12 +391,7 @@ export async function POST(request: NextRequest) {
 
         // For downgrades: no proration, just get the period end date
         if (isDowngradeChange) {
-          const subscriptionUnknown = subscription as unknown as {
-            current_period_start?: number;
-            current_period_end?: number;
-          };
-          const periodStart = subscriptionUnknown.current_period_start;
-          const periodEnd = subscriptionUnknown.current_period_end;
+          const { start: periodStart, end: periodEnd } = readStripeSubscriptionPeriod(subscription);
 
           const periodStartISO = periodStart
             ? dayjs.unix(periodStart).toISOString()

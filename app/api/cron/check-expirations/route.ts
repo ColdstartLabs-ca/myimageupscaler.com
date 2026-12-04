@@ -1,3 +1,11 @@
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import {
+  findD1ExpiredSubscriptions,
+  refreshD1ExpiredSubscription,
+} from '@server/cloudflare/subscription-expiration';
 /**
  * Cron Endpoint: Check Expired Subscriptions
  *
@@ -28,7 +36,7 @@ import {
 export async function POST(request: NextRequest): Promise<NextResponse> {
   // Verify cron secret for authentication
   const cronSecret = request.headers.get('x-cron-secret');
-  if (cronSecret !== serverEnv.CRON_SECRET) {
+  if (!serverEnv.CRON_SECRET || cronSecret !== serverEnv.CRON_SECRET) {
     console.error('Unauthorized cron request - invalid CRON_SECRET');
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -36,11 +44,43 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   console.log('[CRON] Starting expiration check...');
 
   let syncRunId: string | null = null;
+  let database: IAccountDatabase | undefined;
   let processed = 0;
   let fixed = 0;
 
   try {
     // Create sync run record
+    database = configuredApplicationDatabase('SUBSCRIPTION_EXPIRATION_ON_D1');
+    if (database) {
+      syncRunId = await createSyncRun('expiration_check', database);
+      const { subscriptions, nextId } = await findD1ExpiredSubscriptions(database);
+      for (const subscription of subscriptions) {
+        processed++;
+        try {
+          if (await refreshD1ExpiredSubscription(database, subscription)) fixed++;
+        } catch (error) {
+          console.error(`[CRON] Error checking subscription ${subscription.id}:`, error);
+        }
+      }
+      await completeSyncRun(
+        syncRunId,
+        {
+          status: 'completed',
+          recordsProcessed: processed,
+          recordsFixed: fixed,
+          metadata: { nextId },
+        },
+        database
+      );
+      return NextResponse.json({
+        success: true,
+        processed,
+        fixed,
+        syncRunId,
+        hasMore: Boolean(nextId),
+      });
+    }
+
     syncRunId = await createSyncRun('expiration_check');
 
     // Find subscriptions that are active but past their current_period_end
@@ -128,12 +168,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // Mark sync run as failed if we created one
     if (syncRunId) {
       try {
-        await completeSyncRun(syncRunId, {
-          status: 'failed',
-          recordsProcessed: processed,
-          recordsFixed: fixed,
-          errorMessage,
-        });
+        await completeSyncRun(
+          syncRunId,
+          {
+            status: 'failed',
+            recordsProcessed: processed,
+            recordsFixed: fixed,
+            errorMessage,
+          },
+          database
+        );
       } catch (completeError) {
         console.error('[CRON] Failed to mark sync run as failed:', completeError);
       }

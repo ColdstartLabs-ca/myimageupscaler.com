@@ -1,3 +1,8 @@
+import {
+  accountProfile,
+  accountProfileStatement,
+  configuredAccountDatabase,
+} from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { UserRepository } from '@shared/repositories';
 import { NextRequest } from 'next/server';
@@ -9,7 +14,7 @@ import { serverEnv } from '@shared/config/env';
  *
  * The middleware.ts file verifies the JWT and sets X-User-Id header.
  * This helper retrieves the user ID from that header and fetches
- * the full user profile from Supabase.
+ * the full user profile from the configured account database.
  *
  * @param req - Next.js request object with X-User-Id header
  * @returns User profile object or null if not authenticated
@@ -52,13 +57,14 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<IUserProfi
     };
   }
 
-  // Use repository for database operations
-  const userRepository = new UserRepository(supabaseAdmin);
-
   try {
-    // Get or create user profile (creates with defaults if not found)
-    const profile = await userRepository.getOrCreate(userId);
-    return profile;
+    const db = configuredAccountDatabase();
+    if (db) {
+      const [profiles] = await db.batch([accountProfileStatement(db, userId)]);
+      const profile = accountProfile(profiles.results);
+      return profile && { ...profile };
+    }
+    return await new UserRepository(supabaseAdmin).getOrCreate(userId);
   } catch (error) {
     console.error('Error in getAuthenticatedUser:', error);
     return null;

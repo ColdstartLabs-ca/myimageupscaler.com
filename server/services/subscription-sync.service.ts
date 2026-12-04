@@ -8,6 +8,7 @@ import type { IAccountDatabase } from '@server/cloudflare/account-database';
 
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe/config';
+import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
 import { getPlanForPriceId } from '@shared/config/stripe';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
 import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
@@ -44,31 +45,18 @@ export async function syncSubscriptionFromStripe(
     throw new Error(`Unknown price ID: ${rawPriceId}`);
   }
 
-  // Access period timestamps
-  // Note: Stripe types don't always expose these fields, but they exist at runtime
-  const subscriptionWithPeriod = subscription as Stripe.Subscription & {
-    current_period_start?: number;
-    current_period_end?: number;
-    canceled_at?: number | null;
-  };
-  let currentPeriodStart = subscriptionWithPeriod.current_period_start;
-  let currentPeriodEnd = subscriptionWithPeriod.current_period_end;
-  const canceledAt = subscriptionWithPeriod.canceled_at;
+  let { start: currentPeriodStart, end: currentPeriodEnd } =
+    readStripeSubscriptionPeriod(subscription);
+  const canceledAt = subscription.canceled_at;
 
   if (!currentPeriodStart || !currentPeriodEnd) {
     console.warn('Period timestamps missing in sync helper, fetching fresh subscription data...', {
       subscriptionId: subscription.id,
       userId,
     });
-
     const freshSubscription = await stripe.subscriptions.retrieve(subscription.id);
-    const freshWithPeriod = freshSubscription as Stripe.Subscription & {
-      current_period_start?: number;
-      current_period_end?: number;
-    };
-
-    currentPeriodStart = freshWithPeriod.current_period_start;
-    currentPeriodEnd = freshWithPeriod.current_period_end;
+    ({ start: currentPeriodStart, end: currentPeriodEnd } =
+      readStripeSubscriptionPeriod(freshSubscription));
   }
 
   // Validate required timestamp fields
@@ -179,12 +167,11 @@ export async function updateSubscriptionPeriod(
   subscriptionId: string,
   subscription: Stripe.Subscription
 ): Promise<void> {
-  const subscriptionWithPeriod = subscription as Stripe.Subscription & {
-    current_period_start: number;
-    current_period_end: number;
-  };
-  const currentPeriodStart = subscriptionWithPeriod.current_period_start;
-  const currentPeriodEnd = subscriptionWithPeriod.current_period_end;
+  const { start: currentPeriodStart, end: currentPeriodEnd } =
+    readStripeSubscriptionPeriod(subscription);
+  if (!currentPeriodStart || !currentPeriodEnd) {
+    throw new Error('Missing required period timestamps');
+  }
 
   const currentPeriodStartISO = dayjs.unix(currentPeriodStart).toISOString();
   const currentPeriodEndISO = dayjs.unix(currentPeriodEnd).toISOString();
