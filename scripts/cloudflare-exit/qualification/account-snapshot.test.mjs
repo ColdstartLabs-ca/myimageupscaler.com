@@ -301,3 +301,205 @@ test('account snapshot preserves roles and scheduled subscription changes and re
     await runtime.dispose();
   }
 });
+
+test('email snapshot imports preferences, queue lineage, and revokes consent through WAL', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    for (const name of [
+      '0005_account_reads',
+      '0002_migration_checkpoints',
+      '0016_account_replication_checkpoint',
+      '0025_email_lifecycle',
+      '0026_email_delivery_attempt',
+    ]) {
+      const sql = await readFile(
+        new URL(`../../../d1/migrations/${name}.sql`, import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        sql
+          .split(';')
+          .map(statement => statement.trim())
+          .filter(Boolean)
+          .map(statement => db.prepare(statement))
+      );
+    }
+    const user = randomUUID();
+    const campaign = randomUUID();
+    const queue = randomUUID();
+    const now = '2026-12-04T11:00:00.012345+01:00';
+    const created = '2026-12-04T10:00:00.012345Z';
+    await db
+      .prepare('INSERT INTO profiles (id, created_at, updated_at) VALUES (?, ?, ?)')
+      .bind(user, created, created)
+      .run();
+    const preferences = {
+      user_id: user,
+      marketing_emails: true,
+      product_updates: false,
+      low_credit_alerts: true,
+      created_at: now,
+      updated_at: now,
+    };
+    await importAccountSnapshotPage(db, 'email_preferences', [preferences]);
+    await importAccountSnapshotPage(db, 'email_lifecycle_campaigns', [
+      {
+        id: campaign,
+        key: 'campaign',
+        name: 'Campaign',
+        category: 'fixture',
+        template_name: 'welcome',
+        email_type: 'marketing',
+        preference_key: 'marketing_emails',
+        enabled: true,
+        cooldown_days: 7,
+        sort_priority: 0,
+        priority: 'education',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const run = randomUUID();
+    await importAccountSnapshotPage(db, 'email_queue_pruning_runs', [
+      {
+        id: run,
+        policy_version: 'v1',
+        mode: 'applied',
+        queue_snapshot_at: now,
+        candidate_count: 1,
+        candidate_checksum: 'synthetic',
+        summary_by_decision: { keep_high: 1 },
+        summary_by_reason: {},
+        summary_by_campaign: { campaign: 1 },
+        summary_by_country: {},
+        summary_by_band: { high: 1 },
+        created_at: now,
+        applied_at: now,
+        rolled_back_at: null,
+      },
+    ]);
+    const queued = {
+      id: queue,
+      campaign_key: 'campaign',
+      user_id: user,
+      recipient_email: 'fixture@example.test',
+      scheduled_for: now,
+      status: 'pending',
+      reason: null,
+      template_data: { firstName: 'Fixture' },
+      metadata: {},
+      sent_at: null,
+      created_at: now,
+      updated_at: now,
+      subscription_id: null,
+      processing_claim_id: null,
+      processing_claimed_at: null,
+      recipient_value_score: 25,
+      recipient_value_band: 'high',
+      recipient_value_decision: 'keep_high',
+      recipient_value_reasons: ['fixture'],
+      recipient_value_policy_version: 'v1',
+      recipient_value_classified_at: now,
+      recipient_value_run_id: run,
+      recipient_value_holdout_released_at: null,
+    };
+    await importAccountSnapshotPage(db, 'email_lifecycle_queue', [queued]);
+    await importAccountSnapshotPage(db, 'email_lifecycle_queue', [queued]);
+    assert.equal(
+      await db.prepare('SELECT scheduled_for FROM email_lifecycle_queue').first('scheduled_for'),
+      created
+    );
+    const event = randomUUID();
+    await importAccountSnapshotPage(db, 'email_lifecycle_events', [
+      {
+        id: event,
+        queue_id: queue,
+        user_id: user,
+        event_type: 'queued',
+        campaign_key: 'campaign',
+        metadata: { from: 'fixture' },
+        occurred_at: now,
+      },
+    ]);
+    await importAccountSnapshotPage(db, 'email_logs', [
+      {
+        id: randomUUID(),
+        user_id: user,
+        email_type: 'marketing',
+        template_name: 'welcome',
+        recipient_email: 'fixture@example.test',
+        status: 'failed',
+        provider_response: { classification: 'invalid_recipient' },
+        sent_at: now,
+      },
+    ]);
+    await importAccountSnapshotPage(db, 'email_queue_pruning_run_items', [
+      {
+        id: randomUUID(),
+        run_id: run,
+        queue_id: queue,
+        queue_updated_at: now,
+        recipient_value_score: 25,
+        recipient_value_band: 'high',
+        recipient_value_decision: 'keep_high',
+        recipient_value_reasons: ['fixture'],
+        recipient_value_policy_version: 'v1',
+        created_at: now,
+      },
+    ]);
+    assert.equal(
+      await db
+        .prepare('SELECT queue_id FROM email_lifecycle_events WHERE id = ?')
+        .bind(event)
+        .first('queue_id'),
+      queue
+    );
+    assert.equal(
+      await db
+        .prepare(
+          "SELECT json_extract(provider_response, '$.classification') AS value FROM email_logs"
+        )
+        .first('value'),
+      'invalid_recipient'
+    );
+    assert.equal(
+      await db.prepare('SELECT run_id FROM email_queue_pruning_run_items').first('run_id'),
+      run
+    );
+    const optOut = { ...preferences, marketing_emails: false };
+    const changes = decodeAccountTransaction({
+      change: [
+        {
+          schema: 'public',
+          table: 'email_preferences',
+          kind: 'update',
+          columnnames: Object.keys(optOut),
+          columnvalues: Object.values(optOut),
+          columntypes: [
+            'uuid',
+            'boolean',
+            'boolean',
+            'boolean',
+            'timestamp with time zone',
+            'timestamp with time zone',
+          ],
+          oldkeys: { keynames: ['user_id'], keyvalues: [user] },
+        },
+      ],
+    });
+    const input = { previousPosition: '0/0', position: '0/11', changes };
+    assert.equal(await applyAccountBatch(db, input), 'applied');
+    assert.equal(await applyAccountBatch(db, input), 'replayed');
+    assert.equal(
+      await db.prepare('SELECT marketing_emails FROM email_preferences').first('marketing_emails'),
+      0
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});

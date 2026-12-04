@@ -19,6 +19,18 @@ const integer = z.number().int().min(-2147483648).max(2147483647);
 const json = z
   .union([z.string(), z.number(), z.boolean(), z.record(z.unknown()), z.array(z.unknown())])
   .transform(value => JSON.stringify(value));
+const emailType = z.enum(['transactional', 'marketing']);
+const emailPreference = z.enum(['marketing_emails', 'product_updates', 'low_credit_alerts']);
+const recipientBand = z.enum(['protected', 'high', 'medium', 'experiment', 'cancel']);
+const recipientDecision = z.enum([
+  'protected',
+  'keep_high',
+  'keep_medium',
+  'hold_experiment',
+  'cancel',
+]);
+const jsonObject = z.record(z.unknown()).transform(value => JSON.stringify(value));
+const jsonArray = z.array(z.unknown()).transform(value => JSON.stringify(value));
 const tables = {
   profiles: {
     cursorType: 'uuid',
@@ -137,6 +149,134 @@ const tables = {
       failed_at: timestamp,
       recovered_at: timestamp.nullable(),
       recovery_source_object_id: text.nullable(),
+    },
+  },
+  email_preferences: {
+    cursorType: 'uuid',
+    key: 'user_id',
+    shape: {
+      user_id: uuid,
+      marketing_emails: flag,
+      product_updates: flag,
+      low_credit_alerts: flag,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  },
+  email_lifecycle_campaigns: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      key: text,
+      name: text,
+      category: text,
+      template_name: text,
+      email_type: emailType,
+      preference_key: emailPreference.nullable(),
+      enabled: flag,
+      cooldown_days: integer,
+      sort_priority: integer,
+      priority: z.enum(['transactional', 'revenue_critical', 'lifecycle', 'education']),
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  },
+  email_lifecycle_queue: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      campaign_key: text,
+      user_id: uuid.nullable(),
+      recipient_email: text,
+      scheduled_for: timestamp,
+      status: z.enum(['pending', 'sent', 'failed', 'skipped', 'cancelled']),
+      reason: text.nullable(),
+      template_data: jsonObject,
+      metadata: jsonObject,
+      sent_at: timestamp.nullable(),
+      created_at: timestamp,
+      updated_at: timestamp,
+      subscription_id: text.nullable(),
+      processing_claim_id: uuid.nullable(),
+      processing_claimed_at: timestamp.nullable(),
+      recipient_value_score: integer.nullable(),
+      recipient_value_band: recipientBand.nullable(),
+      recipient_value_decision: recipientDecision.nullable(),
+      recipient_value_reasons: jsonArray,
+      recipient_value_policy_version: text.nullable(),
+      recipient_value_classified_at: timestamp.nullable(),
+      recipient_value_run_id: uuid.nullable(),
+      recipient_value_holdout_released_at: timestamp.nullable(),
+    },
+  },
+  email_lifecycle_events: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      queue_id: uuid.nullable(),
+      user_id: uuid.nullable(),
+      event_type: z.enum([
+        'queued',
+        'sent',
+        'skipped',
+        'failed',
+        'clicked',
+        'returned',
+        'purchased_after_email',
+        'unsubscribed',
+        'suppressed_frequency_cap',
+        'suppressed_preference',
+      ]),
+      campaign_key: text.nullable(),
+      metadata: jsonObject,
+      occurred_at: timestamp,
+    },
+  },
+  email_logs: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      user_id: uuid.nullable(),
+      email_type: emailType,
+      template_name: text,
+      recipient_email: text,
+      status: z.enum(['sent', 'failed', 'skipped']),
+      provider_response: json.nullable(),
+      sent_at: timestamp,
+    },
+  },
+  email_queue_pruning_runs: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      policy_version: text,
+      mode: z.enum(['dry_run', 'applied', 'rolled_back']),
+      queue_snapshot_at: timestamp,
+      candidate_count: integer.nonnegative(),
+      candidate_checksum: text,
+      summary_by_decision: jsonObject,
+      summary_by_reason: jsonObject,
+      summary_by_campaign: jsonObject,
+      summary_by_country: jsonObject,
+      summary_by_band: jsonObject,
+      created_at: timestamp,
+      applied_at: timestamp.nullable(),
+      rolled_back_at: timestamp.nullable(),
+    },
+  },
+  email_queue_pruning_run_items: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      run_id: uuid,
+      queue_id: uuid,
+      queue_updated_at: timestamp,
+      recipient_value_score: integer,
+      recipient_value_band: text,
+      recipient_value_decision: text,
+      recipient_value_reasons: jsonArray,
+      recipient_value_policy_version: text,
+      created_at: timestamp,
     },
   },
   free_credit_grants: {
