@@ -115,6 +115,29 @@ export class CutoverControl extends DurableObject {
     });
   }
 
+  beginRollback(epoch) {
+    if (!Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid rollback epoch');
+    return this.storage.transactionSync(() => {
+      const key = 'rollback:' + epoch;
+      const recorded = this.storage.kv.get(key);
+      if (recorded) return recorded;
+
+      const state = this.status();
+      if (state.epoch !== epoch) throw new Error('Rollback epoch is stale');
+      const decision = {
+        epoch,
+        action: state.rollback,
+        authority: state.authority,
+        unsettled: state.unsettled,
+        recordedAt: new Date().toISOString(),
+        ...(state.firstCloudflareWrite && { firstCloudflareWrite: state.firstCloudflareWrite }),
+      };
+      this.storage.kv.put('cutover', { ...this.#state(), fenced: true });
+      this.storage.kv.put(key, decision);
+      return decision;
+    });
+  }
+
   activate(authority, fencedEpoch, reconciliationProof) {
     if (authority !== 'supabase' && authority !== 'cloudflare')
       throw new Error('Invalid write authority');
@@ -135,6 +158,12 @@ export class CutoverControl extends DurableObject {
       if (state.unsettled > 0) throw new Error('Write leases are unsettled');
       if (authority === 'supabase' && state.firstCloudflareWrite) {
         throw new Error('Supabase reversal requires recovery after the first Cloudflare write');
+      }
+      if (
+        authority === 'supabase' &&
+        this.storage.kv.get('rollback:' + fencedEpoch)?.action === 'recover_forward'
+      ) {
+        throw new Error('Rollback decision requires operator recovery to recover forward');
       }
       this.storage.kv.put('cutover', {
         ...this.#state(),

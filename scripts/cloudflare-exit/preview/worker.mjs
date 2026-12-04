@@ -170,6 +170,10 @@ export default {
         } else {
           response = new Response(null, { status: 401 });
         }
+      } else if (path === '/__preview/rollback-drill' && request.method === 'POST') {
+        response = isPreviewOperator(request, env)
+          ? await rollbackDrill(request, env)
+          : new Response(null, { status: 401 });
       } else if (path === '/api/webhooks/stripe' && request.method === 'POST') {
         const control = env.CUTOVER_CONTROL.getByName('application');
         response = (await control.status()).fenced
@@ -220,6 +224,40 @@ function isPreviewOperator(request, env) {
     env.PREVIEW_OPERATOR_TOKEN &&
     request.headers.get('authorization') === 'Bearer ' + env.PREVIEW_OPERATOR_TOKEN
   );
+}
+
+async function rollbackDrill(request, env) {
+  const { id, scenario, step } = await request.json();
+  if (
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? '') ||
+    !['pre-write', 'confirmed', 'ambiguous'].includes(scenario) ||
+    !['prepare', 'begin', 'reopen'].includes(step)
+  ) {
+    return new Response(null, { status: 400 });
+  }
+  const control = env.CUTOVER_CONTROL.getByName('preview-rollback:' + scenario + ':' + id);
+  try {
+    if (step === 'prepare') {
+      await control.fence(1);
+      await control.activate('cloudflare', 1, 'Synthetic preview drill');
+      if (scenario !== 'pre-write') {
+        await control.acquireWrite(id, 'cloudflare', 2);
+        if (scenario === 'confirmed') {
+          await control.finishWrite(id, 'committed', 'Synthetic preview write proof');
+        } else {
+          await control.finishWrite(id, 'uncertain');
+        }
+      }
+      return Response.json(await control.status());
+    }
+    if (step === 'reopen') {
+      return Response.json(await control.activate('supabase', 2, 'Synthetic preview reopen'));
+    }
+    const decision = await control.beginRollback(2);
+    return Response.json({ decision, state: await control.status() });
+  } catch (error) {
+    return Response.json({ error: error.message }, { status: 409 });
+  }
 }
 
 async function creditAuthorityProbe(request, env) {

@@ -69,9 +69,11 @@ test('a fence drains issued writers, rejects stale epochs and permits pre-write 
     assert.equal(switched.epoch, 2);
     assert.deepEqual(await call('activate', 'cloudflare', 1, 'staging parity'), switched);
     await assert.rejects(call('acquireWrite', 'stale', 'supabase', 1), /stale/);
-    await call('fence', 2);
-    assert.equal((await call('status')).rollback, 'reopen_supabase');
+    const decision = await call('beginRollback', 2);
+    assert.equal(decision.action, 'reopen_supabase');
+    assert.equal((await call('status')).fenced, true);
     assert.equal((await call('activate', 'supabase', 2, 'rollback check')).epoch, 3);
+    assert.deepEqual(await call('beginRollback', 2), decision);
   }));
 
 test('unconfirmed and committed Cloudflare writes each prevent an unsafe authority reversal', () =>
@@ -95,7 +97,9 @@ test('unconfirmed and committed Cloudflare writes each prevent an unsafe authori
       call('finishWrite', 'authoritative', 'aborted', 'changed decision'),
       /finalized/
     );
-    await call('fence', 3);
+    const decision = await call('beginRollback', 3);
+    assert.equal(decision.action, 'recover_forward');
+    assert.equal(decision.firstCloudflareWrite.proof, 'finance DO ledger 42');
     const state = await call('status');
     assert.equal(state.rollback, 'recover_forward');
     assert.equal(state.firstCloudflareWrite.epoch, 3);
@@ -119,6 +123,37 @@ test('the stored first-write proof blocks a reversal after the control Worker re
       assert.equal(state.firstCloudflareWrite.proof, 'ledger 3');
       assert.equal(state.rollback, 'recover_forward');
       await assert.rejects(call('activate', 'supabase', 2, 'retry'), /first Cloudflare/);
+    }, stateDir);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('a rollback decision fences the active epoch and remains stable after an interrupted operator run', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'miu-cutover-rollback-'));
+  try {
+    let decision;
+    await withControl(async call => {
+      await call('fence', 1);
+      await call('activate', 'cloudflare', 1, 'staging reconciled');
+      await call('acquireWrite', 'unknown', 'cloudflare', 2);
+      await call('finishWrite', 'unknown', 'uncertain');
+      await assert.rejects(call('beginRollback', 1), /epoch is stale/);
+      decision = await call('beginRollback', 2);
+      assert.equal(decision.action, 'recover_forward');
+      assert.equal(decision.authority, 'cloudflare');
+      assert.equal(decision.unsettled, 1);
+      assert.ok(decision.recordedAt);
+      assert.equal((await call('status')).fenced, true);
+      await assert.rejects(call('acquireWrite', 'late', 'cloudflare', 2), /fenced/);
+    }, stateDir);
+    await withControl(async call => {
+      await call('finishWrite', 'unknown', 'aborted', 'independent reconciliation');
+      assert.deepEqual(await call('beginRollback', 2), decision);
+      await assert.rejects(call('activate', 'supabase', 2, 'retry'), /recover forward/);
+      await call('activate', 'cloudflare', 2, 'recover forward');
+      assert.deepEqual(await call('beginRollback', 2), decision);
+      assert.equal((await call('status')).fenced, false);
     }, stateDir);
   } finally {
     await rm(stateDir, { recursive: true, force: true });

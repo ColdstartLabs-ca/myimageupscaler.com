@@ -179,8 +179,10 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Inputs:** Full staging stack (`CutoverControl`, Better Auth, D1/DO, R2, cron/tail workers, `cutover-rollback` operator CLI).
+
+- Preview version `c993fe15-ee20-4855-b402-8e432b597501` recorded rollback decisions and fenced three isolated synthetic control objects. The pre-write case reopened its legacy fixture. Confirmed and ambiguous Cloudflare writes kept both write paths fenced. Every repeated command returned the original decision and timestamp. The hosted probes took 4.9 seconds, including retries. A separate Workerd test restarted with persisted Durable Object storage after an ambiguous result and verified that the original decision remained in force. This tested the control decisions. The external operator command, inbox replay and full four-scenario cutover rehearsal remain open.
 
 - [ ] **AC-8 [staging, release engineer]:** Timed staging cutover executes with concurrent browser tabs, in-flight OAuth exchanges, Stripe checkouts/webhooks, async upscales (`yarn test:upscale:async:runtime` parity), tail refunds, gallery saves/downloads and blog renders completing **with zero reauthentication prompts, zero lost/duplicated writes, zero missing images and fence duration well below request timeout headroom**. Exercise the single `cutover-rollback` command across all four failure drills: (1) pre-first-write rollback to Supabase + inbox replay, (2) post-first-write fence + Cloudflare fix-forward, (3) ambiguous write result (fails closed, no silent split-brain), and (4) mid-command operator interruption & resume, proving incident stabilization within 30 minutes. Proof: drill execution log, canary traces and zero-drift post-drill reconciliation. Evidence pending.
 
