@@ -108,6 +108,37 @@ try {
   assert.ok(nativeSession?.secure && nativeSession.httpOnly);
   assert.equal((await page.request.get(origin + '/api/me')).status(), 200);
   const recoverCookie = nativeSession.name + '=' + nativeSession.value;
+  const nativeOnly = { headers: { cookie: recoverCookie }, redirect: 'manual' };
+  const nativeProfile = await fetchPreview('/api/me', {
+    headers: { cookie: recoverCookie, 'x-user-email': other.user.email },
+  });
+  assert.equal(nativeProfile.status, 200);
+  assert.equal((await nativeProfile.json()).email, email);
+  assert.equal((await fetchPreview('/pt/dashboard', { redirect: 'manual' })).status, 307);
+  assert.equal((await fetchPreview('/pt/dashboard', nativeOnly)).status, 200);
+  const nativeThumbnail = await fetchPreview(image, nativeOnly);
+  assert.equal(nativeThumbnail.status, 200);
+  assert.deepEqual(
+    Buffer.from(await nativeThumbnail.arrayBuffer()),
+    await readFile(new URL('../../../public/before-after/women-after.webp', import.meta.url))
+  );
+  const nativeBrowser = await browser.newContext();
+  try {
+    await nativeBrowser.addCookies([nativeSession]);
+    const continuation = await nativeBrowser.newPage();
+    await continuation.goto(origin + '/dashboard');
+    await continuation.getByText('65', { exact: true }).filter({ visible: true }).first().waitFor({
+      state: 'visible',
+      timeout: 10000,
+    });
+    assert.match(continuation.url(), /\/dashboard$/);
+    assert.equal(
+      (await nativeBrowser.cookies()).some(cookie => /sb-.*-auth-token/.test(cookie.name)),
+      false
+    );
+  } finally {
+    await nativeBrowser.close();
+  }
   await page
     .getByRole('button', { name: /^sign out$/i })
     .filter({ visible: true })
@@ -116,6 +147,7 @@ try {
   await page.waitForURL(origin + '/');
   assert.equal((await page.request.get(origin + '/api/me')).status(), 401);
   assert.equal((await fetchPreview('/api/me', { headers: { cookie: recoverCookie } })).status, 401);
+  assert.equal((await fetchPreview(image, nativeOnly)).status, 401);
   console.log('Preview browser bridge, sign-out, account isolation and R2 object bytes passed.');
 } finally {
   await browser.close();

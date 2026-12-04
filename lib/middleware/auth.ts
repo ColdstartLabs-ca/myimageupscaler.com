@@ -6,6 +6,17 @@ import type { NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { serverEnv } from '@shared/config/env';
 import { updateSession } from '@shared/utils/supabase/middleware';
 
+async function getRequestNativeUser(req: NextRequest) {
+  const secret = serverEnv.BETTER_AUTH_SECRET;
+  if (!secret || !req.cookies.has(nativeSessionCookieName(serverEnv.BASE_URL))) return null;
+
+  const { APP_DB: database } = getCloudflareContext().env as { APP_DB?: NativeAuthDatabase };
+  if (!database || secret.length < 32)
+    throw new Error('Native session configuration is unavailable');
+
+  return readNativeSessionUser(database, req.headers, serverEnv.BASE_URL, secret);
+}
+
 /**
  * Validate JWT format using edge-compatible base64url validation
  * Note: Uses atob() instead of Buffer.from() for Cloudflare Workers compatibility
@@ -49,21 +60,10 @@ export async function verifyApiAuth(
   if (
     !req.headers.has('Authorization') &&
     req.method === 'GET' &&
-    req.nextUrl.pathname === '/api/me' &&
-    serverEnv.BETTER_AUTH_SECRET &&
-    req.cookies.has(nativeSessionCookieName(serverEnv.BASE_URL))
+    req.nextUrl.pathname === '/api/me'
   ) {
     try {
-      const { APP_DB: database } = getCloudflareContext().env as { APP_DB?: NativeAuthDatabase };
-      if (!database || serverEnv.BETTER_AUTH_SECRET.length < 32) {
-        throw new Error('Native session configuration is unavailable');
-      }
-      const user = await readNativeSessionUser(
-        database,
-        req.headers,
-        serverEnv.BASE_URL,
-        serverEnv.BETTER_AUTH_SECRET
-      );
+      const user = await getRequestNativeUser(req);
       if (user) return { user };
     } catch {
       return {
@@ -262,9 +262,8 @@ export async function handlePageAuth(req: NextRequest): Promise<{
   response: NextResponse;
 }> {
   const { user, supabaseResponse } = await updateSession(req);
+  if (user) return { user: { id: user.id, email: user.email }, response: supabaseResponse };
 
-  return {
-    user: user ? { id: user.id, email: user.email } : null,
-    response: supabaseResponse,
-  };
+  const nativeUser = await getRequestNativeUser(req).catch(() => null);
+  return { user: nativeUser, response: supabaseResponse };
 }

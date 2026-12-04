@@ -80,6 +80,30 @@ describe('userStore lazy supabase init', () => {
 
   afterEach(() => {
     vi.doUnmock('@shared/utils/supabase/client');
+    vi.doUnmock('@shared/config/env');
+  });
+
+  it('restores a dashboard account with the verified native cookie and no Supabase client', async () => {
+    window.history.pushState({}, '', '/dashboard');
+    vi.doMock('@shared/config/env', async importOriginal => {
+      const actual = await importOriginal<typeof import('@shared/config/env')>();
+      return {
+        ...actual,
+        clientEnv: { ...actual.clientEnv, ENABLE_NATIVE_SESSION_BRIDGE: 'true' },
+      };
+    });
+    mocks.fetchCurrentUser.mockResolvedValue({
+      userId: 'native-user',
+      email: 'native@example.test',
+      profile: { role: 'user' },
+      subscription: null,
+    });
+    const { useUserStore } = await importStore();
+    await flushDynamicImports();
+    expect(mocks.fetchCurrentUser).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
+    expect(useUserStore.getState().isAuthenticated).toBe(true);
+    expect(useUserStore.getState().user?.email).toBe('native@example.test');
+    expect(createClientMock).not.toHaveBeenCalled();
   });
 
   describe('shouldInitSupabaseEagerly', () => {

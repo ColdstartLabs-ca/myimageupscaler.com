@@ -177,6 +177,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `228c2367-7cf7-497b-b1a7-cc378e81f171` silently exchanged the browser's verified legacy session during ordinary email sign-in. Chromium saw a Secure, HttpOnly cookie, loaded the same account with the cookie alone, signed out through the dashboard, and confirmed the saved cookie returned 401. The same test timed out waiting for an exchange on the previous Worker version. Chromium account isolation and R2 byte comparison, the signed Stripe inbox smoke, 29 focused tests, `yarn verify` and both builds passed. Browser bridging is opt-in via `NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE`, enabled on the synthetic preview build. Wider cookie-based routes, real OAuth and production coverage sampling remain open.
 
+- Preview version `c695682d-bb73-4b32-8438-c7267f2548fd` restored the dashboard in a fresh Chromium browser context containing only the native cookie. It displayed the original 65 credits without a legacy cookie. The hosted test also verified a protected localized page, trusted account email despite a forged header, R2 thumbnail bytes and denial after dashboard sign-out. The earlier build correctly served the thumbnail and localized HTML but failed to restore the account in the fresh browser. The 46 related unit tests, the additional native restore unit test, `yarn verify` and both builds passed. Native access is verified for account reads, dashboard pages and gallery thumbnails. Other workflows remain open.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** IN PROGRESS

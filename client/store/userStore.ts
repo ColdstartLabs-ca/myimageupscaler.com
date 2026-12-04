@@ -8,7 +8,11 @@ import { handlePostAuthRedirect } from './auth/postAuthRedirect';
 import { completeAccountSetup } from '@client/utils/account-setup';
 import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
-import { bridgeBrowserSession, signOutOfBrowserSession } from '@client/utils/native-session-bridge';
+import {
+  bridgeBrowserSession,
+  revokeBrowserNativeSession,
+  signOutOfBrowserSession,
+} from '@client/utils/native-session-bridge';
 
 // Cache keys
 const USER_CACHE_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_user_cache`;
@@ -106,13 +110,14 @@ export function shouldInitSupabaseEagerly(): boolean {
 
 interface IUserSession {
   userId: string;
-  accessToken: string;
+  accessToken?: string;
 }
 
 let activeSession: IUserSession | null = null;
 let activeFetch: { session: IUserSession; promise: Promise<void> } | null = null;
+let authGeneration = 0;
 
-async function fetchWithTimeout(accessToken: string) {
+async function fetchWithTimeout(accessToken?: string) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -125,6 +130,41 @@ async function fetchWithTimeout(accessToken: string) {
     return await Promise.race([fetchCurrentUser(accessToken, controller.signal), timeout]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function restoreDashboardNativeSession(): Promise<void> {
+  if (
+    clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true' ||
+    typeof window === 'undefined' ||
+    !window.location.pathname.split('/').includes('dashboard')
+  )
+    return;
+
+  const generation = authGeneration;
+  useUserStore.setState({ isLoading: true });
+  try {
+    const data = await fetchWithTimeout();
+    if (authGeneration !== generation || activeSession) return;
+    if (!data.email) throw new Error('Verified session email is unavailable');
+    activeSession = { userId: data.userId };
+    const user: IUserData = {
+      id: data.userId,
+      email: data.email,
+      provider: 'email',
+      role: data.profile?.role ?? 'user',
+      profile: data.profile,
+      subscription: data.subscription,
+    };
+    useUserStore.setState({
+      user,
+      isAuthenticated: true,
+      isLoading: false,
+      lastFetched: Date.now(),
+    });
+    saveUserCache(user);
+  } catch {
+    if (authGeneration === generation && !activeSession) useUserStore.getState().reset();
   }
 }
 
@@ -158,6 +198,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
       set({ isLoading: false });
     }
 
+    if (!supabasePromise) await restoreDashboardNativeSession();
     // Auth state change handler does the real work
     // (registered at module level below)
   },
@@ -228,6 +269,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   reset: () => {
+    authGeneration++;
     activeSession = null;
     activeFetch = null;
     set({
@@ -307,6 +349,13 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   signOut: async () => {
+    if (activeSession && !activeSession.accessToken) {
+      const response = await revokeBrowserNativeSession();
+      if (!response.ok) throw new Error('Failed to sign out');
+      get().reset();
+      window.location.href = '/';
+      return;
+    }
     const supabase = await getSupabase();
     await signOutOfBrowserSession(() => supabase.auth.signOut());
     // Auth state change listener will call reset()
@@ -386,7 +435,9 @@ function registerAuthListener(client: SupabaseClient): void {
     const store = useUserStore.getState();
 
     if (event === 'SIGNED_OUT' || !session) {
+      if (event === 'INITIAL_SESSION' && activeSession && !activeSession.accessToken) return;
       store.reset();
+      if (event === 'INITIAL_SESSION') void restoreDashboardNativeSession();
       void loadAnalytics()
         .then(analytics => {
           if (!activeSession) return analytics.reset();
@@ -398,6 +449,7 @@ function registerAuthListener(client: SupabaseClient): void {
       return;
     }
 
+    authGeneration++;
     bridgeBrowserSession(session.access_token);
     const userId = session.user.id;
     const isNewSession = activeSession?.userId !== userId;

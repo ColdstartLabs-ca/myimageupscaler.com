@@ -28,6 +28,15 @@ export function bridgeBrowserSession(accessToken: string): void {
   exchange = { accessToken, request };
 }
 
+export function revokeBrowserNativeSession(): Promise<Response> {
+  return fetch('/api/auth/sign-out', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
 export async function signOutOfBrowserSession<T>(legacySignOut: () => Promise<T>): Promise<T> {
   if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') return legacySignOut();
 
@@ -36,12 +45,7 @@ export async function signOutOfBrowserSession<T>(legacySignOut: () => Promise<T>
     (async () => {
       await exchange?.request;
       exchange = undefined;
-      await fetch('/api/auth/sign-out', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => {});
+      await revokeBrowserNativeSession().catch(() => {});
     })();
   signingOut = current;
   try {

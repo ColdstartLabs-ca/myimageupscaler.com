@@ -107,11 +107,17 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    const nativeEmail =
+      !request.headers.has('Authorization') && request.headers.get('X-User-Email');
+    const identity = nativeEmail ? { email: nativeEmail } : {};
     const db = accountDatabase();
     if (db) {
-      return NextResponse.json(await readCloudflareAccount(db, userId), {
-        headers: responseHeaders,
-      });
+      return NextResponse.json(
+        { ...(await readCloudflareAccount(db, userId)), ...identity },
+        {
+          headers: responseHeaders,
+        }
+      );
     }
     const [profile, subscription] = await Promise.all([
       supabaseAdmin.from('profiles').select(profileFields).eq('id', userId).maybeSingle(),
@@ -123,7 +129,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     }
 
     return NextResponse.json<ICurrentUserResponse>(
-      { userId, profile: profile.data, subscription: subscription.data },
+      { userId, profile: profile.data, subscription: subscription.data, ...identity },
       { headers: responseHeaders }
     );
   } catch (error) {
