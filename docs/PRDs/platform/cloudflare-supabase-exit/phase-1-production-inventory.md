@@ -128,7 +128,20 @@ The two rounds completed 2,048 measured requests across both lanes, with 128 sam
 
 Admission, grants and clawbacks met the 20% p95 threshold in both rounds. Refund p95 was **32.6% above** PostgreSQL in round 1 and **5.5% above** in round 2. The architecture gate remains open because the first refund round exceeded the limit. The separate hosted qualification remains evidence for load, CPU, data integrity and password migration.
 
-A local candidate used direct Durable Object RPC to avoid duplicate HTTP body parsing. It passed six Workerd tests and all ledger assertions in the same two-round staging workload. Its refund p95 was 4.947 ms against 6.302 ms in round 1, and 28.632 ms against 5.178 ms in round 2. All four operations exceeded their limits in round 2. The result did not establish a repeatable latency improvement. The committed qualification Worker retains the forwarding path used in the hosted run. [Cloudflare Durable Object RPC](https://developers.cloudflare.com/durable-objects/api/stub/)
+A local candidate used direct Durable Object RPC to avoid duplicate HTTP body parsing. It passed six Workerd tests and all ledger assertions in the same two-round staging workload. Its refund p95 was 4.947 ms against 6.302 ms in round 1, and 28.632 ms against 5.178 ms in round 2. All four operations exceeded their limits in round 2. The result did not establish a repeatable latency improvement. The first hosted run used the HTTP forwarding path. [Cloudflare Durable Object RPC](https://developers.cloudflare.com/durable-objects/api/stub/)
+
+### Hosted D1-only qualification
+
+Worker version `6a7ff8e7-354d-48ce-b650-ff1f113d26c1` ran the same fixture on 2026-12-04 from 02:46:08.941 to 03:16:08.941 UTC. It completed 14,400 financial calls at eight per second against 64 synthetic accounts. All 7,264 expected ledger entries and final balances matched. All 12 legacy logins upgraded to scrypt, and all 12 scrypt logins preserved the imported UUID.
+
+| Operation | Client p95 | Sampled CPU p95 | Sampled CPU maximum |
+| --------- | ---------: | --------------: | ------------------: |
+| Admit     |  80.479 ms |            2 ms |                6 ms |
+| Grant     |  80.014 ms |            2 ms |                4 ms |
+| Refund    |  80.315 ms |            2 ms |                4 ms |
+| Clawback  |   82.07 ms |            2 ms |                5 ms |
+
+Workers Observability returned 2,816 financial invocation samples for the run window and zero at or above 10 ms. D1 reported 131,186 reads, 32,400 writes and 2,179,072 added bytes. The finance-only forecast at 9,980 calls per month is 90,920 reads, 22,455 writes and 18,122,616 added bytes after 12 months. Hosted wall times from the separate DO+D1 run are context. The staggered matched staging control below supplies the baseline for the latency gate.
 
 ### Hosted D1-only rollback check
 
@@ -149,4 +162,13 @@ DO+D1 missed admission and refund p95 in round 2. D1-only missed every operation
 
 A settlement candidate combined the reservation and owner-balance lookups. It passed the Workerd race tests and the three-way ledger checks, but its refund p95 ratios were 0.237×, 4.881× and 1.242×. The candidate was kept out of the branch.
 
-The staggered follow-up ran all three backends in the same 64-second measurement windows. Each hosted-equivalent lane offered eight calls per second, with cycle starts separated by 300 ms. No measured cycle exceeded 27 ms. All 4,608 measured calls passed the same parity assertions. DO+D1 exceeded the threshold for admission in round 2 (1.275×) and refund and clawback in round 3 (1.296× and 1.211×). D1-only exceeded it for admission in every round and for grants, refunds and clawbacks in rounds 2 and 3. These matched windows reduce drift between backends, and the latency gate remains open.
+The staggered follow-up ran all three backends in the same 64-second measurement windows. Each local lane offered eight calls per second, with cycle starts separated by 300 ms. No measured cycle exceeded 27 ms. All 4,608 measured calls passed the same parity assertions. DO+D1 exceeded the threshold for admission in round 2 (1.275×) and refund and clawback in round 3 (1.296× and 1.211×). D1-only exceeded it for admission in every round and for grants, refunds and clawbacks in rounds 2 and 3. These matched windows reduce drift between backends, and the latency gate remains open.
+
+The same staggered test with direct Durable Object RPC passed the 1.20× threshold for all four operations in all three rounds. All 4,608 requests passed the exact ledger and replay checks. The largest cycle took 14.993 ms. The change passes validated request data to the Durable Object without a second HTTP body parse.
+
+| Operation | Direct RPC round 1 / 2 / 3 | D1-only round 1 / 2 / 3 |
+| --------- | -------------------------: | ----------------------: |
+| Admit     |      1.017 / 0.932 / 1.134 |   1.344 / 1.214 / 1.517 |
+| Grant     |      0.838 / 0.854 / 0.943 |   1.086 / 1.138 / 1.281 |
+| Refund    |      0.864 / 0.964 / 0.979 |   1.314 / 1.319 / 1.219 |
+| Clawback  |      0.782 / 0.876 / 1.180 |   1.163 / 1.282 / 1.171 |

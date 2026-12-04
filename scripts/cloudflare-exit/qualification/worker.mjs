@@ -18,7 +18,7 @@ export default {
     if (request.method !== 'POST') return new Response(null, { status: 405 });
     if (path === '/auth/seed') return seedAuthFixture(env.QUALIFICATION_DB, request);
     if (path === '/auth/login') return qualifyLogin(env.QUALIFICATION_DB, request);
-    if (path.startsWith('/finance/')) return financeRequest(request, env);
+    if (path.startsWith('/finance/')) return financeRequest(request, env, path.split('/').at(-1));
     if (path.startsWith('/option-b/') && env.COMPARATOR_DB) {
       const operation = path.split('/').at(-1);
       const body = await request.json().catch(() => null);

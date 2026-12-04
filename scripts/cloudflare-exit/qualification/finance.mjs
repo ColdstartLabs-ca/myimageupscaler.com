@@ -94,21 +94,17 @@ export class Finance extends DurableObject {
     return rows;
   }
 
-  async fetch(request) {
-    const operation = new URL(request.url).pathname.split('/').at(-1);
-    const body = await request.json().catch(() => null);
-    if (!validFinanceRequest(operation, body))
-      return Response.json({ outcome: 'invalid' }, { status: 400 });
+  async execute(operation, body) {
     if (operation === 'flush') {
       try {
-        return Response.json(await this.flush(body.loseAck));
+        return { body: await this.flush(body.loseAck) };
       } catch (error) {
         console.error('qualification_projection_failed', error.message);
-        return Response.json({ outcome: 'projection_failed' }, { status: 503 });
+        return { body: { outcome: 'projection_failed' }, status: 503 };
       }
     }
-    if (operation === 'audit') return Response.json(await this.audit(body.runId, body.after));
-    if (operation === 'account') return Response.json(await this.account(body.runId, body.userId));
+    if (operation === 'audit') return { body: await this.audit(body.runId, body.after) };
+    if (operation === 'account') return { body: await this.account(body.runId, body.userId) };
 
     // Arm the alarm before committing so a reset after commit leaves a durable wakeup.
     if ((await this.storage.getAlarm()) === null) {
@@ -117,10 +113,10 @@ export class Finance extends DurableObject {
     this.meter = { rowsRead: 0, rowsWritten: 0 };
     try {
       const result = this.storage.transactionSync(() => this.apply(operation, body));
-      return Response.json({ ...result, doUsage: this.meter });
+      return { body: { ...result, doUsage: this.meter } };
     } catch (error) {
       if (error !== denied) throw error;
-      return Response.json({ outcome: 'provider_unavailable', doUsage: this.meter });
+      return { body: { outcome: 'provider_unavailable', doUsage: this.meter } };
     } finally {
       this.meter = null;
     }
@@ -396,10 +392,11 @@ export class Finance extends DurableObject {
   }
 }
 
-export async function financeRequest(request, env) {
-  const copy = request.clone();
-  const body = await copy.json().catch(() => null);
-  if (!uuid(body?.runId)) return Response.json({ outcome: 'invalid' }, { status: 400 });
+export async function financeRequest(request, env, operation) {
+  const body = await request.json().catch(() => null);
+  if (!validFinanceRequest(operation, body))
+    return Response.json({ outcome: 'invalid' }, { status: 400 });
   // One authority per fixture run retains global job and Stripe reference uniqueness.
-  return env.FINANCE.getByName(body.runId).fetch(request);
+  const result = await env.FINANCE.getByName(body.runId).execute(operation, body);
+  return Response.json(result.body, { status: result.status });
 }
