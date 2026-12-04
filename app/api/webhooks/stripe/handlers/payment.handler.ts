@@ -1527,12 +1527,8 @@ export class PaymentHandler {
       typeof charge.customer === 'string' ? charge.customer : charge.customer?.id || null;
     if (!customerId) return;
 
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
+    // Lookup errors stay non-fatal here, as before.
+    const profile = await this.findProfileByCustomer(customerId, 'charge').catch(() => null);
     const userId = profile?.id;
     if (!userId) return;
 

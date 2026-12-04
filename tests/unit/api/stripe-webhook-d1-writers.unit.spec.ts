@@ -11,6 +11,8 @@ import { readD1BillingEmail } from '@server/cloudflare/auto-top-up-settlement';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe';
 import { getEmailService } from '@server/services/email.service';
+import { recordPaymentFailure } from '@server/analytics/paymentRecovery';
+import { trackServerEvent } from '@server/analytics';
 import { PaymentHandler } from '../../../app/api/webhooks/stripe/handlers/payment.handler';
 import { SubscriptionHandler } from '../../../app/api/webhooks/stripe/handlers/subscription.handler';
 
@@ -217,5 +219,29 @@ describe('customer fallback lookup on Cloudflare', () => {
       'SELECT id FROM profiles WHERE stripe_customer_id = ?'
     );
     expect(supabaseAdmin.from).not.toHaveBeenCalled();
+  });
+});
+
+describe('charge.failed on Cloudflare', () => {
+  test('finds a post-cutover customer in D1 and records the payment failure', async () => {
+    vi.clearAllMocks();
+    enable('CHECKOUT_ON_D1');
+    database.prepare.mockReturnValue({ bind: vi.fn().mockReturnThis() });
+    database.batch.mockResolvedValue([{ results: [{ id: 'user_d1' }] }]);
+    vi.mocked(trackServerEvent).mockResolvedValue(true as never);
+
+    await PaymentHandler.handleChargeFailed({
+      id: 'ch_1',
+      customer: 'cus_new',
+      payment_intent: 'pi_1',
+      amount: 900,
+      currency: 'usd',
+      failure_code: 'card_declined',
+    } as unknown as Stripe.Charge);
+
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
+    expect(recordPaymentFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user_d1', failureObjectId: 'pi_1' })
+    );
   });
 });
