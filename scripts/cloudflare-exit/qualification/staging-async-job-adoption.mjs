@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { readAccountSnapshotPage } from '../account-snapshot.mjs';
+import { adoptInFlightAsyncJobs } from '../async-job-adoption.mjs';
 import * as postgres from './postgres-control.ts';
 
 const [archive, operatorTokenFile] = process.argv.slice(2);
@@ -101,11 +102,6 @@ try {
     const snapshot = await send('account-snapshot', { table, rows });
     assert.equal(snapshot.status, 204, await snapshot.text());
   }
-  const {
-    rows: [quota],
-  } = await database.query('SELECT window_start,count FROM public.batch_usage WHERE user_id=$1', [
-    userId,
-  ]);
   await authority('importBalances', userId, 0, 1);
   const lease = {
     observationToken: null,
@@ -128,9 +124,15 @@ try {
   });
   assert.equal(rejected.status, 409);
   assert.match((await rejected.json()).error, /quota is missing/);
-  await authority('importBatchUsage', userId, quota.window_start.getTime(), quota.count);
-  assert.equal(await authority('importLegacyAsyncJob', jobId, lease), 'imported');
-  assert.equal(await authority('importLegacyAsyncJob', jobId, lease), 'replayed');
+  // The cutover step reads quota and leases from the fenced source and proves ownership.
+  assert.deepEqual(await adoptInFlightAsyncJobs(database, authority), {
+    imported: [jobId],
+    replayed: [],
+  });
+  assert.deepEqual(await adoptInFlightAsyncJobs(database, authority), {
+    imported: [],
+    replayed: [jobId],
+  });
   assert.deepEqual(await authority('readAsyncJob', randomUUID(), jobId, fingerprint), {
     outcome: 'not_found',
   });
