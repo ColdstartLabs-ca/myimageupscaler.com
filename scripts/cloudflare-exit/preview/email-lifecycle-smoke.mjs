@@ -10,7 +10,7 @@ const request = (query, key = secret) =>
     signal: AbortSignal.timeout(25_000),
   });
 assert.equal((await request('drainOnly=true', 'invalid')).status, 401);
-assert.equal((await request('')).status, 503);
+assert.equal((await request('', 'invalid')).status, 401);
 const dry = await request('drainOnly=true&dryRun=true');
 assert.equal(dry.status, 200);
 const preview = await dry.json();

@@ -1,6 +1,8 @@
 import {
   captureRecoveryIntent,
   convertRecoveryIntents,
+  expireD1RecoveryIntents,
+  readActiveD1RecoveryIntents,
   type IRecoveryIntentCapture,
 } from '@server/cloudflare/revenue-recovery-intents';
 import { serverEnv } from '@shared/config/env';
@@ -256,6 +258,7 @@ export class RevenueRecoveryService {
   }): Promise<IQueueRecoveryEligibilityResult> {
     const dryRun = options?.dryRun ?? false;
     const limit = options?.limit ?? 100;
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
     const result: IQueueRecoveryEligibilityResult = {
       scanned: 0,
       eligible: 0,
@@ -326,6 +329,7 @@ export class RevenueRecoveryService {
         campaignKey: AUDIENCE_CAMPAIGN_MAP[intent.audienceKey],
         userId: intent.userId,
         recipientEmail: authUser.email,
+        recoveryAudience: database ? intent.audienceKey : undefined,
         scheduledFor: new Date(),
         templateData: this.getTemplateData(intent),
         metadata: {
@@ -339,7 +343,7 @@ export class RevenueRecoveryService {
       if (queueResult.queued) {
         result.queued++;
         audienceCounts.queued++;
-        await this.markIntentQueued(intent.userId, intent.audienceKey);
+        if (!database) await this.markIntentQueued(intent.userId, intent.audienceKey);
       }
       if (queueResult.suppressionRecorded === true) result.suppressionsRecorded++;
       if (queueResult.suppressionRecorded === false) result.suppressionsReused++;
@@ -514,6 +518,18 @@ export class RevenueRecoveryService {
   }
 
   private async userHasPurchase(userId: string): Promise<boolean> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      const [purchases] = await database.batch([
+        database
+          .prepare(
+            `SELECT 1 FROM credit_transactions WHERE user_id = ? AND type IN ('purchase', 'subscription') LIMIT 1`
+          )
+          .bind(userId),
+      ]);
+      return purchases.results.length > 0;
+    }
+
     const { data, error } = await supabaseAdmin
       .from('credit_transactions')
       .select('id')
@@ -528,6 +544,19 @@ export class RevenueRecoveryService {
     userId: string,
     audienceKey: RecoveryAudienceKey
   ): Promise<boolean> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      const [queue] = await database.batch([
+        database
+          .prepare(
+            `SELECT 1 FROM email_lifecycle_queue
+                          WHERE user_id = ? AND campaign_key = ? AND status = 'pending' LIMIT 1`
+          )
+          .bind(userId, AUDIENCE_CAMPAIGN_MAP[audienceKey]),
+      ]);
+      return queue.results.length > 0;
+    }
+
     const { data, error } = await supabaseAdmin
       .from('email_lifecycle_queue')
       .select('id')
@@ -551,18 +580,25 @@ export class RevenueRecoveryService {
       lastSeenAt: string;
     }>
   > {
-    const { data, error } = await supabaseAdmin
-      .from('revenue_recovery_intents')
-      .select(
-        'user_id, audience_key, source, source_id, selected_key, trigger, purchase_type, last_seen_at'
-      )
-      .in('audience_key', Object.keys(AUDIENCE_CAMPAIGN_MAP))
-      .eq('status', 'active')
-      .not('identity_verified_at', 'is', null)
-      .eq('consent_basis', RECOVERY_CONSENT_BASIS)
-      .gt('expires_at', new Date().toISOString())
-      .order('last_seen_at', { ascending: true })
-      .limit(limit);
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    const audiences = Object.keys(AUDIENCE_CAMPAIGN_MAP);
+    const { data, error } = database
+      ? {
+          data: await readActiveD1RecoveryIntents(database, audiences, new Date(), limit),
+          error: null,
+        }
+      : await supabaseAdmin
+          .from('revenue_recovery_intents')
+          .select(
+            'user_id, audience_key, source, source_id, selected_key, trigger, purchase_type, last_seen_at'
+          )
+          .in('audience_key', Object.keys(AUDIENCE_CAMPAIGN_MAP))
+          .eq('status', 'active')
+          .not('identity_verified_at', 'is', null)
+          .eq('consent_basis', RECOVERY_CONSENT_BASIS)
+          .gt('expires_at', new Date().toISOString())
+          .order('last_seen_at', { ascending: true })
+          .limit(limit);
     if (error) throw new Error(`Failed to scan recovery intents: ${error.message}`);
 
     return ((data || []) as Array<Record<string, unknown>>)
@@ -598,12 +634,31 @@ export class RevenueRecoveryService {
     const remaining = Math.max(0, limit - intents.length);
     if (remaining === 0) return;
 
-    const { data, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id, subscription_status, subscription_credits_balance, purchased_credits_balance')
-      .lte('subscription_credits_balance', 1)
-      .eq('purchased_credits_balance', 0)
-      .limit(remaining);
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    const { data, error } = database
+      ? {
+          data: (
+            await database.batch([
+              database
+                .prepare(
+                  `SELECT p.id, p.subscription_status, b.subscription AS subscription_credits_balance,
+                                   b.purchased AS purchased_credits_balance
+                            FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id
+                            WHERE b.subscription <= 1 AND b.purchased = 0 ORDER BY p.id LIMIT ?`
+                )
+                .bind(remaining),
+            ])
+          )[0].results,
+          error: null,
+        }
+      : await supabaseAdmin
+          .from('profiles')
+          .select(
+            'id, subscription_status, subscription_credits_balance, purchased_credits_balance'
+          )
+          .lte('subscription_credits_balance', 1)
+          .eq('purchased_credits_balance', 0)
+          .limit(remaining);
     if (error) throw new Error(`Failed to scan high usage free profiles: ${error.message}`);
 
     const existingUsers = new Set(intents.map(intent => intent.userId));
@@ -668,18 +723,31 @@ export class RevenueRecoveryService {
       .map(([, campaignKey]) => campaignKey);
     if (!higherCampaigns.length) return false;
 
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    const cutoff = new Date(
+      Date.now() - RECOVERY_PRIORITY_SUPPRESSION_DAYS * 86_400_000
+    ).toISOString();
+    if (database) {
+      const [queue] = await database.batch([
+        database
+          .prepare(
+            `SELECT 1 FROM email_lifecycle_queue
+                          WHERE user_id = ? AND status IN ('pending', 'sent')
+                            AND campaign_key IN (SELECT value FROM json_each(?))
+                            AND julianday(created_at) >= julianday(?) LIMIT 1`
+          )
+          .bind(userId, JSON.stringify(higherCampaigns), cutoff),
+      ]);
+      return queue.results.length > 0;
+    }
+
     const { data, error } = await supabaseAdmin
       .from('email_lifecycle_queue')
       .select('id')
       .eq('user_id', userId)
       .in('campaign_key', higherCampaigns)
       .in('status', ['pending', 'sent'])
-      .gte(
-        'created_at',
-        new Date(
-          Date.now() - RECOVERY_PRIORITY_SUPPRESSION_DAYS * 24 * 60 * 60 * 1000
-        ).toISOString()
-      )
+      .gte('created_at', cutoff)
       .limit(1);
     if (error) throw new Error(`Failed to check recovery priority suppression: ${error.message}`);
     return Boolean(data?.length);
@@ -764,6 +832,9 @@ export class RevenueRecoveryService {
   }
 
   private async expireAndMinimizeRecoveryIntents(): Promise<void> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) return expireD1RecoveryIntents(database, new Date());
+
     const { error: legacyContextError } = await supabaseAdmin
       .from('revenue_recovery_intents')
       .update({ context: {} })

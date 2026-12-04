@@ -64,6 +64,31 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') return new Response(null, { status: 404 });
   if (url.hostname === 'api.replicate.com') return replicateFixture(new Request(input, init), url);
+  if (url.hostname === 'api.brevo.com') {
+    const request = new Request(input, init);
+    if (
+      url.pathname !== '/v3/smtp/email' ||
+      request.method !== 'POST' ||
+      request.headers.get('api-key') !== 'preview-fixture-brevo-key'
+    ) {
+      return new Response(null, { status: 401 });
+    }
+    const { to, htmlContent } = await request.json();
+    if (
+      !Array.isArray(to) ||
+      to.length !== 1 ||
+      !['preview-lifecycle@example.test', 'preview-scheduler-recovery@example.test'].includes(
+        to[0]?.email
+      ) ||
+      typeof htmlContent !== 'string' ||
+      !htmlContent
+    ) {
+      return Response.json({ code: 'invalid_recipient' }, { status: 400 });
+    }
+    const messageId = 'preview-brevo-' + crypto.randomUUID();
+    await env.PREVIEW_R2.put('preview-mail/lifecycle/' + messageId + '.html', htmlContent);
+    return Response.json({ messageId });
+  }
   if (
     url.hostname === 'api.cloudflare.com' &&
     url.pathname === '/client/v4/accounts/miu-supabase-exit-fixtures/email/sending/send'
@@ -82,7 +107,9 @@ globalThis.fetch = async (input, init) => {
         return new Response(null, { status: 400 });
       }
       await env.PREVIEW_R2.put(resetMailKey, link);
-    } else if (to === 'preview-lifecycle@example.test') {
+    } else if (
+      ['preview-lifecycle@example.test', 'preview-scheduler-recovery@example.test'].includes(to)
+    ) {
       if (typeof html !== 'string' || !html || typeof subject !== 'string' || !subject) {
         return new Response(null, { status: 400 });
       }

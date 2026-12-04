@@ -33,7 +33,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const startedAt = Date.now();
 
   try {
-    if (!drainOnly && configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1')) {
+    if (
+      !drainOnly &&
+      configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1') &&
+      !configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1')
+    ) {
       return NextResponse.json(
         { success: false, error: 'D1 lifecycle eligibility scheduling is unavailable' },
         { status: 503 }

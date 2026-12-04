@@ -179,6 +179,55 @@ test('D1 recipient signals retain the source policy inputs without materializing
         { event_type: 'suppressed_preference', count: 1 },
       ]
     );
+    assert.equal(
+      await enqueueLifecycleDelivery(
+        database,
+        { ...enqueue, recoveryAudience: 'checkout_abandoner' },
+        now
+      ),
+      null
+    );
+    await database.batch([
+      database
+        .prepare(`INSERT INTO profiles (id,created_at,updated_at) VALUES ('recoverer',?,?)`)
+        .bind(timestamp, timestamp),
+      database
+        .prepare(
+          `INSERT INTO "user" (id,name,email,emailVerified,createdAt,updatedAt)
+        VALUES ('recoverer','Synthetic','recoverer@example.test',1,?,?)`
+        )
+        .bind(timestamp, timestamp),
+      database
+        .prepare(
+          `INSERT INTO email_preferences (user_id,created_at,updated_at) VALUES ('recoverer',?,?)`
+        )
+        .bind(timestamp, timestamp),
+      database
+        .prepare(
+          `INSERT INTO revenue_recovery_intents
+        (id,user_id,audience_key,source,status,first_seen_at,last_seen_at,created_at,updated_at,
+         identity_verified_at,consent_basis,expires_at)
+        VALUES ('ready','recoverer','checkout_abandoner','fixture','active',?,?,?,?,?,
+         'email_preferences.marketing_emails','2026-12-10T09:00:00.000Z')`
+        )
+        .bind(timestamp, timestamp, timestamp, timestamp, timestamp),
+    ]);
+    const recoveryInput = {
+      ...enqueue,
+      userId: 'recoverer',
+      recipient: 'recoverer@example.test',
+      recoveryAudience: 'checkout_abandoner',
+    };
+    const recovery = await Promise.all(
+      Array.from({ length: 4 }, () => enqueueLifecycleDelivery(database, recoveryInput, now))
+    );
+    assert.equal(recovery.filter(result => result?.created).length, 1);
+    assert.equal(
+      await database
+        .prepare("SELECT status FROM revenue_recovery_intents WHERE id='ready'")
+        .first('status'),
+      'queued'
+    );
   } finally {
     await runtime.dispose();
   }

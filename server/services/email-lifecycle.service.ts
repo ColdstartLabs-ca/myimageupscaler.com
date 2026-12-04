@@ -19,6 +19,11 @@ import {
   retryLifecycleDelivery,
 } from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
+import {
+  readLifecycleEligibility,
+  selectLifecycleProfiles,
+  type ILifecycleEligibility,
+} from '@server/cloudflare/lifecycle-eligibility';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
@@ -123,6 +128,7 @@ export interface IQueueLifecycleEmailInput {
   templateData?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   subscriptionId?: string;
+  recoveryAudience?: string;
   forceFrequency?: LifecycleForceFrequencyOverride;
 }
 
@@ -273,15 +279,6 @@ export function compareLifecycleDueQueueRows(
   const scheduledDelta = Date.parse(left.scheduled_for) - Date.parse(right.scheduled_for);
   if (scheduledDelta !== 0) return scheduledDelta;
   return left.id.localeCompare(right.id);
-}
-
-/** Per-user signals the daily eligibility scan needs, loaded in bulk for a whole batch. */
-interface IEligibilitySignals {
-  email: string | null;
-  hasCompletedJob: boolean;
-  hasPurchase: boolean;
-  cancelingSubscription: { id: string; periodEnd: Date } | null;
-  lastJob: { completedAt: Date; processingMode?: string } | null;
 }
 
 /** Users per `.in()` filter when loading eligibility signals, to keep request URLs bounded. */
@@ -443,12 +440,19 @@ export class EmailLifecycleService {
           templateData: { userName: user.userName ?? 'there', ...input.templateData },
           metadata: input.metadata ?? {},
           subscriptionId: input.subscriptionId,
+          recoveryAudience: input.recoveryAudience,
           reason: suppression,
           classification,
         },
         now
       );
-      if (!row) return { queued: false, skipped: true, reason: 'campaign_disabled' };
+      if (!row) {
+        return {
+          queued: false,
+          skipped: true,
+          reason: input.recoveryAudience ? 'recovery_intent_unavailable' : 'campaign_disabled',
+        };
+      }
       if (row.status === 'skipped') {
         const reason = row.reason ?? undefined;
         if (row.created) {
@@ -1031,10 +1035,14 @@ export class EmailLifecycleService {
     let lifecycleQueued = 0;
     let suppressionsRecorded = 0;
     let suppressionsReused = 0;
-    const profiles = await this.selectEligibilityScanProfiles(limit);
-    const signalsByUser = await this.loadEligibilitySignals(
-      profiles.map(profile => String(profile.id))
-    );
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    const profiles = database
+      ? await selectLifecycleProfiles(database, limit, new Date())
+      : await this.selectEligibilityScanProfiles(limit);
+    const userIds = profiles.map(profile => String(profile.id));
+    const signalsByUser = database
+      ? await readLifecycleEligibility(database, userIds)
+      : await this.loadEligibilitySignals(userIds);
 
     for (const profile of profiles) {
       const userId = String(profile.id);
@@ -2297,8 +2305,8 @@ export class EmailLifecycleService {
    */
   private async loadEligibilitySignals(
     userIds: string[]
-  ): Promise<Map<string, IEligibilitySignals>> {
-    const signals = new Map<string, IEligibilitySignals>(
+  ): Promise<Map<string, ILifecycleEligibility>> {
+    const signals = new Map<string, ILifecycleEligibility>(
       userIds.map(userId => [
         userId,
         {
@@ -2381,7 +2389,7 @@ export class EmailLifecycleService {
   /** Fills in recipient emails with a bounded number of lookups in flight at a time. */
   private async resolveEligibilityEmails(
     userIds: string[],
-    signals: Map<string, IEligibilitySignals>
+    signals: Map<string, ILifecycleEligibility>
   ): Promise<void> {
     let cursor = 0;
     const workerCount = Math.min(EMAIL_LOOKUP_CONCURRENCY, userIds.length);

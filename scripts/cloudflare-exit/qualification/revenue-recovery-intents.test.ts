@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
-import { captureRecoveryIntent } from '../../../server/cloudflare/revenue-recovery-intents';
+import {
+  captureRecoveryIntent,
+  expireD1RecoveryIntents,
+  readActiveD1RecoveryIntents,
+} from '../../../server/cloudflare/revenue-recovery-intents';
 
 test('recovery capture verifies consent and identity and keeps one intent per owner and audience', async () => {
   const runtime = new Miniflare({
@@ -116,6 +120,26 @@ test('recovery capture verifies consent and identity and keeps one intent per ow
         consent_basis: 'email_preferences.marketing_emails',
       },
     ]);
+    assert.equal(
+      (await readActiveD1RecoveryIntents(database, ['checkout_abandoner'], later, 100)).length,
+      1
+    );
+    assert.equal(
+      (await readActiveD1RecoveryIntents(database, ['upgrade_click_no_purchase'], later, 100))
+        .length,
+      0
+    );
+    const afterExpiry = new Date('2026-12-11T09:00:00.001Z');
+    assert.equal(
+      (await readActiveD1RecoveryIntents(database, ['checkout_abandoner'], afterExpiry, 100))
+        .length,
+      0
+    );
+    await expireD1RecoveryIntents(database, afterExpiry);
+    assert.deepEqual(
+      await database.prepare('SELECT status, context FROM revenue_recovery_intents').first(),
+      { status: 'expired', context: '{}' }
+    );
   } finally {
     await runtime.dispose();
   }

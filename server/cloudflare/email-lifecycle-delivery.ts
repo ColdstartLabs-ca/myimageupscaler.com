@@ -525,6 +525,7 @@ interface ILifecycleEnqueueInput {
   templateData: Record<string, unknown>;
   metadata: Record<string, unknown>;
   subscriptionId?: string;
+  recoveryAudience?: string;
   reason: string | null;
   classification: {
     score: number;
@@ -549,6 +550,7 @@ export async function enqueueLifecycleDelivery(
   const id = crypto.randomUUID();
   const timestamp = now.toISOString();
   const classification = input.classification;
+  const recoveryAudience = input.recoveryAudience ?? null;
   const decision = `WITH decision AS (
     SELECT CASE WHEN c.email_type = 'marketing' AND (
       p.marketing_emails = 0 OR (CASE c.preference_key
@@ -560,6 +562,17 @@ export async function enqueueLifecycleDelivery(
     JOIN "user" u ON u.id = ?2 AND u.email = ?5 AND u.emailVerified = 1
     LEFT JOIN email_preferences p ON p.user_id = u.id
     WHERE c.key = ?1 AND c.enabled = 1
+      AND (?6 IS NULL OR (
+        p.marketing_emails = 1 AND EXISTS (
+          SELECT 1 FROM revenue_recovery_intents r
+          WHERE r.user_id = u.id AND r.audience_key = ?6 AND r.status = 'active'
+            AND r.identity_verified_at IS NOT NULL AND r.consent_basis = 'email_preferences.marketing_emails'
+            AND julianday(r.expires_at) > julianday(?4)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM credit_transactions t
+          WHERE t.user_id = u.id AND t.type IN ('purchase', 'subscription')
+        )
+      ))
   )`;
   const existing = `SELECT q.id, q.status, q.reason FROM email_lifecycle_queue q CROSS JOIN decision d
     WHERE q.user_id = ?2 AND q.campaign_key = ?1 AND (
@@ -577,11 +590,11 @@ export async function enqueueLifecycleDelivery(
             recipient_value_band, recipient_value_decision, recipient_value_reasons,
             recipient_value_policy_version, recipient_value_classified_at
           )
-          SELECT ?6, ?1, ?2, ?5, CASE WHEN d.reason IS NULL THEN 'pending' ELSE 'skipped' END,
-            d.reason, ?7, ?4, ?4, ?8, ?9, ?10, CASE WHEN d.reason IS NULL THEN ?11 END,
-            CASE WHEN d.reason IS NULL THEN ?12 END, CASE WHEN d.reason IS NULL THEN ?13 END,
-            CASE WHEN d.reason IS NULL THEN ?14 ELSE '[]' END, CASE WHEN d.reason IS NULL THEN ?15 END,
-            CASE WHEN d.reason IS NULL AND ?15 IS NOT NULL THEN ?4 END
+          SELECT ?7, ?1, ?2, ?5, CASE WHEN d.reason IS NULL THEN 'pending' ELSE 'skipped' END,
+            d.reason, ?8, ?4, ?4, ?9, ?10, ?11, CASE WHEN d.reason IS NULL THEN ?12 END,
+            CASE WHEN d.reason IS NULL THEN ?13 END, CASE WHEN d.reason IS NULL THEN ?14 END,
+            CASE WHEN d.reason IS NULL THEN ?15 ELSE '[]' END, CASE WHEN d.reason IS NULL THEN ?16 END,
+            CASE WHEN d.reason IS NULL AND ?16 IS NOT NULL THEN ?4 END
           FROM decision d WHERE NOT EXISTS (${existing})
           ON CONFLICT(user_id, campaign_key) WHERE status = 'pending' DO NOTHING
           RETURNING id, status, reason`
@@ -592,6 +605,7 @@ export async function enqueueLifecycleDelivery(
         input.reason,
         timestamp,
         input.recipient,
+        recoveryAudience,
         id,
         input.scheduledFor.toISOString(),
         JSON.stringify(input.templateData),
@@ -618,7 +632,25 @@ export async function enqueueLifecycleDelivery(
       .bind(crypto.randomUUID(), timestamp, id),
     database
       .prepare(decision + ' ' + existing + ' ORDER BY q.created_at DESC, q.id DESC LIMIT 1')
-      .bind(input.campaign, input.userId, input.reason, timestamp, input.recipient),
+      .bind(
+        input.campaign,
+        input.userId,
+        input.reason,
+        timestamp,
+        input.recipient,
+        recoveryAudience
+      ),
+    ...(recoveryAudience
+      ? [
+          database
+            .prepare(
+              `UPDATE revenue_recovery_intents SET status = 'queued', queued_at = ?1, updated_at = ?1
+               WHERE user_id = ?2 AND audience_key = ?3 AND status = 'active'
+                 AND EXISTS (SELECT 1 FROM email_lifecycle_queue WHERE id = ?4 AND status = 'pending')`
+            )
+            .bind(timestamp, input.userId, recoveryAudience, id),
+        ]
+      : []),
   ]);
   const created = inserted.results[0] as ILifecycleEnqueueRow | undefined;
   if (created) return { ...created, created: true };

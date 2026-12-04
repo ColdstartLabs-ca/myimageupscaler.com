@@ -106,3 +106,41 @@ export async function captureRecoveryIntent(
   ]);
   return captured.results.length > 0;
 }
+
+export async function expireD1RecoveryIntents(
+  database: IAccountDatabase,
+  now: Date
+): Promise<void> {
+  await database.batch([
+    database
+      .prepare(
+        `UPDATE revenue_recovery_intents SET status = CASE WHEN expires_at IS NULL THEN 'active' ELSE 'expired' END,
+           context = '{}', updated_at = ?
+         WHERE status = 'active' AND (
+           (expires_at IS NULL AND context <> '{}') OR julianday(expires_at) < julianday(?)
+         )`
+      )
+      .bind(now.toISOString(), now.toISOString()),
+  ]);
+}
+
+export async function readActiveD1RecoveryIntents(
+  database: IAccountDatabase,
+  audienceKeys: readonly string[],
+  now: Date,
+  limit: number
+): Promise<unknown[]> {
+  const [intents] = await database.batch([
+    database
+      .prepare(
+        `SELECT user_id, audience_key, source, source_id, selected_key, trigger, purchase_type, last_seen_at
+         FROM revenue_recovery_intents
+         WHERE audience_key IN (SELECT value FROM json_each(?)) AND status = 'active'
+           AND identity_verified_at IS NOT NULL AND consent_basis = 'email_preferences.marketing_emails'
+           AND julianday(expires_at) > julianday(?)
+         ORDER BY last_seen_at, id LIMIT ?`
+      )
+      .bind(JSON.stringify(audienceKeys), now.toISOString(), limit),
+  ]);
+  return intents.results;
+}
