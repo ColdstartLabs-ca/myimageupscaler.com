@@ -1,0 +1,157 @@
+import { z } from 'zod';
+import { applyPostgresBatch, atCheckpoint } from './replication-checkpoint.mjs';
+
+const uuid = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+const timestamp = z
+  .string()
+  .datetime({ offset: true })
+  .refine(value => !/\.\d{7}/.test(value), 'PostgreSQL timestamps have up to six fractional digits')
+  .transform(value => {
+    const microseconds = (/\.(\d{1,6})(?:Z|[+-]\d{2}:?\d{2})$/.exec(value)?.[1] ?? '').padEnd(
+      6,
+      '0'
+    );
+    return new Date(value).toISOString().replace(/\.\d{3}Z$/, '.' + microseconds + 'Z');
+  });
+const flag = z.boolean().transform(Number);
+const text = z.string();
+const tables = {
+  profiles: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      stripe_customer_id: text.nullable(),
+      subscription_status: z
+        .enum(['active', 'trialing', 'past_due', 'canceled', 'unpaid'])
+        .nullable(),
+      subscription_tier: text.nullable(),
+      role: z.enum(['user', 'admin']),
+      created_at: timestamp,
+      updated_at: timestamp,
+      signup_country: text.nullable(),
+      region_tier: z.enum(['standard', 'restricted', 'paywalled']).nullable(),
+      is_flagged_freeloader: flag,
+      engagement_discount_offered_at: timestamp.nullable(),
+      engagement_discount_expires_at: timestamp.nullable(),
+    },
+  },
+  subscriptions: {
+    cursorType: 'text',
+    shape: {
+      id: text.min(1),
+      user_id: uuid,
+      status: text.min(1),
+      price_id: text.min(1),
+      current_period_start: timestamp,
+      current_period_end: timestamp,
+      cancel_at_period_end: flag,
+      canceled_at: timestamp.nullable(),
+      created_at: timestamp,
+      updated_at: timestamp,
+      trial_end: timestamp.nullable(),
+      cancellation_reason: text.nullable(),
+      scheduled_price_id: text.nullable(),
+      scheduled_change_date: timestamp.nullable(),
+      retention_claim_id: uuid.nullable(),
+      retention_claimed_at: timestamp.nullable(),
+    },
+  },
+};
+const pageSize = 64;
+const replicationSource = 'public.account_state';
+
+export async function readAccountSnapshotPage(connection, table, afterId = null) {
+  if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
+  const { cursorType, shape } = tables[table];
+  const { rows } = await connection.query(
+    `SELECT to_jsonb(source) AS row FROM (
+      SELECT ${Object.keys(shape).join(', ')} FROM public.${table}
+      WHERE ($1::${cursorType} IS NULL OR id > $1)
+      ORDER BY id LIMIT ${pageSize}
+    ) source`,
+    [afterId]
+  );
+  return rows.map(({ row }) => row);
+}
+
+export async function importAccountSnapshotPage(db, table, rows) {
+  if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
+  const { shape } = tables[table];
+  const parsed = z.array(z.object(shape)).min(1).max(pageSize).safeParse(rows);
+  if (!parsed.success) throw new Error('Invalid account snapshot page for ' + table);
+  if (new Set(parsed.data.map(({ id }) => id)).size !== parsed.data.length) {
+    throw new Error('Repeated source account snapshot identifier');
+  }
+  const columns = Object.keys(shape);
+  const matches = columns.slice(1).map(column => `${table}.${column} IS excluded.${column}`);
+  // A non-identical repeat violates the existing ID constraint and rolls back the batch.
+  const insert = `INSERT INTO ${table} (${columns.join(', ')})
+    VALUES (${columns.map(() => '?').join(', ')})
+    ON CONFLICT(id) DO UPDATE SET id = CASE WHEN ${matches.join(' AND ')}
+      THEN excluded.id ELSE NULL END`;
+  await db.batch(
+    parsed.data.map(row => db.prepare(insert).bind(...columns.map(column => row[column])))
+  );
+}
+
+export function decodeAccountTransaction(transaction) {
+  if (!Array.isArray(transaction.change)) throw new Error('Invalid account WAL transaction');
+  return transaction.change.map(change => {
+    const { table } = change;
+    if (change.schema !== 'public' || !Object.hasOwn(tables, table)) {
+      throw new Error('Unexpected account replication source');
+    }
+    const keyIndex = change.oldkeys?.keynames.indexOf('id');
+    const previousId = keyIndex >= 0 ? change.oldkeys.keyvalues[keyIndex] : undefined;
+    const { shape } = tables[table];
+    if (change.kind === 'delete') {
+      const id = shape.id.parse(previousId);
+      return { table, kind: 'delete', id };
+    }
+    if (change.kind !== 'insert' && change.kind !== 'update') {
+      throw new Error('Unsupported account WAL operation');
+    }
+    const row = Object.fromEntries(
+      change.columnnames.flatMap((column, index) => {
+        if (!Object.hasOwn(shape, column)) return [];
+        const value = change.columnvalues[index];
+        const normalized =
+          typeof value === 'string' && change.columntypes[index] === 'timestamp with time zone'
+            ? value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00')
+            : value;
+        return [[column, normalized]];
+      })
+    );
+    z.object(shape).parse(row);
+    if (previousId !== undefined && previousId !== row.id) {
+      throw new Error('Account WAL source ID changed');
+    }
+    return { table, kind: 'upsert', row };
+  });
+}
+
+export function applyAccountBatch(db, batch) {
+  return applyPostgresBatch(db, replicationSource, batch, (database, change, previous) => {
+    const { table } = change;
+    if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
+    const { shape } = tables[table];
+    if (change.kind === 'delete') {
+      return database
+        .prepare(`DELETE FROM ${table} WHERE id = ? AND ${atCheckpoint}`)
+        .bind(shape.id.parse(change.id), replicationSource, previous);
+    }
+    if (change.kind !== 'upsert') throw new Error('Unsupported account replication operation');
+    const row = z.object(shape).parse(change.row);
+    const columns = Object.keys(shape);
+    return database
+      .prepare(
+        `INSERT INTO ${table} (${columns.join(', ')})
+      SELECT ${columns.map(() => '?').join(', ')} WHERE ${atCheckpoint}
+      ON CONFLICT(id) DO UPDATE SET ${columns
+        .slice(1)
+        .map(column => column + ' = excluded.' + column)
+        .join(', ')}`
+      )
+      .bind(...columns.map(column => row[column]), replicationSource, previous);
+  });
+}

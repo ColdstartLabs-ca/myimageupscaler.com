@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { Miniflare } from 'miniflare';
+import {
+  applyAccountBatch,
+  decodeAccountTransaction,
+  importAccountSnapshotPage,
+} from '../account-snapshot.mjs';
+
+test('account snapshot preserves roles and scheduled subscription changes and rejects drift atomically', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    const schema = await readFile(
+      new URL('../../../d1/migrations/0005_account_reads.sql', import.meta.url),
+      'utf8'
+    );
+    await db.batch(
+      schema
+        .split(';')
+        .map(sql => sql.trim())
+        .filter(Boolean)
+        .map(sql => db.prepare(sql))
+    );
+    const id = randomUUID();
+    const at = '2026-12-04T03:00:00.012345+01:00';
+    const expected = '2026-12-04T02:00:00.012345Z';
+    const profile = {
+      id,
+      stripe_customer_id: 'cus_snapshot',
+      subscription_status: 'active',
+      subscription_tier: 'pro',
+      role: 'admin',
+      created_at: at,
+      updated_at: at,
+      signup_country: 'CA',
+      region_tier: 'standard',
+      is_flagged_freeloader: false,
+      engagement_discount_offered_at: null,
+      engagement_discount_expires_at: null,
+    };
+    const subscription = {
+      id: 'sub_snapshot',
+      user_id: id,
+      status: 'active',
+      price_id: 'price_before',
+      current_period_start: at,
+      current_period_end: at,
+      cancel_at_period_end: true,
+      canceled_at: null,
+      created_at: at,
+      updated_at: at,
+      trial_end: null,
+      cancellation_reason: null,
+      scheduled_price_id: 'price_after',
+      scheduled_change_date: at,
+      retention_claim_id: randomUUID(),
+      retention_claimed_at: at,
+    };
+    await assert.rejects(importAccountSnapshotPage(db, 'subscriptions', [subscription]));
+    await importAccountSnapshotPage(db, 'profiles', [profile]);
+    await importAccountSnapshotPage(db, 'subscriptions', [subscription]);
+    await importAccountSnapshotPage(db, 'profiles', [profile]);
+    await importAccountSnapshotPage(db, 'subscriptions', [subscription]);
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'subscriptions', [
+        { ...subscription, id: 'sub_should_rollback' },
+        { ...subscription, scheduled_price_id: 'price_drift' },
+      ])
+    );
+    const { results: profiles } = await db.prepare('SELECT * FROM profiles').all();
+    const { results: subscriptions } = await db.prepare('SELECT * FROM subscriptions').all();
+    assert.deepEqual(profiles, [
+      { ...profile, is_flagged_freeloader: 0, created_at: expected, updated_at: expected },
+    ]);
+    assert.deepEqual(subscriptions, [
+      {
+        ...subscription,
+        cancel_at_period_end: 1,
+        created_at: expected,
+        updated_at: expected,
+        current_period_start: expected,
+        current_period_end: expected,
+        scheduled_change_date: expected,
+        retention_claimed_at: expected,
+      },
+    ]);
+
+    await db
+      .prepare(
+        'CREATE TABLE migration_checkpoints (source TEXT PRIMARY KEY, position TEXT, batch_digest TEXT)'
+      )
+      .run();
+    await db
+      .prepare("INSERT INTO migration_checkpoints VALUES ('public.account_state', '0/0', NULL)")
+      .run();
+    const changes = decodeAccountTransaction({
+      change: [
+        {
+          schema: 'public',
+          table: 'profiles',
+          kind: 'update',
+          columnnames: [...Object.keys(profile), 'signup_ip'],
+          columnvalues: [
+            ...Object.values({
+              ...profile,
+              role: 'user',
+              updated_at: '2026-12-04 02:00:00.123456+00',
+            }),
+            'ignored',
+          ],
+          columntypes: Object.keys(profile).map(column =>
+            column.endsWith('_at') ? 'timestamp with time zone' : 'text'
+          ),
+          oldkeys: { keynames: ['id'], keyvalues: [id] },
+        },
+        {
+          schema: 'public',
+          table: 'subscriptions',
+          kind: 'delete',
+          oldkeys: { keynames: ['id'], keyvalues: [subscription.id] },
+        },
+      ],
+    });
+    assert.equal(Object.hasOwn(changes[0].row, 'signup_ip'), false);
+    const batch = { previousPosition: '0/0', position: '0/C0', changes };
+    assert.equal(await applyAccountBatch(db, batch), 'applied');
+    assert.equal(await applyAccountBatch(db, batch), 'replayed');
+    assert.equal(await db.prepare('SELECT role FROM profiles').first('role'), 'user');
+    assert.equal(
+      await db.prepare('SELECT updated_at FROM profiles').first('updated_at'),
+      '2026-12-04T02:00:00.123456Z'
+    );
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM subscriptions').first('n'), 0);
+  } finally {
+    await runtime.dispose();
+  }
+});
