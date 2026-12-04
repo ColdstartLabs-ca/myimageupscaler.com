@@ -171,7 +171,7 @@ export default {
       } else if (path === cronPath && request.method === 'POST') {
         response = await application.fetch(request, env, ctx);
       } else if (
-        ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(path) &&
+        ['/api/auth/sign-in/email', '/api/auth/sign-out', '/api/auth/bridge'].includes(path) &&
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);

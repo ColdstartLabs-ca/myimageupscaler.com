@@ -74,6 +74,31 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
     assert.match(upgraded ?? '', /^[0-9a-f]{32}:[0-9a-f]{128}$/);
     assert.equal((await login(password, origin, '192.0.2.3')).status, 200);
     assert.equal(await storedHash(), upgraded);
+
+    const bridged = await auth.api.bridgeLegacySession({
+      asResponse: true,
+      body: { userId, email },
+      headers: new Headers(),
+    });
+    assert.equal(bridged.status, 204);
+    const bridgeCookie = bridged.headers.getSetCookie()[0]?.split(';')[0];
+    assert.ok(bridgeCookie);
+    const bridgeHeaders = new Headers({ cookie: bridgeCookie });
+    const bridgeSession = await auth.api.getSession({ headers: bridgeHeaders });
+    assert.equal(bridgeSession?.user.id, userId);
+    const replay = await auth.api.bridgeLegacySession({
+      asResponse: true,
+      body: { userId, email },
+      headers: bridgeHeaders,
+    });
+    assert.equal(replay.status, 204);
+    assert.deepEqual(replay.headers.getSetCookie(), []);
+    const mismatched = await auth.api.bridgeLegacySession({
+      asResponse: true,
+      body: { userId, email: 'different@example.test' },
+      headers: new Headers(),
+    });
+    assert.equal(mismatched.status, 409);
   } finally {
     await runtime.dispose();
   }

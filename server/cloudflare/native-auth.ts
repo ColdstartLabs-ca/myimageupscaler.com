@@ -1,5 +1,11 @@
 import { type BetterAuthOptions, betterAuth } from 'better-auth';
-import { APIError, createAuthMiddleware } from 'better-auth/api';
+import {
+  APIError,
+  createAuthEndpoint,
+  createAuthMiddleware,
+  getSessionFromCtx,
+} from 'better-auth/api';
+import { setSessionCookie } from 'better-auth/cookies';
 import { compare } from 'bcryptjs';
 import { z } from 'zod';
 
@@ -11,15 +17,52 @@ export type NativeAuthDatabase = Extract<
 const legacyBcrypt = /^\$2[aby]\$10\$[./0-9A-Za-z]{53}$/;
 const signInEmail = z.string().email().max(254);
 
+const legacySessionBridge = {
+  id: 'legacy-session-bridge',
+  endpoints: {
+    bridgeLegacySession: createAuthEndpoint.serverOnly(
+      {
+        method: 'POST',
+        body: z.object({ userId: z.string().uuid(), email: signInEmail }),
+      },
+      async ctx => {
+        const { userId, email } = ctx.body;
+        const { internalAdapter } = ctx.context;
+        const user = await internalAdapter.findUserById(userId);
+        if (!user?.emailVerified || user.email.toLowerCase() !== email.toLowerCase()) {
+          throw new APIError('CONFLICT', { message: 'Verified identity is unavailable' });
+        }
+
+        const current = await getSessionFromCtx(ctx, {
+          disableCookieCache: true,
+          disableRefresh: true,
+        });
+        if (current?.user.id === userId) return new Response(null, { status: 204 });
+        if (current) {
+          throw new APIError('CONFLICT', {
+            message: 'Existing session belongs to another account',
+          });
+        }
+
+        const session = await internalAdapter.createSession(userId);
+        await setSessionCookie(ctx, { session, user });
+        return new Response(null, { status: 204 });
+      }
+    ),
+  },
+};
+type NativeAuthOptions = BetterAuthOptions & { plugins: [typeof legacySessionBridge] };
+
 export function createNativeAuth(
   database: NativeAuthDatabase,
   origin: string,
   secret: string
-): ReturnType<typeof betterAuth> {
-  return betterAuth<BetterAuthOptions>({
+): ReturnType<typeof betterAuth<NativeAuthOptions>> {
+  return betterAuth<NativeAuthOptions>({
     database,
     secret,
     baseURL: origin,
+    plugins: [legacySessionBridge],
     emailAndPassword: {
       enabled: true,
       disableSignUp: true,

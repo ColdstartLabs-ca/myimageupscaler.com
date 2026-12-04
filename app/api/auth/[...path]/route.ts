@@ -7,7 +7,9 @@ async function handle(request: Request): Promise<Response> {
   const origin = new URL(serverEnv.BASE_URL).origin;
   const noStore = { 'cache-control': 'private, no-store' };
   const secret = serverEnv.BETTER_AUTH_SECRET;
+  const bridge = request.method === 'POST' && path === '/api/auth/bridge';
   const allow =
+    bridge ||
     (request.method === 'GET' && path === '/api/auth/get-session') ||
     (request.method === 'POST' && ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(path));
   if (!secret || !allow) return new Response(null, { status: 404, headers: noStore });
@@ -22,10 +24,31 @@ async function handle(request: Request): Promise<Response> {
       { status: 503, headers: noStore }
     );
   }
-  const response = await createNativeAuth(database, origin, secret).handler(request);
+  const auth = createNativeAuth(database, origin, secret);
+  let response: Response;
+  if (bridge) {
+    const userId = request.headers.get('x-user-id');
+    const email = request.headers.get('x-user-email');
+    if (!userId || !email) {
+      return Response.json(
+        { error: 'Verified legacy identity required' },
+        {
+          status: 401,
+          headers: noStore,
+        }
+      );
+    }
+    response = await auth.api.bridgeLegacySession({
+      asResponse: true,
+      body: { userId, email },
+      headers: request.headers,
+    });
+  } else {
+    response = await auth.handler(request);
+  }
   const headers = new Headers(response.headers);
   headers.set('cache-control', noStore['cache-control']);
-  if (!response.ok || path === '/api/auth/sign-out') {
+  if (bridge || !response.ok || path === '/api/auth/sign-out') {
     return new Response(response.body, { status: response.status, headers });
   }
 
