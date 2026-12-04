@@ -54,6 +54,7 @@ test('credit grants preserve source references, pool balances and durable projec
       '0003_credit_projection',
       '0004_processing_credit_reservations',
       '0006_async_reservation_context',
+      '0007_async_prediction_id',
     ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -369,10 +370,59 @@ test('credit grants preserve source references, pool balances and durable projec
     );
     await assert.rejects(call('refundReservation', asyncUser, asyncJob), /async/i);
     await call('flush');
+    const attemptId = asyncAdmissions[0].reservation.attempt_id;
+    assert.equal(
+      await call('recordAsyncPrediction', other, asyncJob, attemptId, 'preview_prediction'),
+      false
+    );
+    assert.equal(
+      await call('recordAsyncPrediction', asyncUser, asyncJob, jobId, 'preview_prediction'),
+      false
+    );
+    assert.equal(
+      await call('recordAsyncPrediction', asyncUser, asyncJob, attemptId, 'preview_prediction'),
+      true
+    );
+    assert.equal(
+      await call('recordAsyncPrediction', asyncUser, asyncJob, attemptId, 'preview_prediction'),
+      true
+    );
+    assert.equal(
+      await call('recordAsyncPrediction', asyncUser, asyncJob, attemptId, 'conflicting_prediction'),
+      false
+    );
+    const replay = await call('admitAsyncJob', input);
+    assert.equal(replay.reservation.provider_prediction_id, 'preview_prediction');
+    assert.equal(replay.reservation.provider_phase, 'processing');
+    await sink
+      .prepare(
+        `CREATE TRIGGER fail_prediction_projection BEFORE UPDATE OF provider_prediction_id
+       ON processing_credit_reservations BEGIN SELECT RAISE(ABORT, 'prediction sink unavailable'); END`
+      )
+      .run();
+    await assert.rejects(call('flush'), /prediction sink unavailable/);
+    assert.equal(
+      await sink
+        .prepare(
+          'SELECT provider_prediction_id FROM processing_credit_reservations WHERE job_id = ?'
+        )
+        .bind(asyncJob)
+        .first('provider_prediction_id'),
+      null
+    );
+    await sink.prepare('DROP TRIGGER fail_prediction_projection').run();
+    const setPrediction = sink.prepare(
+      'UPDATE processing_credit_reservations SET provider_prediction_id = ? WHERE job_id = ?'
+    );
+    await setPrediction.bind('conflicting_destination', asyncJob).run();
+    await assert.rejects(call('flush'), /projection conflicts/);
+    await setPrediction.bind(null, asyncJob).run();
+    await call('flush');
+    await call('flush');
     assert.deepEqual(
       await sink
         .prepare(
-          'SELECT execution_mode, request_fingerprint, resolved_model, status FROM processing_credit_reservations WHERE job_id = ?'
+          'SELECT execution_mode, request_fingerprint, resolved_model, status, provider_prediction_id, provider_phase FROM processing_credit_reservations WHERE job_id = ?'
         )
         .bind(asyncJob)
         .first(),
@@ -381,6 +431,8 @@ test('credit grants preserve source references, pool balances and durable projec
         request_fingerprint: input.fingerprint,
         resolved_model: input.model,
         status: 'processing',
+        provider_prediction_id: 'preview_prediction',
+        provider_phase: 'processing',
       }
     );
   } finally {

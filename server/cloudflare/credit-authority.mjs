@@ -93,6 +93,13 @@ const schema = `
     fingerprint TEXT NOT NULL,
     details TEXT NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS async_predictions (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES async_upscale_context(job_id),
+    prediction_id TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    projected INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS pending_async_predictions ON async_predictions(job_id) WHERE projected = 0;
 `;
 
 export class CreditAuthority extends DurableObject {
@@ -685,6 +692,53 @@ export class CreditAuthority extends DurableObject {
     return id;
   }
 
+  async recordAsyncPrediction(userId, jobId, attemptId, predictionId) {
+    if (typeof predictionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(predictionId)) {
+      throw new Error('Invalid provider prediction ID');
+    }
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [context] = sql
+        .exec(
+          `SELECT c.details FROM async_upscale_context c
+         JOIN credit_reservations r ON r.job_id = c.job_id
+         WHERE c.job_id = ? AND r.user_id = ?`,
+          jobId,
+          userId
+        )
+        .toArray();
+      if (!context) return false;
+      const reservation = JSON.parse(context.details);
+      if (reservation.attempt_id !== attemptId) return false;
+      if (reservation.provider_prediction_id !== null) {
+        return reservation.provider_prediction_id === predictionId;
+      }
+      const now = new Date().toISOString();
+      if (
+        reservation.status !== 'processing' ||
+        reservation.provider_phase !== 'submitting' ||
+        reservation.execution_deadline_at <= now
+      )
+        return false;
+      reservation.provider_prediction_id = predictionId;
+      reservation.provider_phase = 'processing';
+      reservation.next_observation_at = now;
+      sql.exec(
+        'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
+        JSON.stringify(reservation),
+        jobId
+      );
+      sql.exec(
+        'INSERT INTO async_predictions (job_id, prediction_id, recorded_at) VALUES (?, ?, ?)',
+        jobId,
+        predictionId,
+        now
+      );
+      return true;
+    });
+  }
+
   async #scheduleProjection() {
     if ((await this.storage.getAlarm()) === null) {
       await this.storage.setAlarm(Date.now() + projectionDelay);
@@ -693,8 +747,11 @@ export class CreditAuthority extends DurableObject {
 
   async alarm() {
     if (
-      !this.storage.sql.exec('SELECT 1 FROM credit_ledger WHERE projected = 0 LIMIT 1').toArray()
-        .length
+      !this.storage.sql
+        .exec(
+          'SELECT 1 FROM credit_ledger WHERE projected = 0 UNION ALL SELECT 1 FROM async_predictions WHERE projected = 0 LIMIT 1'
+        )
+        .toArray().length
     ) {
       return;
     }
@@ -770,7 +827,7 @@ export class CreditAuthority extends DurableObject {
            THEN 'replicate_async_v1' ELSE 'conflict' END,${asyncContextColumns
              .map(column => `${column} = ?`)
              .join(', ')}, failure_reason = ?
-       WHERE job_id = ? AND usage_transaction_id = ?`
+       WHERE job_id = ? AND usage_transaction_id = ? AND provider_prediction_id IS NULL`
       )
       .bind(
         reservation.request_fingerprint,
@@ -784,6 +841,45 @@ export class CreditAuthority extends DurableObject {
   }
 
   async flush() {
+    await this.#flushLedger();
+    const predictions = this.storage.sql
+      .exec(
+        `SELECT p.* FROM async_predictions p
+         JOIN credit_reservations r ON r.job_id = p.job_id
+         JOIN credit_ledger l ON l.transaction_id = r.usage_transaction_id
+         WHERE p.projected = 0 AND l.projected = 1 ORDER BY p.job_id LIMIT 32`
+      )
+      .toArray();
+    if (!predictions.length) return;
+    const db = this.env.APP_DB;
+    const results = await db.batch(
+      predictions.map(row =>
+        db
+          .prepare(
+            `UPDATE processing_credit_reservations SET
+         provider_phase = CASE WHEN provider_prediction_id IS NULL THEN 'processing' ELSE provider_phase END,
+         next_observation_at = CASE WHEN provider_prediction_id IS NULL THEN ? ELSE next_observation_at END,
+         provider_prediction_id = ?, updated_at = MAX(updated_at, ?)
+       WHERE job_id = ? AND execution_mode = 'replicate_async_v1'
+         AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)`
+          )
+          .bind(row.recorded_at, row.prediction_id, row.recorded_at, row.job_id, row.prediction_id)
+      )
+    );
+    for (const [index, row] of predictions.entries()) {
+      if (results[index].meta.changes === 1) {
+        this.storage.sql.exec(
+          'UPDATE async_predictions SET projected = 1 WHERE job_id = ?',
+          row.job_id
+        );
+      }
+    }
+    if (results.some(result => result.meta.changes !== 1)) {
+      throw new Error('Async prediction projection conflicts with the reservation');
+    }
+  }
+
+  async #flushLedger() {
     const ledger = this.storage.sql
       .exec('SELECT * FROM credit_ledger WHERE projected = 0 ORDER BY seq LIMIT 32')
       .toArray();

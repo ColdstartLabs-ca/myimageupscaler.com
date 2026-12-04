@@ -124,6 +124,7 @@ async function creditAuthorityProbe(request, env) {
       'acquireProviderPermit',
       'recordProviderOutcome',
       'admitAsyncJob',
+      'recordAsyncPrediction',
       'flush',
     ].includes(body.method) ||
     !Array.isArray(body.args)
