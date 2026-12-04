@@ -60,6 +60,8 @@ const asyncObservationColumns = [
   'output_expires_at',
   'failure_code',
   'failure_reason',
+  'hard_worker_outcome',
+  'hard_worker_observed_at',
   'batch_slot_released_at',
   'provider_health_recorded_at',
   'delivery_attempted_at',
@@ -915,6 +917,42 @@ export class CreditAuthority extends DurableObject {
       consumed_purchased: purchased,
       usage_transaction_id: usageId,
     };
+  }
+
+  async observeTail(jobId, outcome, rayBinding) {
+    if (
+      !validUserId(jobId) ||
+      !['exception', 'exceededCpu', 'exceededMemory'].includes(outcome) ||
+      typeof rayBinding !== 'string' ||
+      !rayBinding.startsWith('active_ray:') ||
+      rayBinding.length > 139
+    ) {
+      throw new Error('Invalid Tail observation');
+    }
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const [job] = this.storage.sql
+        .exec(
+          `SELECT c.details FROM credit_reservations r
+           LEFT JOIN async_upscale_context c ON c.job_id = r.job_id WHERE r.job_id = ?`,
+          jobId
+        )
+        .toArray();
+      if (!job) return 'legacy';
+      if (!job.details) return 'handled';
+      const reservation = JSON.parse(job.details);
+      if (
+        reservation.status === 'processing' &&
+        reservation.failure_reason === rayBinding &&
+        !reservation.hard_worker_observed_at
+      ) {
+        const now = new Date().toISOString();
+        reservation.hard_worker_outcome = 'tail_observed_' + outcome;
+        reservation.hard_worker_observed_at = now;
+        this.#storeAsyncState(reservation, now);
+      }
+      return 'handled';
+    });
   }
 
   async refundReservation(userId, jobId, reason = 'processing_failed') {

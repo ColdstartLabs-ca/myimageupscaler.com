@@ -1,3 +1,4 @@
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 import { UUID_V4_PATTERN } from '@shared/validation/uuid';
@@ -40,6 +41,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const { jobId, outcome, rayId } = parsed.data;
+  const rayBinding = workerRayBinding(rayId);
+  try {
+    const cloudflare = configuredCreditAuthority<{
+      observeTail(
+        jobId: string,
+        outcome: z.infer<typeof hardWorkerOutcomes>,
+        rayBinding: string
+      ): Promise<'legacy' | 'handled'>;
+    }>();
+    if (
+      cloudflare &&
+      (await cloudflare.authority.observeTail(jobId, outcome, rayBinding)) === 'handled'
+    ) {
+      return NextResponse.json({ success: true, refunded: false });
+    }
+  } catch (error) {
+    console.error('Tail observation credit authority unavailable', { jobId, outcome, error });
+    return NextResponse.json({ success: false, refunded: false }, { status: 503 });
+  }
   const { data: reservation, error: lookupError } = await supabaseAdmin
     .from('processing_credit_reservations')
     .select('user_id, status, failure_reason')
@@ -58,7 +78,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (
     !reservation ||
     reservation.status !== 'processing' ||
-    reservation.failure_reason !== workerRayBinding(rayId)
+    reservation.failure_reason !== rayBinding
   ) {
     return NextResponse.json({ success: true, refunded: false });
   }

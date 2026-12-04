@@ -408,7 +408,12 @@ export default {
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (
-        [cronPath, '/api/cron/email-lifecycle', '/api/cron/gallery-cleanup'].includes(path) &&
+        [
+          cronPath,
+          '/api/cron/email-lifecycle',
+          '/api/cron/gallery-cleanup',
+          '/api/cron/upscale-tail-refund',
+        ].includes(path) &&
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);

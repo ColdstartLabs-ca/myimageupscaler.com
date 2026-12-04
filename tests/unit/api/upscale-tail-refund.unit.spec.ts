@@ -7,10 +7,15 @@ const mocks = vi.hoisted(() => ({
   eq: vi.fn(),
   maybeSingle: vi.fn(),
   rpc: vi.fn(),
+  configured: vi.fn(),
+  observeTail: vi.fn(),
 }));
 
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
+}));
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: mocks.configured,
 }));
 vi.mock('@shared/config/env', () => ({
   serverEnv: { CRON_SECRET: 'tail-secret' },
@@ -31,6 +36,7 @@ function request(body: unknown, secret = 'tail-secret'): NextRequest {
 describe('POST /api/cron/upscale-tail-refund', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.configured.mockReturnValue(undefined);
     mocks.from.mockReturnValue({ select: mocks.select });
     mocks.select.mockReturnValue({ eq: mocks.eq });
     mocks.eq.mockReturnValue({ maybeSingle: mocks.maybeSingle });
@@ -39,6 +45,29 @@ describe('POST /api/cron/upscale-tail-refund', () => {
       error: null,
     });
     mocks.rpc.mockResolvedValue({ data: true, error: null });
+  });
+
+  it('routes an async Tail observation to the credit authority without refunding it', async () => {
+    mocks.configured.mockReturnValue({ authority: { observeTail: mocks.observeTail } });
+    mocks.observeTail.mockResolvedValue('handled');
+    const response = await POST(request({ jobId, outcome: 'exception', rayId: 'abc-123' }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, refunded: false });
+    expect(mocks.observeTail).toHaveBeenCalledWith(jobId, 'exception', 'active_ray:abc-123');
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('falls back to source for a legacy reservation and fails closed if DO lookup fails', async () => {
+    mocks.configured.mockReturnValue({ authority: { observeTail: mocks.observeTail } });
+    mocks.observeTail
+      .mockResolvedValueOnce('legacy')
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const body = { jobId, outcome: 'exception', rayId: 'abc-123' };
+    const legacy = await POST(request(body));
+    await expect(legacy.json()).resolves.toMatchObject({ refunded: true });
+    const failed = await POST(request(body));
+    expect(failed.status).toBe(503);
+    expect(mocks.from).toHaveBeenCalledTimes(1);
   });
 
   it('refunds the exact processing reservation after a verified hard Worker failure', async () => {

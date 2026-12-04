@@ -59,6 +59,7 @@ test('credit grants preserve source references, pool balances and durable projec
       '0009_async_delivery_completion',
       '0010_async_recovery_discovery',
       '0011_async_observation_lease',
+      '0035_async_hard_worker_observation',
     ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -336,6 +337,7 @@ test('credit grants preserve source references, pool balances and durable projec
       storagePath: asyncUser + '/synthetic.webp',
       model: 'preview-model',
       tier: 'preview',
+      workerRay: 'bound-ray-fixture',
       resultContext: { fixture: true },
       amount: 5,
       batchLimit: 1,
@@ -374,6 +376,50 @@ test('credit grants preserve source references, pool balances and durable projec
     );
     await assert.rejects(call('refundReservation', asyncUser, asyncJob), /async/i);
     await call('flush');
+    assert.equal(
+      await call('observeTail', crypto.randomUUID(), 'exception', 'active_ray:bound-ray-fixture'),
+      'legacy'
+    );
+    assert.equal(
+      await call('observeTail', asyncJob, 'exception', 'active_ray:wrong-ray'),
+      'handled'
+    );
+    const hardOutcome = () =>
+      sink
+        .prepare(
+          'SELECT hard_worker_outcome, hard_worker_observed_at, status FROM processing_credit_reservations WHERE job_id = ?'
+        )
+        .bind(asyncJob)
+        .first();
+    await call('flush');
+    assert.deepEqual(await hardOutcome(), {
+      hard_worker_outcome: null,
+      hard_worker_observed_at: null,
+      status: 'processing',
+    });
+    for (const result of await Promise.all(
+      Array.from({ length: 10 }, () =>
+        call('observeTail', asyncJob, 'exceededMemory', 'active_ray:bound-ray-fixture')
+      )
+    )) {
+      assert.equal(result, 'handled');
+    }
+    await call('flush');
+    const observed = await hardOutcome();
+    assert.equal(observed.hard_worker_outcome, 'tail_observed_exceededMemory');
+    assert.ok(Number.isFinite(Date.parse(observed.hard_worker_observed_at)));
+    assert.equal(observed.status, 'processing');
+    assert.deepEqual((await call('readAsyncJob', asyncUser, asyncJob)).balance, {
+      subscription: 0,
+      purchased: 2,
+      total: 2,
+    });
+    assert.equal(
+      await call('observeTail', asyncJob, 'exception', 'active_ray:bound-ray-fixture'),
+      'handled'
+    );
+    await call('flush');
+    assert.deepEqual(await hardOutcome(), observed);
     const attemptId = asyncAdmissions[0].reservation.attempt_id;
     assert.deepEqual(await call('claimAsyncObservation', other, asyncJob), {
       outcome: 'not_found',
