@@ -30,7 +30,10 @@ export async function adminFetch<T = unknown>(
     clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true' &&
     (!options.method ||
       options.method === 'GET' ||
-      (options.method === 'POST' && url === '/api/admin/credits/adjust'));
+      (options.method === 'POST' &&
+        ['/api/admin/credits/adjust', '/api/admin/subscription'].includes(url)) ||
+      (['PATCH', 'DELETE'].includes(options.method) &&
+        /^\/api\/admin\/users\/[a-f0-9-]{36}$/i.test(url)));
   if (!accessToken && !nativeAccess) {
     throw new Error('Authentication required. Please log in again.');
   }

@@ -10,7 +10,9 @@ import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
 import {
   bridgeBrowserSession,
+  hasNativeSessionHint,
   revokeBrowserNativeSession,
+  setNativeSessionHint,
   signOutOfBrowserSession,
 } from '@client/utils/native-session-bridge';
 
@@ -149,7 +151,8 @@ async function restoreNativeSession(afterSignIn = false): Promise<void> {
     typeof window === 'undefined' ||
     (!afterSignIn &&
       !window.location.pathname.split('/').includes('dashboard') &&
-      !useUserStore.getState().user?.native)
+      !useUserStore.getState().user?.native &&
+      !hasNativeSessionHint())
   )
     return;
 
@@ -177,7 +180,9 @@ async function restoreNativeSession(afterSignIn = false): Promise<void> {
       lastFetched: Date.now(),
     });
     saveUserCache(user);
-  } catch {
+    setNativeSessionHint(true);
+  } catch (error) {
+    if ((error as { status?: number }).status === 401) setNativeSessionHint(false);
     if (afterSignIn) throw new Error('Could not verify the new session');
     if (authGeneration === generation && !activeSession) useUserStore.getState().reset();
   }

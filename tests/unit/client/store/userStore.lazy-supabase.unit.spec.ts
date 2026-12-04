@@ -106,6 +106,76 @@ describe('userStore lazy supabase init', () => {
     expect(createClientMock).not.toHaveBeenCalled();
   });
 
+  describe('native session on routes outside the dashboard', () => {
+    const NATIVE_HINT_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_native_session`;
+    const account = {
+      userId: 'native-user',
+      email: 'native@example.test',
+      profile: { role: 'user' },
+      subscription: null,
+    };
+
+    function enableBridge(): void {
+      vi.doMock('@shared/config/env', async importOriginal => {
+        const actual = await importOriginal<typeof import('@shared/config/env')>();
+        return {
+          ...actual,
+          clientEnv: { ...actual.clientEnv, ENABLE_NATIVE_SESSION_BRIDGE: 'true' },
+        };
+      });
+    }
+
+    function rememberNativeSession(): void {
+      vi.mocked(localStorage.getItem).mockImplementation(key =>
+        key === NATIVE_HINT_KEY ? '1' : null
+      );
+    }
+
+    it('restores a remembered native session on the pricing page', async () => {
+      window.history.pushState({}, '', '/pricing');
+      enableBridge();
+      rememberNativeSession();
+      mocks.fetchCurrentUser.mockResolvedValue(account);
+      const { useUserStore } = await importStore();
+      await flushDynamicImports();
+      expect(mocks.fetchCurrentUser).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
+      expect(useUserStore.getState().user).toMatchObject({ id: 'native-user', native: true });
+      expect(localStorage.setItem).toHaveBeenCalledWith(NATIVE_HINT_KEY, '1');
+    });
+
+    it('restores it after the legacy client reports no session', async () => {
+      window.history.pushState({}, '', '/pricing');
+      document.cookie = 'sb-abc-auth-token=x';
+      enableBridge();
+      rememberNativeSession();
+      mocks.fetchCurrentUser.mockResolvedValue(account);
+      const { useUserStore } = await importStore();
+      await vi.waitFor(() => expect(onAuthStateChangeMock).toHaveBeenCalled());
+      const listener = onAuthStateChangeMock.mock.calls.at(-1)![0] as Listener;
+      await listener('INITIAL_SESSION', null);
+      await flushDynamicImports();
+      expect(useUserStore.getState().user).toMatchObject({ id: 'native-user', native: true });
+    });
+
+    it('forgets the hint when the server no longer accepts the cookie', async () => {
+      window.history.pushState({}, '', '/pricing');
+      enableBridge();
+      rememberNativeSession();
+      mocks.fetchCurrentUser.mockRejectedValue(Object.assign(new Error('no'), { status: 401 }));
+      await importStore();
+      await flushDynamicImports();
+      expect(localStorage.removeItem).toHaveBeenCalledWith(NATIVE_HINT_KEY);
+    });
+
+    it('does not call the account API for an anonymous visitor on the pricing page', async () => {
+      window.history.pushState({}, '', '/pricing');
+      enableBridge();
+      await importStore();
+      await flushDynamicImports();
+      expect(mocks.fetchCurrentUser).not.toHaveBeenCalled();
+    });
+  });
+
   it('completes native OAuth with the verified cookie without loading the legacy callback client', async () => {
     window.history.pushState({}, '', '/auth/callback?native=1');
     vi.doMock('@shared/config/env', async importOriginal => {

@@ -118,6 +118,7 @@ export async function verifyApiAuth(
         '/api/account/delete',
         '/api/bg-removal/deduct',
         '/api/admin/credits/adjust',
+        '/api/admin/subscription',
         '/api/admin/recovery-cohorts/import',
         '/api/portal',
         '/api/checkout',
@@ -131,11 +132,15 @@ export async function verifyApiAuth(
         '/api/analytics/event',
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
+    (['PATCH', 'DELETE'].includes(req.method) &&
+      /^\/api\/admin\/users\/[a-f0-9-]{36}$/i.test(pathname)) ||
     (req.method === 'PATCH' && pathname === '/api/email/preferences') ||
     (req.method === 'PUT' &&
       ['/api/auto-top-up/settings', '/api/subscriptions/retention-offer'].includes(pathname)) ||
     (['PATCH', 'DELETE'].includes(req.method) && pathname === '/api/protected/example');
-  if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
+  // A valid first-party cookie wins over a legacy bearer: clients keep sending the Supabase
+  // token while its local session lingers, and it stops working once the account moves to D1.
+  if (nativeRead || nativeMutation) {
     try {
       const user = await getRequestNativeUser(req);
       if (user) {
@@ -147,9 +152,11 @@ export async function verifyApiAuth(
         return { user };
       }
     } catch {
-      return {
-        error: NextResponse.json({ error: 'Authentication unavailable' }, { status: 503 }),
-      };
+      if (!authHeader) {
+        return {
+          error: NextResponse.json({ error: 'Authentication unavailable' }, { status: 503 }),
+        };
+      }
     }
   }
 

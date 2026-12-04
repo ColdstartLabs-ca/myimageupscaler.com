@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ENHANCEMENT_SETTINGS, type IUpscaleConfig } from '@/shared/types/coreflow.types';
+import { clientEnv } from '@shared/config/env';
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -919,6 +920,37 @@ describe('upscale API response handling', () => {
       expect(fetchMock.mock.calls[1][1]?.body).toBe(
         JSON.stringify({ reservationJobId: jobId, deliveryToken: token })
       );
+    });
+    it('polls an accepted job with the native cookie alone and sends no bearer header', async () => {
+      clientEnv.ENABLE_NATIVE_SESSION_BRIDGE = 'true';
+      try {
+        mocks.getSession.mockResolvedValue({ data: { session: null } });
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(Response.json({ jobId, status: 'processing', retryAfterMs: 0 }))
+          .mockResolvedValueOnce(
+            Response.json({
+              success: true,
+              jobId,
+              status: 'ready',
+              mimeType: 'image/png',
+              processing: {
+                reservationJobId: jobId,
+                deliveryToken: token,
+                creditsUsed: 1,
+                creditsRemaining: 4,
+              },
+            })
+          )
+          .mockResolvedValueOnce(new Response(new Blob(['image-bytes']), { status: 200 }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await expect(resumeAsyncUpscale(jobId)).resolves.toMatchObject({ jobId, durable: true });
+        expect(fetchMock.mock.calls[1][0]).toBe(statusUrl);
+        expect(fetchMock.mock.calls[1][1]?.headers).toEqual({});
+      } finally {
+        clientEnv.ENABLE_NATIVE_SESSION_BRIDGE = 'false';
+      }
     });
   });
 

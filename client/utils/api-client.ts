@@ -264,11 +264,13 @@ async function pollAsyncUpscale(
     await waitForAsyncPoll(Math.min(delayMs, Math.max(0, deadline - Date.now())), options);
     if (Date.now() >= deadline) break;
     const accessToken = await getAccessToken();
-    if (!accessToken) throw new AsyncUpscalePendingError(jobId);
+    if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
+      throw new AsyncUpscalePendingError(jobId);
+    }
     let response: Response;
     try {
       response = await fetch(`/api/upscale?jobId=${encodeURIComponent(jobId)}`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
         cache: 'no-store',
         signal: requestSignal(options.signal, 10_000),
       });
