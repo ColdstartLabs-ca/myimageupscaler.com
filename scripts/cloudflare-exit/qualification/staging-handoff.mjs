@@ -255,7 +255,8 @@ try {
   };
 
   // Base state before any slot exists.
-  for (const user of [A, B, S, T, X, Y, Z])
+  const bulk = Array.from({ length: 150 }, id);
+  for (const user of [A, B, S, T, X, Y, Z, ...bulk])
     await fixture.invoke('seed', { userId: user, subscription: 10, purchased: 2 });
   for (const user of [S, T]) {
     await d1
@@ -455,7 +456,7 @@ try {
 
   // 3. Drain the slot: route each transaction's changes to the sources that own their tables. Each
   // source applies and verifies its D1 checkpoint, replay-checks, and the slot advances last.
-  async function drainAll(upto = null) {
+  async function drainAll(upto = null, crash = null) {
     // Each peek is bounded; the slot advances after every transaction, so the loop ends when it is empty.
     for (;;) {
       const { rows } = await database.query(
@@ -470,14 +471,26 @@ try {
           const owned = source.tables.split(',');
           const change = data.change.filter(item => owned.includes(`${item.schema}.${item.table}`));
           if (change.length === 0) continue;
+          // The stored checkpoint, not process memory, says where this source stands: "<previous>#<chunks
+          // applied>" inside a transaction, the plain commit position once the transaction finished.
+          const [previous, applied = '0'] = (await checkpoint(source.name)).split('#');
+          if (previous === lsn) continue;
           const changes = source.decode({ ...data, change });
           // A transaction can exceed one batch; its chunks share the commit position.
-          for (const batch of transactionBatches(source.cursor, lsn, changes)) {
-            assert.equal(await source.apply(batch), 'applied', source.name);
+          const batches = transactionBatches(previous, lsn, changes);
+          for (const batch of batches) {
+            const outcome = batch.chunk < Number(applied) ? 'replayed' : 'applied';
+            assert.equal(await source.apply(batch), outcome, source.name);
             source.lastBatch = batch;
+            if (crash?.source === source.name && batches.length > 1 && batch.chunk === crash.chunk)
+              throw new Error('simulated crash');
+          }
+          if (batches.length > 1) {
+            source.chunked = batches;
+            source.chunkedTransactions = (source.chunkedTransactions ?? 0) + 1;
           }
           assert.equal(await checkpoint(source.name), lsn);
-          source.cursor = source.lastApplied = lsn;
+          source.lastApplied = lsn;
           source.transactions++;
           source.changes += changes.length;
         }
@@ -566,6 +579,34 @@ try {
   await revoke(s3);
   spendWithSession(s3);
   await drainAll();
+
+  // Cycle 3: ONE transaction rewrites 150 profiles, which is 150 changes for the balance source and
+  // 150 for the account source. Each splits into three chunks. The balance source crashes after its
+  // first chunk; the restart reads the stored checkpoint and resumes there.
+  await tx(client =>
+    q(
+      client,
+      `UPDATE public.profiles SET subscription_credits_balance = subscription_credits_balance + 3,
+         purchased_credits_balance = purchased_credits_balance + 4, updated_at = $2 WHERE id = ANY($1::uuid[])`,
+      [bulk, at]
+    )
+  );
+  await assert.rejects(
+    drainAll(null, { source: 'public.credit_balances', chunk: 0 }),
+    /simulated crash/
+  );
+  const [, crashedChunks] = (await checkpoint('public.credit_balances')).split('#');
+  assert.equal(crashedChunks, '1', 'the crash left the balance checkpoint after chunk 1');
+  await drainAll();
+  for (const source of sources.filter(item => item.chunked)) {
+    assert.equal(source.chunked.length, 3, source.name);
+    for (const batch of source.chunked)
+      assert.equal(await source.apply(batch), 'replayed', source.name);
+  }
+  assert.deepEqual(
+    sources.filter(item => item.chunked).map(item => item.name),
+    ['public.account_state', 'public.credit_balances']
+  );
 
   // 5. Fence. These commit just before it, one transaction per source, so the final drain has real work.
   await tx(client =>
@@ -791,6 +832,7 @@ try {
           snapshotRows: source.snapshotRows,
           transactions: source.transactions,
           changesApplied: source.changes,
+          chunkedTransactions: source.chunkedTransactions ?? 0,
           replay: 'replayed',
           alteredReplay: 'rejected',
         },
