@@ -111,6 +111,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   let database: IAccountDatabase | undefined;
   let profile: IAntiFreeloaderProfile | null;
+  let nativeProvider: 'google' | 'email' = 'email';
   try {
     database = configuredApplicationDatabase('ACCOUNT_SETUP_ON_D1');
     if (database) {
@@ -118,12 +119,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         database
           .prepare(
             `SELECT p.region_tier, p.subscription_tier, p.subscription_status, p.signup_country,
-                  b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance
+                  b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance,
+                  EXISTS(SELECT 1 FROM account a WHERE a.userId=p.id AND a.providerId='google') AS has_google
            FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
           )
           .bind(userId),
       ]);
-      profile = (profiles.results[0] as IAntiFreeloaderProfile | undefined) ?? null;
+      const found = profiles.results[0] as
+        | (IAntiFreeloaderProfile & { has_google: number })
+        | undefined;
+      profile = found ?? null;
+      if (found?.has_google) nativeProvider = 'google';
     } else {
       ({ data: profile } = await supabaseAdmin
         .from('profiles')
@@ -240,7 +246,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const firstSetup = !alreadySetup && !grant?.existingGrant;
   const accountCreatedProperties = normalizeCoreEventProperties('account_created', {
-    method: database && !req.headers.has('Authorization') ? 'email' : readAuthProvider(req),
+    method: database && !req.headers.has('Authorization') ? nativeProvider : readAuthProvider(req),
     pricingRegion: resolvedProfile?.region_tier,
     utmSource: attribution.utmSource,
     utmMedium: attribution.utmMedium,

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
 
 const PENDING_KEY = 'miu_pending_signup_conversion';
@@ -22,6 +23,7 @@ interface ISignupConversionAnalytics {
 interface IPendingSignup {
   method: string;
   userId: string;
+  native?: boolean;
 }
 
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -37,7 +39,8 @@ function noteAuthIdentity(userId: string | null): void {
 
   try {
     const pending = readPending();
-    if (pending && pending.userId !== userId) window.sessionStorage.removeItem(PENDING_KEY);
+    if (pending && !pending.native && pending.userId !== userId)
+      window.sessionStorage.removeItem(PENDING_KEY);
   } catch {
     // No storage means nothing is pending.
   }
@@ -61,7 +64,12 @@ function watchAuth(): Promise<SupabaseClient> {
 }
 
 /** Returns null when signed out, and undefined when auth gave no answer. */
-function resolveCurrentUserId(): Promise<string | null | undefined> {
+function resolveCurrentUserId(native = false): Promise<string | null | undefined> {
+  if (native)
+    return fetchCurrentUser(undefined, AbortSignal.timeout(1500))
+      .then(account => account.userId)
+      .catch(error => (error?.status === 401 ? null : undefined));
+
   const lookup = watchAuth()
     .then(client => client.auth.getSession())
     .then(({ data, error }) => (error ? undefined : (data.session?.user.id ?? null)))
@@ -73,7 +81,8 @@ function resolveCurrentUserId(): Promise<string | null | undefined> {
 }
 
 /** Taken before a setup request. A later auth change cancels that request's conversion. */
-export function openSignupFence(): number {
+export function openSignupFence(native = false): number | null {
+  if (native) return null;
   void watchAuth().catch(() => {});
   return authEpoch;
 }
@@ -86,17 +95,23 @@ export function openSignupFence(): number {
 export async function markSignupConversion(
   method = 'unknown',
   userId: string,
-  fence: number
+  fence: number | null
 ): Promise<void> {
-  const currentUserId = await resolveCurrentUserId();
-  if (fence !== authEpoch) return;
+  const native = fence === null;
+  const currentUserId = await resolveCurrentUserId(native);
+  if (!native && fence !== authEpoch) return;
   // No answer is not a mismatch: the flush checks this owner again before any send.
   if (currentUserId !== undefined && currentUserId !== userId) return;
 
   try {
     window.sessionStorage.setItem(
       PENDING_KEY,
-      JSON.stringify({ method, userId, expiresAt: Date.now() + MAX_PENDING_AGE_MS })
+      JSON.stringify({
+        method,
+        userId,
+        expiresAt: Date.now() + MAX_PENDING_AGE_MS,
+        ...(native && { native }),
+      })
     );
   } catch {
     return; // No storage means no safe way to send only once.
@@ -115,14 +130,14 @@ function readPending(): IPendingSignup | null {
   if (raw === null) return null;
 
   try {
-    const { method, userId, expiresAt } = JSON.parse(raw);
+    const { method, userId, expiresAt, native } = JSON.parse(raw);
     if (
       typeof method === 'string' &&
       typeof userId === 'string' &&
       typeof expiresAt === 'number' &&
       Date.now() < expiresAt
     ) {
-      return { method, userId };
+      return { method, userId, native: native === true };
     }
   } catch {
     // Handled below.
@@ -156,12 +171,12 @@ export async function flushSignupConversion(
     const mustWait =
       !analytics.isEnabled() || !window.gtag || AUTH_PAGE_PATTERN.test(window.location.pathname);
     if (mustWait) {
-      void watchAuth().catch(() => {});
+      if (!pending.native) void watchAuth().catch(() => {});
       retryLater(analytics, retriesLeft);
       return;
     }
 
-    const currentUserId = await resolveCurrentUserId();
+    const currentUserId = await resolveCurrentUserId(pending.native);
     if (currentUserId === undefined) {
       retryLater(analytics, retriesLeft);
       return;

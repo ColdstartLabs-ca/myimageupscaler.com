@@ -36,6 +36,7 @@ const clientEnvSchema = z.object({
   ENABLE_GOOGLE_OAUTH: z.string().default('true'),
   ENABLE_AZURE_OAUTH: z.string().default('false'),
   ENABLE_NATIVE_SESSION_BRIDGE: z.string().default('false'),
+  ENABLE_NATIVE_OAUTH: z.string().default('false'),
   // Contact
   ADMIN_EMAIL: z.string().email().default('admin@myimageupscaler.com'),
   SUPPORT_EMAIL: z.string().email().default('support@myimageupscaler.com'),
@@ -94,6 +95,7 @@ function loadClientEnv(): IClientEnv {
     ENABLE_GOOGLE_OAUTH: process.env.NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH || 'true',
     ENABLE_AZURE_OAUTH: process.env.NEXT_PUBLIC_ENABLE_AZURE_OAUTH || 'false',
     ENABLE_NATIVE_SESSION_BRIDGE: process.env.NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE || 'false',
+    ENABLE_NATIVE_OAUTH: process.env.NEXT_PUBLIC_ENABLE_NATIVE_OAUTH || 'false',
     // Contact
     ADMIN_EMAIL: process.env.NEXT_PUBLIC_ADMIN_EMAIL || 'admin@myimageupscaler.com',
     SUPPORT_EMAIL: process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@myimageupscaler.com',
@@ -260,6 +262,11 @@ const serverEnvSchema = z.object({
   // Cron Job Authentication
   CRON_SECRET: z.string().default(''),
   BETTER_AUTH_SECRET: z.string().default(''),
+  GOOGLE_CLIENT_SECRET: z.string().default(''),
+  FACEBOOK_CLIENT_SECRET: z.string().default(''),
+  AZURE_CLIENT_SECRET: z.string().default(''),
+  AZURE_TENANT_ID: z.string().default(''),
+  SUPABASE_JWT_SECRET: z.string().default(''),
   // Test Authentication
   TEST_AUTH_TOKEN: z.string().optional(),
 
@@ -428,6 +435,11 @@ function loadServerEnv(): IServerEnv {
     // Cron Job Authentication
     CRON_SECRET: process.env.CRON_SECRET || '',
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET || '',
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || '',
+    FACEBOOK_CLIENT_SECRET: process.env.FACEBOOK_CLIENT_SECRET || '',
+    AZURE_CLIENT_SECRET: process.env.AZURE_CLIENT_SECRET || '',
+    AZURE_TENANT_ID: process.env.AZURE_TENANT_ID || '',
+    SUPABASE_JWT_SECRET: process.env.SUPABASE_JWT_SECRET || '',
     // Test Authentication
     TEST_AUTH_TOKEN: process.env.TEST_AUTH_TOKEN,
 

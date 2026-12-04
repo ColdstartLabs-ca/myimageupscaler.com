@@ -8,7 +8,11 @@ import {
   openSignupFence,
 } from '@client/analytics/signup-conversion';
 
-const { mockLoadAnalytics } = vi.hoisted(() => ({ mockLoadAnalytics: vi.fn() }));
+const { mockLoadAnalytics, fetchCurrentUser } = vi.hoisted(() => ({
+  mockLoadAnalytics: vi.fn(),
+  fetchCurrentUser: vi.fn(),
+}));
+vi.mock('@client/utils/current-user', () => ({ fetchCurrentUser }));
 vi.mock('@client/utils/loadAnalytics', () => ({ loadAnalytics: mockLoadAnalytics }));
 
 const { authListeners } = vi.hoisted(() => ({
@@ -139,6 +143,29 @@ describe('markSignupConversion', () => {
 
     expect(analytics.track).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem(PENDING_KEY)).not.toBeNull();
+  });
+
+  it('checks the cookie owner before emitting a native signup conversion', async () => {
+    const analytics = makeAnalytics();
+    mockLoadAnalytics.mockResolvedValue(analytics);
+    fetchCurrentUser
+      .mockResolvedValueOnce({ userId: 'native' })
+      .mockResolvedValueOnce({ userId: 'other' });
+    const watchers = authListeners.length;
+    await markSignupConversion('google', 'native', openSignupFence(true));
+    expect(window.sessionStorage.getItem(PENDING_KEY)).not.toBeNull();
+    await flushSignupConversion(analytics);
+    expect(analytics.track).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull();
+    expect(authListeners).toHaveLength(watchers);
+
+    fetchCurrentUser.mockResolvedValue({ userId: 'native' });
+    await markSignupConversion('google', 'native', openSignupFence(true));
+    await flushSignupConversion(analytics);
+    await flushSignupConversion(analytics);
+    expect(analytics.track).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+      method: 'google',
+    });
   });
 
   it('sends on the same page when no redirect follows', async () => {

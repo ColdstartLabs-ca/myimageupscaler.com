@@ -98,7 +98,7 @@ export async function completeAccountSetup(
 ): Promise<IAccountSetupResult> {
   let lastError: Error | undefined;
   let lastPending: IAccountSetupResult | undefined;
-  const signupFence = openSignupFence();
+  const signupFence = openSignupFence(!accessToken);
 
   for (let attempt = 1; attempt <= MAX_SETUP_ATTEMPTS; attempt += 1) {
     try {

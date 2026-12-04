@@ -208,13 +208,59 @@ export function createNativeAuth(
   origin: string,
   secret: string,
   recovery?: IAuthEmailDelivery,
-  registration?: INativeRegistration
+  registration?: INativeRegistration,
+  socialProviders?: BetterAuthOptions['socialProviders']
 ): ReturnType<typeof betterAuth<NativeAuthOptions>> {
   const waitUntil = recovery?.waitUntil ?? registration?.waitUntil;
   return betterAuth<NativeAuthOptions>({
     database,
     secret,
     baseURL: origin,
+    ...(socialProviders && {
+      socialProviders,
+      account: {
+        storeStateStrategy: 'database' as const,
+        encryptOAuthTokens: true,
+        updateAccountOnSignIn: false,
+        accountLinking: { disableImplicitLinking: true },
+      },
+      user: {
+        validateUserInfo({ user, source }) {
+          if (
+            source.method === 'oauth' &&
+            source.action === 'create-user' &&
+            (source.oauth?.providerId !== 'google' || user.emailVerified !== true)
+          ) {
+            return { error: 'verified_google_email_required' };
+          }
+        },
+      },
+      databaseHooks: {
+        session: {
+          create: {
+            before: async (session, context) => {
+              const { results } = await database.prepare(activeBlock).bind(session.userId).all();
+              if (results.length)
+                throw new APIError('UNAUTHORIZED', { message: 'Account unavailable' });
+              if (registration && context?.path === '/callback/:id') {
+                const pending = await database
+                  .prepare(
+                    `SELECT u.createdAt FROM "user" u WHERE u.id=? AND u.emailVerified=1
+                   AND NOT EXISTS (SELECT 1 FROM profiles p JOIN credit_balance_projection b ON b.user_id=p.id WHERE p.id=u.id)`
+                  )
+                  .bind(session.userId)
+                  .first<{ createdAt: string | number }>();
+                if (pending)
+                  await registration.provision({
+                    id: session.userId,
+                    createdAt: new Date(pending.createdAt),
+                  });
+              }
+            },
+          },
+        },
+      },
+    }),
     plugins: [
       nativeCutoverAuth(
         database,

@@ -12,6 +12,7 @@ import {
   invoiceRenewal,
   makePreviewInvoice,
 } from './invoice-fixture.mjs';
+import { oauthFixture } from './oauth-fixture.mjs';
 import { previewDispute, previewDisputeProvider } from './dispute-fixture.mjs';
 import { planChangeFixture } from './subscription-plan-change-fixture.mjs';
 import { lifecycleSubscription, lifecycleInvoice } from './subscription-lifecycle-fixture.mjs';
@@ -591,6 +592,19 @@ globalThis.fetch = async (input, init) => {
     }
     return new Response(null, { status: 404 });
   }
+  if (
+    [
+      'oauth2.googleapis.com',
+      'www.googleapis.com',
+      'graph.facebook.com',
+      'login.microsoftonline.com',
+    ].includes(url.hostname)
+  ) {
+    const oauth = await oauthFixture(new Request(input, init), url);
+    if (oauth) return oauth;
+    if (url.hostname !== 'oauth2.googleapis.com' && url.hostname !== 'www.googleapis.com')
+      return new Response(null, { status: 404 });
+  }
   if (url.hostname === 'oauth2.googleapis.com') {
     const request = new Request(input, init);
     if (url.pathname !== '/token' || request.method !== 'POST')
@@ -1039,6 +1053,11 @@ export default {
         response = (await control.status()).fenced
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
+      } else if (
+        request.method === 'GET' &&
+        /^\/api\/auth\/callback\/(google|facebook|microsoft)$/.test(path)
+      ) {
+        response = await application.fetch(request, env, ctx);
       } else if (path === '/api/gallery' && ['GET', 'POST'].includes(request.method)) {
         response = await application.fetch(request, env, ctx);
         if (response.ok) {
@@ -1119,6 +1138,7 @@ export default {
       } else if (
         [
           '/api/auth/sign-in/email',
+          '/api/auth/sign-in/social',
           '/api/auth/sign-out',
           '/api/auth/bridge',
           '/api/auth/request-password-reset',

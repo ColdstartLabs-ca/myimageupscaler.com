@@ -1,3 +1,4 @@
+import { startNativeOAuth } from '@client/utils/native-oauth';
 import { useState, useCallback } from 'react';
 import { createClient } from '@shared/utils/supabase/client';
 import { useToastStore } from '@client/store/toastStore';
@@ -20,6 +21,7 @@ export const useGoogleSignIn = (): {
           setAuthIntent({ action: 'oauth_complete', returnTo });
         }
 
+        if (await startNativeOAuth('google', returnTo)) return;
         const supabase = createClient();
         const { error } = await supabase.auth.signInWithOAuth({
           provider: 'google',

@@ -1,0 +1,20 @@
+INSERT INTO "user"(id,name,email,emailVerified,createdAt,updatedAt)
+VALUES
+ ('01886185-9945-4ca3-ad72-3278e23ab51c','Preview OAuth Google','preview-oauth-google@example.test',1,1796371200000,1796371200000),
+ ('8e658275-6a3c-41d4-8867-c733e856ca2e','Preview OAuth Facebook','preview-oauth-facebook@example.test',1,1796371200000,1796371200000),
+ ('e1b6888f-900d-4551-bff6-fd20b7435717','Preview OAuth Microsoft','preview-oauth-microsoft@example.test',1,1796371200000,1796371200000)
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO account(id,accountId,providerId,userId,createdAt,updatedAt)
+VALUES
+ ('ae44506d-af38-4478-bf8c-eefdbf85b13f','001761993752138991182','google','01886185-9945-4ca3-ad72-3278e23ab51c',1796371200000,1796371200000),
+ ('6b8897c6-e2bc-4fb1-8366-c07298efd62f','00196255296359841','facebook','8e658275-6a3c-41d4-8867-c733e856ca2e',1796371200000,1796371200000),
+ ('96606b6e-75f7-4b55-8e2f-193508e98fb9','d4d3b6f4-2619-4ee4-9f02-c3672480ce19','microsoft','e1b6888f-900d-4551-bff6-fd20b7435717',1796371200000,1796371200000)
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO profiles(id,created_at,updated_at)
+VALUES
+ ('01886185-9945-4ca3-ad72-3278e23ab51c','2026-12-04T08:00:00Z','2026-12-04T08:00:00Z'),
+ ('8e658275-6a3c-41d4-8867-c733e856ca2e','2026-12-04T08:00:00Z','2026-12-04T08:00:00Z'),
+ ('e1b6888f-900d-4551-bff6-fd20b7435717','2026-12-04T08:00:00Z','2026-12-04T08:00:00Z')
+ON CONFLICT(id) DO NOTHING;

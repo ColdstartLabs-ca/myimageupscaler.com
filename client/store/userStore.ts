@@ -30,6 +30,7 @@ interface IUserData {
   email: string;
   name?: string;
   provider: string;
+  native?: boolean;
   role: 'user' | 'admin';
   profile: IUserProfile | null;
   subscription: ISubscription | null;
@@ -87,6 +88,12 @@ export function getSupabase(): Promise<SupabaseClient> {
 
 export function shouldInitSupabaseEagerly(): boolean {
   if (typeof window === 'undefined') return false;
+  if (
+    clientEnv.ENABLE_NATIVE_OAUTH === 'true' &&
+    window.location.pathname.endsWith('/auth/callback') &&
+    new URLSearchParams(window.location.search).get('native') === '1'
+  )
+    return false;
   try {
     if (/(?:^|;\s*)sb-[^=;]*-auth-token/.test(document.cookie)) return true;
   } catch {
@@ -134,11 +141,14 @@ async function fetchWithTimeout(accessToken?: string) {
   }
 }
 
-async function restoreDashboardNativeSession(afterSignIn = false): Promise<void> {
+async function restoreNativeSession(afterSignIn = false): Promise<void> {
   if (
-    clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true' ||
+    (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true' &&
+      clientEnv.ENABLE_NATIVE_OAUTH !== 'true') ||
     typeof window === 'undefined' ||
-    (!afterSignIn && !window.location.pathname.split('/').includes('dashboard'))
+    (!afterSignIn &&
+      !window.location.pathname.split('/').includes('dashboard') &&
+      !useUserStore.getState().user?.native)
   )
     return;
 
@@ -153,6 +163,7 @@ async function restoreDashboardNativeSession(afterSignIn = false): Promise<void>
       id: data.userId,
       email: data.email,
       provider: 'email',
+      native: true,
       role: data.profile?.role ?? 'user',
       profile: data.profile,
       subscription: data.subscription,
@@ -168,6 +179,11 @@ async function restoreDashboardNativeSession(afterSignIn = false): Promise<void>
     if (afterSignIn) throw new Error('Could not verify the new session');
     if (authGeneration === generation && !activeSession) useUserStore.getState().reset();
   }
+}
+
+export async function completeNativeSignIn(): Promise<void> {
+  await completeAccountSetup(undefined);
+  await restoreNativeSession(true);
 }
 
 // Set to true when user actively logs in/signs up (not on page refresh)
@@ -200,7 +216,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
       set({ isLoading: false });
     }
 
-    if (!supabasePromise) await restoreDashboardNativeSession();
+    if (!supabasePromise) await restoreNativeSession();
     // Auth state change handler does the real work
     // (registered at module level below)
   },
@@ -331,8 +347,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
         body: JSON.stringify({ email, password }),
       });
       if (response.ok) {
-        await completeAccountSetup(undefined);
-        await restoreDashboardNativeSession(true);
+        await completeNativeSignIn();
         await handlePostAuthRedirect();
         return;
       }
@@ -410,7 +425,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
             retiringLegacyPasswordSession = false;
           }
         }
-        if (activeSession === previous) await restoreDashboardNativeSession(true);
+        if (activeSession === previous) await restoreNativeSession(true);
         return;
       }
       if (response.status !== 404) throw new Error('Password change failed');
@@ -494,8 +509,12 @@ function registerAuthListener(client: SupabaseClient): void {
     if (event === 'SIGNED_OUT' && retiringLegacyPasswordSession) return;
     if (event === 'SIGNED_OUT' || !session) {
       if (event === 'INITIAL_SESSION' && activeSession && !activeSession.accessToken) return;
-      store.reset();
-      if (event === 'INITIAL_SESSION') void restoreDashboardNativeSession();
+      if (event === 'INITIAL_SESSION' && store.user?.native) {
+        void restoreNativeSession();
+      } else {
+        store.reset();
+        if (event === 'INITIAL_SESSION') void restoreNativeSession();
+      }
       void loadAnalytics()
         .then(analytics => {
           if (!activeSession) return analytics.reset();

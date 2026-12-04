@@ -1,3 +1,4 @@
+import { startNativeOAuth } from '@client/utils/native-oauth';
 import { useState } from 'react';
 import { createClient } from '@shared/utils/supabase/client';
 import { useModalStore } from '@client/store/modalStore';
@@ -11,6 +12,7 @@ export const useFacebookSignIn = (): { signIn: () => Promise<void>; loading: boo
   const signIn = async (): Promise<void> => {
     setLoading(true);
     try {
+      if (await startNativeOAuth('facebook')) return;
       const supabase = createClient();
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'facebook',

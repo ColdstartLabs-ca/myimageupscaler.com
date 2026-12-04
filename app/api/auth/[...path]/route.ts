@@ -4,7 +4,7 @@ import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-b
 import { readVerifiedLegacySessionId } from '@server/cloudflare/legacy-auth';
 import { createNativeAuth, type NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { getEmailService } from '@server/services/email.service';
-import { serverEnv } from '@shared/config/env';
+import { clientEnv, serverEnv } from '@shared/config/env';
 
 async function handle(request: Request): Promise<Response> {
   const path = new URL(request.url).pathname;
@@ -12,6 +12,11 @@ async function handle(request: Request): Promise<Response> {
   const noStore = { 'cache-control': 'private, no-store' };
   const secret = serverEnv.BETTER_AUTH_SECRET;
   const bridge = request.method === 'POST' && path === '/api/auth/bridge';
+  const social = request.method === 'POST' && path === '/api/auth/sign-in/social';
+  const callbackProvider =
+    request.method === 'GET'
+      ? /^\/api\/auth\/callback\/(google|facebook|microsoft)$/.exec(path)?.[1]
+      : undefined;
   const recoveryRoute =
     request.method === 'POST' &&
     [
@@ -30,6 +35,8 @@ async function handle(request: Request): Promise<Response> {
     registrationRoute ||
     recoveryRoute ||
     bridge ||
+    social ||
+    callbackProvider ||
     (request.method === 'GET' && path === '/api/auth/get-session') ||
     (request.method === 'POST' && ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(path));
   if (!secret || !allow) return new Response(null, { status: 404, headers: noStore });
@@ -42,10 +49,12 @@ async function handle(request: Request): Promise<Response> {
     APP_DB: database,
     NATIVE_AUTH_RECOVERY_ON_D1,
     NATIVE_AUTH_SIGNUP_ON_D1,
+    NATIVE_OAUTH_ON_D1,
   } = env as {
     APP_DB?: NativeAuthDatabase;
     NATIVE_AUTH_RECOVERY_ON_D1?: string;
     NATIVE_AUTH_SIGNUP_ON_D1?: string;
+    NATIVE_OAUTH_ON_D1?: string;
   };
   const recoveryEnabled = NATIVE_AUTH_RECOVERY_ON_D1 === '1';
   const registrationEnabled = NATIVE_AUTH_SIGNUP_ON_D1 === '1';
@@ -65,6 +74,44 @@ async function handle(request: Request): Promise<Response> {
       { status: 503, headers: noStore }
     );
   }
+  const providers =
+    NATIVE_OAUTH_ON_D1 === '1'
+      ? {
+          ...(clientEnv.GOOGLE_CLIENT_ID &&
+            serverEnv.GOOGLE_CLIENT_SECRET && {
+              google: {
+                clientId: clientEnv.GOOGLE_CLIENT_ID,
+                clientSecret: serverEnv.GOOGLE_CLIENT_SECRET,
+                disableSignUp: !registrationEnabled,
+              },
+            }),
+          ...(clientEnv.FACEBOOK_CLIENT_ID &&
+            serverEnv.FACEBOOK_CLIENT_SECRET && {
+              facebook: {
+                clientId: clientEnv.FACEBOOK_CLIENT_ID,
+                clientSecret: serverEnv.FACEBOOK_CLIENT_SECRET,
+                disableSignUp: true,
+              },
+            }),
+          ...(clientEnv.AZURE_CLIENT_ID &&
+            serverEnv.AZURE_CLIENT_SECRET &&
+            serverEnv.AZURE_TENANT_ID && {
+              microsoft: {
+                clientId: clientEnv.AZURE_CLIENT_ID,
+                clientSecret: serverEnv.AZURE_CLIENT_SECRET,
+                tenantId: serverEnv.AZURE_TENANT_ID,
+                disableProfilePhoto: true,
+                disableSignUp: true,
+              },
+            }),
+        }
+      : undefined;
+  if (
+    (social && !providers) ||
+    (callbackProvider && !Object.hasOwn(providers ?? {}, callbackProvider))
+  )
+    return new Response(null, { status: 404, headers: noStore });
+
   const auth = createNativeAuth(
     database,
     origin,
@@ -139,10 +186,38 @@ async function handle(request: Request): Promise<Response> {
           },
           waitUntil: promise => ctx.waitUntil(promise),
         }
-      : undefined
+      : undefined,
+    providers
   );
   let response: Response;
-  if (bridge) {
+  if (social) {
+    const body = await request.json().catch(() => null);
+    const provider = body?.provider;
+    if (typeof provider !== 'string' || !Object.hasOwn(providers ?? {}, provider))
+      return Response.json(
+        { error: 'OAuth provider unavailable' },
+        { status: 404, headers: noStore }
+      );
+    const returnTo =
+      typeof body?.returnTo === 'string' && body.returnTo.length <= 2048 ? body.returnTo : '/';
+    if (
+      !URL.canParse(returnTo, origin) ||
+      !returnTo.startsWith('/') ||
+      returnTo.includes('\\') ||
+      new URL(returnTo, origin).origin !== origin
+    )
+      return Response.json({ error: 'Invalid return URL' }, { status: 400, headers: noStore });
+    response = await auth.api.signInSocial({
+      asResponse: true,
+      headers: request.headers,
+      body: {
+        provider,
+        callbackURL: new URL(returnTo, origin).href,
+        errorCallbackURL: origin + '/?authError=oauth',
+        disableRedirect: true,
+      },
+    });
+  } else if (bridge) {
     const userId = request.headers.get('x-user-id');
     const email = request.headers.get('x-user-email');
     const legacySessionId = userId
@@ -185,7 +260,7 @@ async function handle(request: Request): Promise<Response> {
   }
   const headers = new Headers(response.headers);
   headers.set('cache-control', noStore['cache-control']);
-  if (bridge || !response.ok || path === '/api/auth/sign-out') {
+  if (bridge || social || callbackProvider || !response.ok || path === '/api/auth/sign-out') {
     return new Response(response.body, { status: response.status, headers });
   }
 

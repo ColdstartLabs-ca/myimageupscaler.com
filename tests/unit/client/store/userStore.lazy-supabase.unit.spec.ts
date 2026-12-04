@@ -106,6 +106,45 @@ describe('userStore lazy supabase init', () => {
     expect(createClientMock).not.toHaveBeenCalled();
   });
 
+  it('completes native OAuth with the verified cookie without loading the legacy callback client', async () => {
+    window.history.pushState({}, '', '/auth/callback?native=1');
+    vi.doMock('@shared/config/env', async importOriginal => {
+      const actual = await importOriginal<typeof import('@shared/config/env')>();
+      return {
+        ...actual,
+        clientEnv: { ...actual.clientEnv, ENABLE_NATIVE_OAUTH: 'true' },
+      };
+    });
+    mocks.fetchCurrentUser.mockResolvedValue({
+      userId: 'oauth-user',
+      email: 'oauth@example.test',
+      profile: { role: 'user' },
+      subscription: null,
+    });
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ success: true, setupStatus: 'complete' }));
+    try {
+      const { completeNativeSignIn, useUserStore } = await importStore();
+      await completeNativeSignIn();
+      expect(createClientMock).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/users/setup',
+        expect.objectContaining({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+      expect(useUserStore.getState().user).toMatchObject({
+        id: 'oauth-user',
+        email: 'oauth@example.test',
+        native: true,
+      });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('changes a native password through the application without initializing Supabase', async () => {
     window.history.pushState({}, '', '/dashboard');
     vi.doMock('@shared/config/env', async importOriginal => {

@@ -1,3 +1,4 @@
+import { startNativeOAuth } from '@client/utils/native-oauth';
 import { useState } from 'react';
 import { createClient } from '@shared/utils/supabase/client';
 import { useModalStore } from '@client/store/modalStore';
@@ -11,6 +12,7 @@ export const useAzureSignIn = (): { signIn: () => Promise<void>; loading: boolea
   const signIn = async (): Promise<void> => {
     setLoading(true);
     try {
+      if (await startNativeOAuth('microsoft')) return;
       const supabase = createClient();
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'azure',
