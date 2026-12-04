@@ -152,6 +152,29 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === fixtureR2 && savedGalleryKey) {
     const request = new Request(input, init);
     if (request.method === 'PUT') {
+      const copySource = /^\/miu-private\/(archive\/gallery\/[a-f0-9-]{36}\/[a-f0-9]{64})$/.exec(
+        request.headers.get('x-amz-copy-source') ?? ''
+      )?.[1];
+      if (copySource) {
+        const archiveEtag = request.headers.get('x-amz-copy-source-if-match');
+        if (!archiveEtag || request.headers.get('cf-copy-destination-if-none-match') !== '*') {
+          return new Response(null, { status: 400 });
+        }
+        const archive = await env.PREVIEW_R2.get(copySource, {
+          onlyIf: new Headers({ 'if-match': archiveEtag }),
+        });
+        if (!archive || !('body' in archive)) return new Response(null, { status: 412 });
+        // shortcut: bound fixture copies to 1 MiB, use a fixed-length stream for larger fixtures.
+        if (archive.size > 1024 * 1024) return new Response(null, { status: 413 });
+        const stored = await env.PREVIEW_R2.put(savedGalleryKey, await archive.arrayBuffer(), {
+          onlyIf: new Headers({ 'if-none-match': '*' }),
+          httpMetadata: archive.httpMetadata,
+        });
+        if (!stored) return new Response(null, { status: 412 });
+        return new Response(
+          '<CopyObjectResult><ETag>' + stored.httpEtag + '</ETag></CopyObjectResult>'
+        );
+      }
       if (request.headers.get('if-none-match') !== '*') return new Response(null, { status: 400 });
       const stored = await env.PREVIEW_R2.put(savedGalleryKey, await request.arrayBuffer(), {
         onlyIf: new Headers({ 'if-none-match': '*' }),
@@ -171,7 +194,7 @@ globalThis.fetch = async (input, init) => {
           ? await env.PREVIEW_R2.get(savedGalleryKey)
           : await env.PREVIEW_R2.head(savedGalleryKey);
       if (!object) return new Response(null, { status: 404 });
-      const headers = new Headers({ 'content-length': String(object.size) });
+      const headers = new Headers({ 'content-length': String(object.size), etag: object.httpEtag });
       object.writeHttpMetadata(headers);
       return new Response('body' in object ? object.body : null, { headers });
     }
@@ -195,12 +218,14 @@ globalThis.fetch = async (input, init) => {
     ) {
       return new Response(null, { status: 404 });
     }
-    if ((init?.method ?? 'GET') !== 'GET') return new Response(null, { status: 405 });
-    const object = await env.PREVIEW_R2.get(key);
+    const method = new Request(input, init).method;
+    if (method !== 'GET' && method !== 'HEAD') return new Response(null, { status: 405 });
+    const object =
+      method === 'HEAD' ? await env.PREVIEW_R2.head(key) : await env.PREVIEW_R2.get(key);
     if (!object) return new Response(null, { status: 404 });
-    const headers = new Headers({ 'content-length': String(object.size) });
+    const headers = new Headers({ 'content-length': String(object.size), etag: object.httpEtag });
     object.writeHttpMetadata(headers);
-    return new Response(object.body, { headers });
+    return new Response('body' in object ? object.body : null, { headers });
   }
   return realFetch(input, init);
 };

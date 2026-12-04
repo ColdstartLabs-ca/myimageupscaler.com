@@ -7,11 +7,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  configuredDatabase: vi.fn(),
   from: vi.fn(),
   head: vi.fn(),
   deleteObject: vi.fn(),
   restoreGalleryArchive: vi.fn(),
   buildSavedKey: vi.fn(),
+}));
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: mocks.configuredDatabase,
 }));
 
 vi.mock('@server/supabase/supabaseAdmin', () => ({
@@ -103,6 +108,7 @@ function okHead(etag: string): Response {
 }
 
 beforeEach(() => {
+  mocks.configuredDatabase.mockReturnValue(undefined);
   vi.clearAllMocks();
   state.recoverRows = [];
   state.claimRows = [];
@@ -172,6 +178,18 @@ beforeEach(() => {
 });
 
 describe('runVerifiedGalleryExpiry', () => {
+  it('returns a failure and skips source and storage work when D1 recovery is unavailable', async () => {
+    mocks.configuredDatabase.mockReturnValue({
+      prepare: () => ({ bind: () => ({}) }),
+      batch: async () => {
+        throw new Error('D1 recovery unavailable');
+      },
+    });
+    await expect(runVerifiedGalleryExpiry()).resolves.toMatchObject({ failed: 1, processed: 0 });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.head).not.toHaveBeenCalled();
+  });
+
   it('does nothing on an empty registry', async () => {
     const result = await runVerifiedGalleryExpiry();
 
