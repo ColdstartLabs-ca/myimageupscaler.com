@@ -7,11 +7,11 @@ import {
   decodeWebhookReceiptTransaction,
   normalizeWebhookReceipt,
 } from '../webhook-replication.mjs';
-import { startPostgresControl } from './postgres-control.ts';
+import postgresControl from './postgres-control.ts';
 
 const [schemaArchive] = process.argv.slice(2);
 assert(schemaArchive, 'Pass a verified pg_dump archive for a disposable schema-only restore');
-const fixture = await startPostgresControl(schemaArchive, true);
+const fixture = await postgresControl.startPostgresControl(schemaArchive, true);
 const { database } = fixture;
 let mf;
 try {
@@ -39,18 +39,36 @@ try {
            ('evt_snapshot_b', 'invoice.paid', '{"seed":2}')
   `);
 
-  // This disposable source is idle between slot creation and the snapshot.
-  const slot = await database.query(
-    "SELECT lsn::text FROM pg_create_logical_replication_slot('miu_receipt_fixture', 'wal2json')"
-  );
-  let cursor = slot.rows[0].lsn;
-  const readSource = async () => {
-    const result = await database.query(
+  const readSource = async (connection = database) => {
+    const result = await connection.query(
       'SELECT to_jsonb(w) AS receipt FROM public.webhook_events w ORDER BY event_id'
     );
     return result.rows.map(({ receipt }) => normalizeWebhookReceipt(receipt));
   };
-  const snapshot = await readSource();
+  let cursor;
+  let snapshot;
+  const replication = fixture.replicationConnection();
+  const reader = await database.connect();
+  try {
+    await replication.connect();
+    const { rows: [slot] } = await replication.query(
+      "CREATE_REPLICATION_SLOT miu_receipt_fixture LOGICAL wal2json (SNAPSHOT 'export')"
+    );
+    assert.match(slot.snapshot_name, /^[0-9A-F-]+$/i);
+    cursor = slot.consistent_point;
+    // Commit after the export and before the reader imports the snapshot.
+    await database.query(
+      "INSERT INTO public.webhook_events (event_id, event_type) VALUES ('evt_between_export_import', 'invoice.paid')"
+    );
+    await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await reader.query(`SET TRANSACTION SNAPSHOT '${slot.snapshot_name}'`);
+    snapshot = await readSource(reader);
+    assert.equal(snapshot.length, 2);
+    await reader.query('COMMIT');
+  } finally {
+    reader.release(true);
+    await replication.end();
+  }
   await applyWebhookReceiptBatch(d1, {
     previousPosition: '0/0',
     position: cursor,
@@ -111,7 +129,7 @@ try {
     client.release();
   }
   const first = await reconcile();
-  assert.deepEqual(first.operations, ['patch', 'delete', 'upsert']);
+  assert.deepEqual(first.operations, ['upsert', 'patch', 'delete', 'upsert']);
 
   await database.query(`
     BEGIN;

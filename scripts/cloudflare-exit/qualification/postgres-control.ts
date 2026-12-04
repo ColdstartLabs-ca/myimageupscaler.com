@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
-import { Pool, type PoolClient } from 'pg';
+import { Client, Pool, type PoolClient } from 'pg';
 
 const image = 'public.ecr.aws/supabase/postgres:17.6.1.156';
 const run = promisify(execFile);
@@ -150,14 +150,14 @@ export async function startPostgresControl(schemaArchive: string, logicalReplica
     }
     assert(ready, 'Disposable PostgreSQL did not become ready');
     await restoreSchema(container, schemaArchive);
-    pool = new Pool({
+    const connection = {
       host: socket,
       user: 'supabase_admin',
       database: 'postgres',
-      max: 20,
       connectionTimeoutMillis: 5_000,
       statement_timeout: 20_000,
-    });
+    };
+    pool = new Pool({ ...connection, max: 20 });
     const database = pool;
     const empty = await database.query(`SELECT
       (SELECT count(*)::int FROM auth.users) AS users,
@@ -399,7 +399,13 @@ export async function startPostgresControl(schemaArchive: string, logicalReplica
         return { outcome: 'refunded', jobId, attemptId };
       });
     }
-    return { database, invoke, close };
+    const replication = { ...connection, replication: 'database' };
+    return {
+      database,
+      replicationConnection: () => new Client(replication),
+      invoke,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
