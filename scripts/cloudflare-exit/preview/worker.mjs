@@ -209,7 +209,7 @@ export default {
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
       } else if (
-        (path === '/api/upscale' || path === '/api/upscale/output') &&
+        ['/api/upscale', '/api/upscale/output', '/api/upscale/upload'].includes(path) &&
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);

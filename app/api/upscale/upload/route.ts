@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredAccountDatabase } from '@server/cloudflare/account-database';
 import { buildInputKey, presignPut, R2_PRIVATE_BUCKET } from '@server/services/r2-storage.service';
 import {
   BoundedJsonBodyTooLargeError,
@@ -27,11 +28,13 @@ const extensionByMime: Record<(typeof IMAGE_VALIDATION.ALLOWED_TYPES)[number], s
   'image/heic': 'heic',
 };
 
-function isPaidProfile(profile: {
+interface IUploadProfile {
   subscription_status: string | null;
   subscription_tier: string | null;
   purchased_credits_balance: number | null;
-}): boolean {
+}
+
+function isPaidProfile(profile: IUploadProfile): boolean {
   return (
     profile.subscription_status === 'active' ||
     profile.subscription_status === 'trialing' ||
@@ -85,16 +88,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Invalid upload request' }, { status: 400 });
   }
 
-  const { data: profile, error: profileError } = await supabaseAdmin
-    .from('profiles')
-    .select('subscription_status, subscription_tier, purchased_credits_balance')
-    .eq('id', userId)
-    .single();
-  const isTestMockUser = serverEnv.ENV === 'test' && userId.startsWith('mock_user_');
-  if ((profileError || !profile) && !isTestMockUser) {
-    return NextResponse.json({ error: 'Unable to verify account' }, { status: 503 });
-  }
-  const effectiveProfile = profile ?? (isTestMockUser ? resolveTestMockProfile(userId) : null);
+  const effectiveProfile = await loadUploadProfile(userId).catch(() => null);
   if (!effectiveProfile) {
     return NextResponse.json({ error: 'Unable to verify account' }, { status: 503 });
   }
@@ -124,5 +118,33 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Unable to prepare image upload' }, { status: 503 });
   }
 
-  return NextResponse.json({ storagePath, uploadUrl });
+  return NextResponse.json(
+    { storagePath, uploadUrl },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
+}
+
+async function loadUploadProfile(userId: string): Promise<IUploadProfile | null> {
+  const db = configuredAccountDatabase();
+  if (db) {
+    const [{ results }] = await db.batch([
+      db
+        .prepare(
+          `SELECT p.subscription_status, p.subscription_tier, b.purchased AS purchased_credits_balance
+         FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
+        )
+        .bind(userId),
+    ]);
+    return (results[0] as IUploadProfile | undefined) ?? null;
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('profiles')
+    .select('subscription_status, subscription_tier, purchased_credits_balance')
+    .eq('id', userId)
+    .single();
+  if (serverEnv.ENV === 'test' && userId.startsWith('mock_user_')) {
+    return data ?? resolveTestMockProfile(userId);
+  }
+  return error ? null : data;
 }

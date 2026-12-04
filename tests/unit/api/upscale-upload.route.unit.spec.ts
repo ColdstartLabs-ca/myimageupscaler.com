@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  context: vi.fn(),
   presignPut: vi.fn(),
   buildInputKey: vi.fn((storagePath: string) => `inputs/${storagePath}`),
   serverEnv: { ENV: 'test', NODE_ENV: 'test' },
 }));
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.context }));
 
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
@@ -57,6 +59,7 @@ function streamedRequest(chunks: Uint8Array[]): NextRequest {
 describe('POST /api/upscale/upload', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.context.mockReset();
     mocks.serverEnv.ENV = 'test';
     mocks.from.mockReturnValue({
       select: () => ({
@@ -105,6 +108,37 @@ describe('POST /api/upscale/upload', () => {
     const source = readFileSync('app/api/upscale/upload/route.ts', 'utf8');
     expect(source).not.toMatch(/createSignedUploadUrl/);
     expect(source).not.toMatch(/storage\s*\.\s*from\(/);
+  });
+
+  it('grants upload using D1 account entitlements when configured', async () => {
+    const bind = vi.fn();
+    const db = {
+      prepare: vi.fn(() => ({ bind })),
+      batch: vi.fn().mockResolvedValue([
+        {
+          results: [
+            {
+              subscription_status: null,
+              subscription_tier: null,
+              purchased_credits_balance: 3,
+            },
+          ],
+        },
+      ]),
+    };
+    mocks.context.mockReturnValue({ env: { ACCOUNT_READS_ON_D1: '1', APP_DB: db } });
+    const response = await POST(
+      request({
+        filename: 'paid.png',
+        mimeType: 'image/png',
+        sizeBytes: IMAGE_VALIDATION.MAX_SIZE_FREE + 1,
+        jobId: '11111111-1111-4111-8111-111111111111',
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(db.prepare).toHaveBeenCalledWith(expect.stringContaining('credit_balance_projection'));
+    expect(bind).toHaveBeenCalledWith('user-1');
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it('rejects a declared file above the free-tier limit before granting upload', async () => {

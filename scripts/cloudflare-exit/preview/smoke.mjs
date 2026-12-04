@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
@@ -114,6 +115,27 @@ try {
   });
   assert.equal(nativeProfile.status, 200);
   assert.equal((await nativeProfile.json()).email, email);
+  const uploadId = randomUUID();
+  const requestUpload = requestOrigin =>
+    fetchPreview('/api/upscale/upload', {
+      method: 'POST',
+      headers: { cookie: recoverCookie, origin: requestOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'fixture.webp',
+        mimeType: 'image/webp',
+        sizeBytes: 1024,
+        jobId: uploadId,
+      }),
+    });
+  assert.equal((await requestUpload('https://another.example.test')).status, 403);
+  const grant = await requestUpload(origin);
+  assert.equal(grant.status, 200);
+  const { storagePath, uploadUrl } = await grant.json();
+  assert.equal(storagePath, owner.user.id + '/' + uploadId + '.webp');
+  const destination = new URL(uploadUrl);
+  assert.equal(destination.hostname, 'miu-supabase-exit-fixtures.r2.cloudflarestorage.com');
+  assert.equal(destination.pathname, '/miu-private/inputs/' + storagePath);
+  assert.ok(destination.searchParams.has('X-Amz-Signature'));
   assert.equal((await fetchPreview('/pt/dashboard', { redirect: 'manual' })).status, 307);
   assert.equal((await fetchPreview('/pt/dashboard', nativeOnly)).status, 200);
   const nativeThumbnail = await fetchPreview(image, nativeOnly);

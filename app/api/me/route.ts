@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getCloudflareContext } from '@opennextjs/cloudflare';
+import {
+  configuredAccountDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import type { ICurrentUserResponse } from '@shared/types/current-user';
 
@@ -10,35 +13,12 @@ const scheduledChangeFields = 'scheduled_price_id, scheduled_change_date';
 const profileFields =
   'id, stripe_customer_id, subscription_credits_balance, purchased_credits_balance, subscription_status, subscription_tier, role, created_at, updated_at';
 
-interface IAccountStatement {
-  bind(userId: string): IAccountStatement;
-}
-
-interface IAccountDatabase {
-  prepare(sql: string): IAccountStatement;
-  batch(statements: IAccountStatement[]): Promise<{ results: unknown[] }[]>;
-}
-
 type D1Subscription = Omit<
   NonNullable<ICurrentUserResponse['subscription']>,
   'cancel_at_period_end'
 > & {
   cancel_at_period_end: number;
 };
-
-function accountDatabase() {
-  let env;
-  try {
-    env = getCloudflareContext()?.env as
-      | { ACCOUNT_READS_ON_D1?: string; APP_DB?: IAccountDatabase }
-      | undefined;
-  } catch {
-    return;
-  }
-  if (env?.ACCOUNT_READS_ON_D1 !== '1') return;
-  if (!env.APP_DB) throw new Error('D1 account database binding is unavailable');
-  return env.APP_DB;
-}
 
 async function readCloudflareAccount(
   db: IAccountDatabase,
@@ -110,7 +90,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const nativeEmail =
       !request.headers.has('Authorization') && request.headers.get('X-User-Email');
     const identity = nativeEmail ? { email: nativeEmail } : {};
-    const db = accountDatabase();
+    const db = configuredAccountDatabase();
     if (db) {
       return NextResponse.json(
         { ...(await readCloudflareAccount(db, userId)), ...identity },

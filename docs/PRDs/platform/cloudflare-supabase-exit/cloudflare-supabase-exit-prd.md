@@ -183,6 +183,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `3422d404-afb8-4388-b24c-352610ea69ee` accepted the native cookie for saved upscale status and delivery. An unrelated synthetic account received 404, a cross-origin cookie request received 403, and the bearer and cookie deliveries returned the same 83,214 bytes. The DO showed one completed reservation, no refund and no change from its admitted balance. The ordinary upscale workflow used one credit across concurrent submissions. Browser account/R2 smoke, 48 related tests, `yarn verify` and both builds passed. This slice covers recovering already-admitted jobs and downloading their output. Native-only uploads and new admissions remain open.
 
+- Preview version `80f4a0dc-c982-4d7c-aa18-1b0f8b4c4222` granted a user-scoped R2 PUT URL using the native cookie and D1 upload entitlements. The preview returned 403 for a cross-origin cookie POST and produced a signed URL for the correct owner and job on a same-origin POST. Chromium account, dashboard, R2 thumbnail and sign-out checks, 27 related tests, `yarn verify` and both builds passed. The hosted PUT grant used synthetic credentials, so an actual native-only browser upload and new job admission remain open.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** IN PROGRESS

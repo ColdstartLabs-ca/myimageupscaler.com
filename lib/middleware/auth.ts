@@ -59,12 +59,13 @@ export async function verifyApiAuth(
   const authHeader = req.headers.get('Authorization');
   const pathname = req.nextUrl.pathname;
   const nativeRead = req.method === 'GET' && ['/api/me', '/api/upscale'].includes(pathname);
-  const nativeDelivery = req.method === 'POST' && pathname === '/api/upscale/output';
-  if (!req.headers.has('Authorization') && (nativeRead || nativeDelivery)) {
+  const nativeMutation =
+    req.method === 'POST' && ['/api/upscale/output', '/api/upscale/upload'].includes(pathname);
+  if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
     try {
       const user = await getRequestNativeUser(req);
       if (user) {
-        if (nativeDelivery && req.headers.get('Origin') !== new URL(serverEnv.BASE_URL).origin) {
+        if (nativeMutation && req.headers.get('Origin') !== new URL(serverEnv.BASE_URL).origin) {
           return {
             error: NextResponse.json({ error: 'Invalid request origin' }, { status: 403 }),
           };
