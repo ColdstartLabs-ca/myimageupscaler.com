@@ -63,6 +63,38 @@ globalThis.fetch = async (input, init) => {
     return serveFixture(new Request(input, init), env);
   }
   if (url.hostname === 'api.stripe.com') return new Response(null, { status: 404 });
+  if (url.hostname === 'amplitude.com') {
+    const request = new Request(input, init);
+    const expected = 'Basic ' + btoa(env.AMPLITUDE_API_KEY + ':' + env.AMPLITUDE_SECRET_KEY);
+    if (
+      request.method !== 'GET' ||
+      url.pathname !== '/api/2/events/segmentation' ||
+      request.headers.get('authorization') !== expected
+    )
+      return new Response(null, { status: 401 });
+    const event = JSON.parse(url.searchParams.get('e') ?? '{}');
+    const total = {
+      image_upscale_started: 100,
+      upscale_completed: 93,
+      processing_failed: 6,
+    }[event.event_type];
+    const end = url.searchParams.get('end') ?? '';
+    const source = event.filters?.some(
+      filter => filter.subprop_key === 'telemetrySource' && filter.subprop_value?.[0] === 'server'
+    );
+    const successful = event.filters?.some(
+      filter => filter.subprop_key === 'success' && filter.subprop_value?.[0] === 'true'
+    );
+    if (
+      !Number.isFinite(total) ||
+      !/^\d{8}$/.test(end) ||
+      !source ||
+      (event.event_type === 'upscale_completed' && !successful)
+    ) {
+      return new Response(null, { status: 400 });
+    }
+    return Response.json({ data: { xValues: [end], series: [[total]] } });
+  }
   if (url.hostname === 'api.replicate.com') return replicateFixture(new Request(input, init), url);
   if (url.hostname === 'api.brevo.com') {
     const request = new Request(input, init);
@@ -130,6 +162,11 @@ globalThis.fetch = async (input, init) => {
         return new Response(null, { status: 400 });
       }
       await env.PREVIEW_R2.put('preview-mail/' + to, link);
+    } else if (
+      to === 'preview-alerts@example.test' &&
+      html?.includes('upscale attempts completed')
+    ) {
+      await env.PREVIEW_R2.put('preview-mail/upscale-completion-health.html', html);
     } else if (to !== 'preview-alerts@example.test') {
       return new Response(null, { status: 400 });
     }
@@ -414,6 +451,7 @@ export default {
           '/api/cron/gallery-cleanup',
           '/api/cron/upscale-tail-refund',
           '/api/cron/database-retention',
+          '/api/cron/upscale-completion-health',
         ].includes(path) &&
         request.method === 'POST'
       ) {

@@ -94,6 +94,7 @@
     "GALLERY_EXPIRY_ENABLED": "true",
     "BG_REMOVAL_WRITES_ON_DO": "1",
     "AMPLITUDE_API_KEY": "test_amplitude_api_key_preview",
+    "AMPLITUDE_SECRET_KEY": "preview-fixture-amplitude-dashboard-secret",
     "ENV": "production",
     "CLOUDFLARE_ACCOUNT_ID": "miu-supabase-exit-fixtures",
     "R2_ACCESS_KEY_ID": "preview-fixture-access-key",
