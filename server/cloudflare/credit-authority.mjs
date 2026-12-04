@@ -45,7 +45,7 @@ export class CreditAuthority extends DurableObject {
     this.storage.sql.exec(schema);
   }
 
-  importBalances(userId, subscription, purchased) {
+  async importBalances(userId, subscription, purchased) {
     if (
       !validUserId(userId) ||
       ![subscription, purchased].every(
@@ -68,6 +68,12 @@ export class CreditAuthority extends DurableObject {
         throw new Error('Imported balances differ from the authoritative account');
       }
     });
+    await this.env.APP_DB.prepare(
+      `INSERT INTO credit_balance_projection (user_id, seq, subscription, purchased)
+       VALUES (?, 0, ?, ?) ON CONFLICT(user_id) DO NOTHING`
+    )
+      .bind(userId, subscription, purchased)
+      .run();
   }
 
   importSubscriptionReferences(references) {

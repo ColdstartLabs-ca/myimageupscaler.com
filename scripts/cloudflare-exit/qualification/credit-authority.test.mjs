@@ -59,8 +59,25 @@ test('credit grants preserve source references, pool balances and durable projec
         .filter(Boolean)
         .map(sql => sink.prepare(sql))
     );
+    await sink
+      .prepare(
+        `CREATE TRIGGER fixture_baseline_failure BEFORE INSERT ON credit_balance_projection
+         BEGIN SELECT RAISE(ABORT, 'fixture baseline projection unavailable'); END`
+      )
+      .run();
+    await assert.rejects(call('importBalances', id, 3, 24), /baseline projection unavailable/);
+    await sink.prepare('DROP TRIGGER fixture_baseline_failure').run();
     await call('importBalances', id, 3, 24);
     await call('importBalances', other, 4, 2);
+    await call('importBalances', id, 3, 24);
+    assert.deepEqual(
+      await sink
+        .prepare('SELECT * FROM credit_balance_projection WHERE user_id = ?')
+        .bind(id)
+        .first(),
+      { user_id: id, seq: 0, subscription: 3, purchased: 24 }
+    );
+    await assert.rejects(call('importBalances', id, 4, 24), /differ/);
     await call('importSubscriptionReferences', ['in_historical']);
     await call('importSubscriptionReferences', ['in_historical']);
     assert.equal(await call('addSubscriptionCredits', id, 25, 'in_historical', null), 3);
@@ -101,7 +118,7 @@ test('credit grants preserve source references, pool balances and durable projec
 
     await sink
       .prepare(
-        `CREATE TRIGGER fixture_failure BEFORE INSERT ON credit_balance_projection
+        `CREATE TRIGGER fixture_failure BEFORE INSERT ON credit_balance_projection WHEN NEW.seq > 0
       BEGIN SELECT RAISE(ABORT, 'fixture projection unavailable'); END`
       )
       .run();
