@@ -80,7 +80,7 @@ async function restoreSchema(container: string, archive: string) {
   }
 }
 
-export async function startPostgresControl(schemaArchive: string) {
+export async function startPostgresControl(schemaArchive: string, logicalReplication = false) {
   const scratch = await mkdtemp(join(tmpdir(), 'miu-postgres-control-'));
   const socket = join(scratch, 'socket');
   const container = `miu-postgres-control-${randomUUID()}`;
@@ -129,6 +129,7 @@ export async function startPostgresControl(schemaArchive: string) {
         image,
         '-c',
         'unix_socket_directories=/var/run/postgresql,/qualification-socket',
+        ...(logicalReplication ? ['-c', 'wal_level=logical'] : []),
       ],
       { timeout: 30_000 }
     );
@@ -398,7 +399,7 @@ export async function startPostgresControl(schemaArchive: string) {
         return { outcome: 'refunded', jobId, attemptId };
       });
     }
-    return { invoke, close };
+    return { database, invoke, close };
   } catch (error) {
     await close();
     throw error;
