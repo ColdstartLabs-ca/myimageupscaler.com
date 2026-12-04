@@ -10,9 +10,6 @@ permissions:
   contents: read
   deployments: write
 
-env:
-  NODE_VERSION: '20'
-
 jobs:
   quality:
     name: Code Quality
@@ -36,7 +33,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'yarn'
 
       - name: Install dependencies
@@ -74,7 +71,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'yarn'
 
       - name: Install dependencies
