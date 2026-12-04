@@ -22,7 +22,11 @@ function isSupabasePublicObject(url: URL): boolean {
 }
 
 function hasImageResizing(): boolean {
-  return !new URL(clientEnv.BASE_URL).hostname.endsWith('.workers.dev');
+  try {
+    return !new URL(clientEnv.BASE_URL).hostname.endsWith('.workers.dev');
+  } catch {
+    return true;
+  }
 }
 
 /**
