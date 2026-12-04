@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `export { CreditAuthority } from '../../../server/cloudflare/credit-authority.mjs';
+      export default {
+        async fetch(request, env) {
+          const { method, args } = await request.json();
+          try {
+            const value = await env.CREDIT_AUTHORITY.getByName('billing')[method](...args);
+            return Response.json(value ?? null);
+          } catch (error) {
+            return Response.json({ error: error.message }, { status: 409 });
+          }
+        },
+      };`,
+    resolveDir: import.meta.dirname,
+  },
+  bundle: true,
+  write: false,
+  platform: 'browser',
+  format: 'esm',
+  external: ['cloudflare:*'],
+});
+
+test('subscription grants preserve their source reference, replay balance and durable projection', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: '2024-12-30',
+    d1Databases: ['APP_DB'],
+    durableObjects: { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } },
+  });
+  const id = '66666666-6666-4666-8666-666666666666';
+  const other = '77777777-7777-4777-8777-777777777777';
+  async function call(method, ...args) {
+    const response = await runtime.dispatchFetch('http://localhost', {
+      method: 'POST',
+      body: JSON.stringify({ method, args }),
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error);
+    return value;
+  }
+  try {
+    const sink = await runtime.getD1Database('APP_DB');
+    const migration = await readFile(
+      new URL('../../../d1/migrations/0003_credit_projection.sql', import.meta.url),
+      'utf8'
+    );
+    await sink.batch(
+      migration
+        .split(';')
+        .map(sql => sql.trim())
+        .filter(Boolean)
+        .map(sql => sink.prepare(sql))
+    );
+    await call('importBalances', id, 3, 24);
+    await call('importBalances', other, 4, 2);
+    await call('importSubscriptionReferences', ['in_historical']);
+    await call('importSubscriptionReferences', ['in_historical']);
+    assert.equal(await call('addSubscriptionCredits', id, 25, 'in_historical', null), 3);
+
+    const balances = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        call('addSubscriptionCredits', id, 100, 'in_fixture', 'Subscription renewal')
+      )
+    );
+    assert.ok(balances.every(balance => balance === 103));
+    assert.equal(await call('addSubscriptionCredits', other, 100, 'in_fixture', null), 4);
+    assert.equal(await call('addSubscriptionCredits', id, 2, null, 'Manual grant'), 105);
+    assert.equal(await call('addSubscriptionCredits', id, 100, 'in_fixture', null), 105);
+    await assert.rejects(call('addSubscriptionCredits', id, 0, 'in_bad', null), /positive/);
+    await assert.rejects(
+      call('addSubscriptionCredits', id, 2147483647, 'in_overflow', null),
+      /constraint/i
+    );
+
+    await sink
+      .prepare(
+        `CREATE TRIGGER fixture_failure BEFORE INSERT ON credit_balance_projection
+      BEGIN SELECT RAISE(ABORT, 'fixture projection unavailable'); END`
+      )
+      .run();
+    await assert.rejects(call('flush'), /fixture projection unavailable/);
+    assert.equal(
+      await sink.prepare('SELECT count(*) AS count FROM credit_transactions').first('count'),
+      0
+    );
+    await sink.prepare('DROP TRIGGER fixture_failure').run();
+    await call('flush');
+
+    const { results } = await sink
+      .prepare(
+        'SELECT id, user_id, amount, type, reference_id, description FROM credit_transactions ORDER BY amount DESC'
+      )
+      .all();
+    assert.equal(new Set(results.map(result => result.id)).size, 2);
+    assert.deepEqual(
+      results.map(({ id: _id, ...record }) => record),
+      [
+        {
+          user_id: id,
+          amount: 100,
+          type: 'subscription',
+          reference_id: 'in_fixture',
+          description: 'Subscription renewal',
+        },
+        {
+          user_id: id,
+          amount: 2,
+          type: 'subscription',
+          reference_id: null,
+          description: 'Manual grant',
+        },
+      ]
+    );
+    assert.deepEqual(
+      await sink
+        .prepare('SELECT subscription, purchased FROM credit_balance_projection WHERE user_id = ?')
+        .bind(id)
+        .first(),
+      { subscription: 105, purchased: 24 }
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});

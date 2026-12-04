@@ -22,13 +22,15 @@
     "bindings": [
       { "name": "NEXT_CACHE_DO_QUEUE", "class_name": "DOQueueHandler" },
       { "name": "NEXT_TAG_CACHE_DO_SHARDED", "class_name": "DOShardedTagCache" },
-      { "name": "CUTOVER_CONTROL", "class_name": "CutoverControl" }
+      { "name": "CUTOVER_CONTROL", "class_name": "CutoverControl" },
+      { "name": "CREDIT_AUTHORITY", "class_name": "CreditAuthority" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DOQueueHandler"] },
     { "tag": "v2-tag-cache", "new_sqlite_classes": ["DOShardedTagCache"] },
-    { "tag": "v3-cutover-control", "new_sqlite_classes": ["CutoverControl"] }
+    { "tag": "v3-cutover-control", "new_sqlite_classes": ["CutoverControl"] },
+    { "tag": "v4-credit-authority", "new_sqlite_classes": ["CreditAuthority"] }
   ],
   "observability": {
     "enabled": true

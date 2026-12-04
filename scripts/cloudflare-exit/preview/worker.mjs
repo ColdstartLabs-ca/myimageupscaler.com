@@ -39,6 +39,8 @@ export default {
       let response;
       if (path.startsWith(fixturePrefix)) {
         response = await serveFixture(request, env);
+      } else if (path === '/__preview/credit-authority' && request.method === 'POST') {
+        response = await creditAuthorityProbe(request, env);
       } else if (path === '/api/users/setup' && request.method === 'POST') {
         const user = await serveFixture(
           new Request(new URL(fixturePrefix + '/auth/v1/user', request.url), {
@@ -66,3 +68,31 @@ export default {
     });
   },
 };
+
+async function creditAuthorityProbe(request, env) {
+  if (
+    !env.PREVIEW_OPERATOR_TOKEN ||
+    request.headers.get('authorization') !== 'Bearer ' + env.PREVIEW_OPERATOR_TOKEN
+  ) {
+    return new Response(null, { status: 401 });
+  }
+  const body = await request.json();
+  if (
+    ![
+      'importBalances',
+      'importSubscriptionReferences',
+      'addSubscriptionCredits',
+      'flush',
+    ].includes(body.method) ||
+    !Array.isArray(body.args)
+  ) {
+    return new Response(null, { status: 400 });
+  }
+  const credits = env.CREDIT_AUTHORITY.getByName('preview-billing');
+  try {
+    const value = await credits[body.method](...body.args);
+    return Response.json(value ?? null);
+  } catch (error) {
+    return Response.json({ error: error.message }, { status: 409 });
+  }
+}

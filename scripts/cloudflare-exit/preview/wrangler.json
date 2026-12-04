@@ -10,6 +10,14 @@
       {
         "name": "NEXT_TAG_CACHE_DO_SHARDED",
         "class_name": "DOShardedTagCache"
+      },
+      {
+        "name": "CUTOVER_CONTROL",
+        "class_name": "CutoverControl"
+      },
+      {
+        "name": "CREDIT_AUTHORITY",
+        "class_name": "CreditAuthority"
       }
     ]
   },
@@ -21,6 +29,14 @@
     {
       "tag": "v2-tag-cache",
       "new_sqlite_classes": ["DOShardedTagCache"]
+    },
+    {
+      "tag": "v3-cutover-control",
+      "new_sqlite_classes": ["CutoverControl"]
+    },
+    {
+      "tag": "v4-credit-authority",
+      "new_sqlite_classes": ["CreditAuthority"]
     }
   ],
   "observability": {
@@ -59,5 +75,13 @@
     "CLOUDFLARE_ACCOUNT_ID": "miu-supabase-exit-fixtures",
     "R2_ACCESS_KEY_ID": "preview-fixture-access-key",
     "R2_SECRET_ACCESS_KEY": "preview-fixture-secret-key"
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "APP_DB",
+      "database_name": "miu-exit-app-staging-20261204",
+      "database_id": "68488efa-6131-4933-8139-fe1cda8524b7",
+      "migrations_dir": "../../../d1/migrations"
+    }
+  ]
 }
