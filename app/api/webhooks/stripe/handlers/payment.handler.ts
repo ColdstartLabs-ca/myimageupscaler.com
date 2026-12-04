@@ -155,18 +155,7 @@ export class PaymentHandler {
       throw new Error(`Unable to resolve checkout session user: ${session.id} has no user_id`);
     }
 
-    const { data: profile, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
-    if (error) {
-      throw new Error(
-        `Failed to resolve checkout session user from customer ${customerId}: ${error.message}`
-      );
-    }
-
+    const profile = await this.findProfileByCustomer(customerId, 'checkout session');
     if (!profile?.id) {
       throw new Error(`No profile found for checkout customer ${customerId}`);
     }
@@ -179,6 +168,30 @@ export class PaymentHandler {
     });
 
     return profile.id;
+  }
+
+  private static async findProfileByCustomer(
+    customerId: string,
+    kind: string
+  ): Promise<{ id: string } | null> {
+    const d1 = configuredApplicationDatabase('CHECKOUT_ON_D1');
+    if (d1) {
+      const [result] = await d1.batch([
+        d1.prepare('SELECT id FROM profiles WHERE stripe_customer_id = ?').bind(customerId),
+      ]);
+      return (result?.results[0] as { id: string } | undefined) ?? null;
+    }
+    const { data, error } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .eq('stripe_customer_id', customerId)
+      .maybeSingle();
+    if (error) {
+      throw new Error(
+        `Failed to resolve ${kind} user from customer ${customerId}: ${error.message}`
+      );
+    }
+    return data;
   }
 
   private static async resolvePaymentIntentUserId(
@@ -197,18 +210,7 @@ export class PaymentHandler {
       throw new Error(`Unable to resolve payment intent user: ${paymentIntent.id} has no user_id`);
     }
 
-    const { data: profile, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
-    if (error) {
-      throw new Error(
-        `Failed to resolve payment intent user from customer ${customerId}: ${error.message}`
-      );
-    }
-
+    const profile = await this.findProfileByCustomer(customerId, 'payment intent');
     if (!profile?.id) {
       throw new Error(`No profile found for payment intent customer ${customerId}`);
     }

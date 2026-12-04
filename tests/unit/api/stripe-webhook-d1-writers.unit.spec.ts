@@ -189,3 +189,33 @@ describe('customer.subscription.trial_will_end on Cloudflare', () => {
     expect(supabaseAdmin.from).not.toHaveBeenCalled();
   });
 });
+
+describe('customer fallback lookup on Cloudflare', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  test('resolves a session without user metadata from D1, not Supabase', async () => {
+    enable('CHECKOUT_ON_D1');
+    database.prepare.mockReturnValue({ bind: vi.fn().mockReturnThis() });
+    database.batch.mockResolvedValue([{ results: [{ id: 'user_d1' }] }]);
+    const resolve = (
+      PaymentHandler as unknown as {
+        resolveCheckoutSessionUserId(session: Stripe.Checkout.Session): Promise<string>;
+      }
+    ).resolveCheckoutSessionUserId.bind(PaymentHandler);
+
+    const userId = await resolve({
+      id: 'cs_fallback',
+      customer: 'cus_new',
+      metadata: {},
+    } as unknown as Stripe.Checkout.Session);
+
+    expect(userId).toBe('user_d1');
+    expect(database.prepare).toHaveBeenCalledWith(
+      'SELECT id FROM profiles WHERE stripe_customer_id = ?'
+    );
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
+  });
+});

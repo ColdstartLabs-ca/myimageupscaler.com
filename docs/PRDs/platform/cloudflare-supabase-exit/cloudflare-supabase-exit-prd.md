@@ -378,6 +378,15 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - The manual cron run returned 503 on job `2200f8d0-4942-47b5-95e9-d85470b52e82`. Its D1 row came from an interrupted [in-flight adoption](../../../../scripts/cloudflare-exit/qualification/staging-async-job-adoption.mjs) attempt, and the CreditAuthority had no job for it, so the alarm was correct. The cutover now has an [adoption step](../../../../scripts/cloudflare-exit/async-job-adoption.mjs). It reads every non-terminal async job, its hourly quota and its live leases from the fenced source, imports each into the CreditAuthority, and fails unless the authority owns the job. The rehearsal on preview `8d9d0846` imported the job, replayed it on the second pass, and kept one debit after eight concurrent acknowledgements. Without the quota import the rehearsal fails with `Legacy async quota is missing`. The two orphaned rehearsal jobs were then adopted with null leases, and the manual cron smoke passed.
 
+- A fresh-eyes review of this branch led to five more fixes, each locked by a test that fails without it.
+  - The gate aborts only 401/403 responses, because a 400 from `/api/upscale` can follow a debit and refund.
+  - Lease ids carry the edge ray, and `CutoverControl.unsettledWrites` lists leases that a killed request left active, so an operator can settle them with `finishWrite`.
+  - Adoption refuses to run while the source holds a processing sync reservation, which must be refunded first.
+  - The Tail refund call waits out a fence (503 with `retry-after`, up to four retries).
+  - Webhook customer lookups read D1 under `CHECKOUT_ON_D1`.
+  - The production cutover must set `CUTOVER_WRITE_LEASES=1` on the official Worker before the fence. The preview proved the gate in front of the real OpenNext handler only on the scoped checkout path, because its smokes keep the shared `application` control fenced.
+  - Known limits: `GET /api/geo` writes bandit impressions, so the first visitor after promotion closes the reopen-Supabase path; settled `request:` lease rows are not pruned; admin plan changes to `incomplete` or `paused` fail the D1 status CHECK.
+
 - [ ] **AC-8 [staging, release engineer]:** Timed staging cutover executes with concurrent browser tabs, in-flight OAuth exchanges, Stripe checkouts/webhooks, async upscales (`yarn test:upscale:async:runtime` parity), tail refunds, gallery saves/downloads and blog renders completing **with zero reauthentication prompts, zero lost/duplicated writes, zero missing images and fence duration well below request timeout headroom**. Exercise the single `cutover-rollback` command across all four failure drills: (1) pre-first-write rollback to Supabase + inbox replay, (2) post-first-write fence + Cloudflare fix-forward, (3) ambiguous write result (fails closed, no silent split-brain), and (4) mid-command operator interruption & resume, proving incident stabilization within 30 minutes. Proof: drill execution log, canary traces and zero-drift post-drill reconciliation. Evidence pending.
 
 ### Phase 6: Production Cutover & Supabase Retirement

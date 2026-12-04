@@ -132,6 +132,8 @@ export function classifyHardWorkerFailure(trace: ITraceItem): IHardWorkerFailure
   };
 }
 
+const FENCE_RETRIES = 4;
+
 async function refundHardFailure(
   trace: ITraceItem,
   env: IEnv,
@@ -146,7 +148,7 @@ async function refundHardFailure(
 
   const rayId = observation.rayId;
   if (!rayId) return;
-  const response = await send(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, {
+  const init = {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -157,7 +159,15 @@ async function refundHardFailure(
       outcome: observation.outcome,
       ...(rayId ? { rayId } : {}),
     }),
-  });
+  };
+  // A cutover fence answers 503 with retry-after for a few seconds; wait it out briefly.
+  let response = await send(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, init);
+  for (let attempt = 0; attempt < FENCE_RETRIES; attempt++) {
+    const retryAfter = Number(response.headers.get('retry-after'));
+    if (response.status !== 503 || !(retryAfter > 0 && retryAfter <= 5)) break;
+    await new Promise(resolve => setTimeout(resolve, retryAfter * 1000));
+    response = await send(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, init);
+  }
 
   if (!response.ok) {
     console.warn('Tail refund endpoint rejected hard Worker failure', {

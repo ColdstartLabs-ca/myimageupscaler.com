@@ -62,6 +62,10 @@ test('every application writer is fenced, bound to its authority and drained bef
     // A writer lease outlives the response until its waitUntil work settles.
     assert.equal((await send('POST', '/api/checkout')).status, 200);
     assert.equal((await call('status')).unsettled, 1);
+    // An operator can find the lease and its edge ray if the request dies before settling.
+    const [lease] = await call('unsettledWrites');
+    assert.match(lease.operationId, /^request:local:[0-9a-f-]{36}$/);
+    assert.equal(lease.outcome, 'active');
     await call('fence', 1);
     await assert.rejects(call('activate', 'cloudflare', 1, 'proof'), /unsettled/);
     await sleep(600);
@@ -90,11 +94,15 @@ test('every application writer is fenced, bound to its authority and drained bef
     await sleep(600);
     assert.equal((await call('status')).unsettled, 0);
     assert.equal((await call('status')).firstCloudflareWrite, undefined);
-    assert.equal((await send('POST', '/api/checkout', cloudflare)).status, 200);
+    // A 400 can follow a debit and refund (/api/upscale), so it counts as a write.
+    assert.equal(
+      (await send('POST', '/api/upscale', { ...cloudflare, 'x-status': '400' })).status,
+      400
+    );
     await sleep(600);
     const state = await call('status');
     assert.equal(state.unsettled, 0);
-    assert.equal(state.firstCloudflareWrite.proof, 'POST /api/checkout 200');
+    assert.equal(state.firstCloudflareWrite.proof, 'POST /api/upscale 400');
     assert.equal(state.rollback, 'recover_forward');
   } finally {
     await mf.dispose();

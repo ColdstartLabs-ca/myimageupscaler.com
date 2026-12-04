@@ -43,6 +43,15 @@ export class CutoverControl extends DurableObject {
     return { ...state, unsettled, rollback };
   }
 
+  unsettledWrites() {
+    return this.storage.sql
+      .exec(
+        `SELECT operation_id AS operationId, authority, epoch, outcome FROM write_leases
+         WHERE outcome IN ('active', 'uncertain') ORDER BY operation_id LIMIT 100`
+      )
+      .toArray();
+  }
+
   acquireWrite(operationId, authority, epoch) {
     if (typeof operationId !== 'string' || !operationId.trim()) {
       throw new Error('Write operation ID is required');

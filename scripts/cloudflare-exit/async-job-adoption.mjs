@@ -2,6 +2,17 @@
 // fenced PostgreSQL source to the CreditAuthority, then prove the authority owns each one.
 // `authority(method, ...args)` calls the CreditAuthority and throws on failure.
 export async function adoptInFlightAsyncJobs(database, authority) {
+  // The drained fence leaves no live sync request, so a processing sync reservation is a crashed
+  // one with no refund path in the CreditAuthority. Refund it at the source before the final delta.
+  const stranded = await database.query(
+    `SELECT job_id FROM public.processing_credit_reservations
+     WHERE status = 'processing' AND refund_transaction_id IS NULL AND execution_mode IS NULL
+     ORDER BY job_id`
+  );
+  if (stranded.rows.length)
+    throw new Error(
+      'Refund stranded sync reservations first: ' + stranded.rows.map(row => row.job_id).join(', ')
+    );
   const { rows } = await database.query(
     `SELECT r.job_id, r.user_id, r.request_fingerprint,
             r.observation_lease_token, r.observation_lease_expires_at,

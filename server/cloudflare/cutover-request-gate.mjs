@@ -24,7 +24,9 @@ export async function gateApplicationWrite(request, env, ctx, handle) {
   const authority = env.WRITE_AUTHORITY === 'cloudflare' ? 'cloudflare' : 'supabase';
   const control = env.CUTOVER_CONTROL.getByName('application');
   // ponytail: one settled lease row per write request; prune settled rows if the cutover window grows past days.
-  const operationId = 'request:' + crypto.randomUUID();
+  // The edge ray in the id lets an operator match a lease that a killed request left active
+  // (CutoverControl.unsettledWrites) to its Workers log, then settle it with finishWrite.
+  const operationId = `request:${request.headers.get('cf-ray') ?? 'local'}:${crypto.randomUUID()}`;
   try {
     const state = await control.status();
     if (state.fenced || state.authority !== authority) throw new Error('Writes are fenced');
@@ -65,12 +67,11 @@ export async function gateApplicationWrite(request, env, ctx, handle) {
           settled = pending.length;
           await Promise.allSettled(batch);
         }
-        // A 4xx rejected the request before it wrote, so it aborts. Any other finished
-        // request may have written, so it commits. A Worker that dies first leaves the
-        // lease active, which keeps promotion closed.
-        // ponytail: trusts handlers to reject before writing; mark a handler uncertain itself
-        // if it ever writes and then returns 4xx.
-        const rejected = typeof status === 'number' && status >= 400 && status < 500;
+        // 401/403 means authentication refused the request before any handler ran, so it
+        // aborts. Other 4xx responses can follow a write and refund (for example /api/upscale),
+        // so every other finished request commits. A Worker that dies first leaves the lease
+        // active, which keeps promotion closed until an operator settles it.
+        const rejected = status === 401 || status === 403;
         await control.finishWrite(
           operationId,
           rejected ? 'aborted' : 'committed',

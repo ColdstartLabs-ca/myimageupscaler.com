@@ -139,6 +139,25 @@ describe('upscale refund Tail Worker', () => {
     }
   );
 
+  it('retries the refund while a cutover fence answers 503 with retry-after', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}', { status: 503, headers: { 'retry-after': '3' } }))
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const done = worker.tail([trace('exceededCpu')], env);
+      await vi.advanceTimersByTimeAsync(3000);
+      await done;
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores failures outside POST /api/upscale and malformed client job ids', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
