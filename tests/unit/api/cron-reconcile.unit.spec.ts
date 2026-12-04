@@ -71,6 +71,10 @@ vi.mock('@app/api/webhooks/stripe/handlers/subscription.handler', () => ({
   },
 }));
 
+vi.mock('@server/cloudflare/subscription-reconciliation', () => ({
+  runD1SubscriptionReconciliation: vi.fn(),
+}));
+
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: vi.fn((table: string) => {

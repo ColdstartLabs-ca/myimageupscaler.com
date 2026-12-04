@@ -46,6 +46,29 @@ const subscriptionDeleteId = 'sub_preview_subscription_delete';
 const subscriptionScheduleCustomer = 'cus_preview_schedule_complete';
 const subscriptionScheduleId = 'sub_preview_schedule_complete';
 const subscriptionSchedulePrice = 'price_preview_hobby_monthly';
+const reconciliationInvoice = 'in_preview_reconciliation_initial';
+const reconciliationDrift = 'sub_preview_reconciliation_drift';
+const reconciliationNew = 'sub_preview_reconciliation_new';
+
+function reconciliationSubscription(id) {
+  const recovering = id === reconciliationNew;
+  return {
+    id,
+    customer: recovering ? 'cus_preview_reconciliation_new' : 'cus_preview_reconciliation_drift',
+    status: 'active',
+    cancel_at_period_end: false,
+    latest_invoice: recovering ? reconciliationInvoice : null,
+    items: {
+      data: [
+        {
+          price: { id: 'price_preview_hobby_monthly' },
+          current_period_start: 1796371200,
+          current_period_end: 1799049600,
+        },
+      ],
+    },
+  };
+}
 
 async function refillCronFixture(request, url, env, priceId) {
   const intentPath = '/v1/payment_intents/' + refillCronIntent;
@@ -148,6 +171,56 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    if (request.method === 'GET') {
+      if (url.pathname === '/v1/subscriptions/' + reconciliationDrift)
+        return Response.json(reconciliationSubscription(reconciliationDrift));
+      if (url.pathname === '/v1/subscriptions/' + reconciliationNew)
+        return Response.json(reconciliationSubscription(reconciliationNew));
+      if (
+        url.pathname === '/v1/subscriptions' &&
+        url.searchParams.get('customer') === 'cus_preview_reconciliation_new'
+      )
+        return Response.json({
+          object: 'list',
+          data: [reconciliationSubscription(reconciliationNew)],
+        });
+      if (url.pathname === '/v1/subscriptions/sub_preview_reconciliation_missing') {
+        return Response.json(
+          {
+            error: {
+              type: 'invalid_request_error',
+              code: 'resource_missing',
+              message: 'No such subscription',
+            },
+          },
+          { status: 404 }
+        );
+      }
+      if (url.pathname === '/v1/invoices/' + reconciliationInvoice) {
+        return Response.json({
+          ...makePreviewInvoice(reconciliationInvoice),
+          customer: 'cus_preview_reconciliation_new',
+          billing_reason: 'subscription_create',
+          amount_paid: 1900,
+          parent: {
+            type: 'subscription_details',
+            subscription_details: { subscription: reconciliationNew },
+          },
+          lines: {
+            data: [
+              {
+                amount: 1900,
+                parent: { type: 'subscription_item_details' },
+                pricing: {
+                  type: 'price_details',
+                  price_details: { price: 'price_preview_hobby_monthly' },
+                },
+              },
+            ],
+          },
+        });
+      }
+    }
     if (request.method === 'GET' && url.pathname === '/v1/invoices/' + invoiceRenewal) {
       return Response.json(makePreviewInvoice(invoiceRenewal));
     }
@@ -988,6 +1061,7 @@ export default {
           '/api/cron/refresh-3kings-sitemap',
           '/api/cron/check-expirations',
           '/api/cron/recover-webhooks',
+          '/api/cron/reconcile',
           '/api/cron/auto-top-up',
         ].includes(path) &&
         request.method === 'POST'

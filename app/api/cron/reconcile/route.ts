@@ -23,6 +23,8 @@ import {
   sleep,
 } from '@server/services/subscription-sync.service';
 import { SubscriptionHandler } from '@app/api/webhooks/stripe/handlers/subscription.handler';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { runD1SubscriptionReconciliation } from '@server/cloudflare/subscription-reconciliation';
 
 // Rate limiting: 100ms between Stripe API calls to respect rate limits
 const RATE_LIMIT_DELAY_MS = 100;
@@ -49,7 +51,7 @@ interface IDiscrepancyIssue {
 export async function POST(request: NextRequest): Promise<NextResponse> {
   // Verify cron secret for authentication
   const cronSecret = request.headers.get('x-cron-secret');
-  if (cronSecret !== serverEnv.CRON_SECRET) {
+  if (!serverEnv.CRON_SECRET || cronSecret !== serverEnv.CRON_SECRET) {
     console.error('Unauthorized cron request - invalid CRON_SECRET');
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -63,6 +65,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const issues: IDiscrepancyIssue[] = [];
 
   try {
+    const database = configuredApplicationDatabase('SUBSCRIPTION_RECONCILIATION_ON_D1');
+    if (database) {
+      if (!configuredApplicationDatabase('SUBSCRIPTION_INVOICES_ON_D1')) {
+        throw new Error('D1 subscription reconciliation requires D1 invoice settlement');
+      }
+      return NextResponse.json(await runD1SubscriptionReconciliation(database));
+    }
     // Create sync run record
     syncRunId = await createSyncRun('full_reconciliation');
 
