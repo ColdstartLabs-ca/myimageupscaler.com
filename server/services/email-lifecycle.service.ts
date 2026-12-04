@@ -19,6 +19,7 @@ import {
   retryLifecycleDelivery,
 } from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
+import { releaseD1LifecycleHoldout } from '@server/cloudflare/lifecycle-holdout';
 import {
   readLifecycleEligibility,
   selectLifecycleProfiles,
@@ -690,7 +691,9 @@ export class EmailLifecycleService {
         result.stoppedByHealth = true;
         return result;
       }
-      result.expiredCancelled = await cancelExpiredLifecycleRows(database, new Date());
+      const now = new Date();
+      result.expiredCancelled = await cancelExpiredLifecycleRows(database, now);
+      result.holdoutReleased = await releaseD1LifecycleHoldout(database, now);
     }
 
     if (!database && !dryRun) {
