@@ -2,19 +2,29 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
+import type Stripe from 'stripe';
+import { stripe } from '../../../server/stripe';
+import { getSubscriptionConfig } from '../../../shared/config/subscription.config';
+import { getPriceIndex } from '../../../shared/config/subscription.utils';
 import { associateD1StripeCustomer } from '../../../server/cloudflare/checkout';
 import {
   applyD1SubscriptionDeletion,
+  applyD1ScheduleCompletion,
   readD1SubscriptionDeletion,
 } from '../../../server/cloudflare/subscription-webhook-state';
 
-test('subscription deletion is owner-scoped, atomic and idempotent', async () => {
+test('subscription deletion and schedule completion are owner-scoped and idempotent', async () => {
   const runtime = new Miniflare({
     modules: true,
     script: 'export default { fetch: () => new Response(null, { status: 404 }) };',
     compatibilityDate: '2024-12-30',
     d1Databases: ['APP_DB'],
   });
+  const retrieve = stripe.subscriptions.retrieve;
+  const hobby = getSubscriptionConfig().plans.find(plan => plan.key === 'hobby')!;
+  const originalPrice = hobby.stripePriceId;
+  const fixturePrice = 'price_hobby_fixture';
+  const priceIndex = getPriceIndex();
   try {
     const db = await runtime.getD1Database('APP_DB');
     const schema = await readFile(
@@ -96,7 +106,77 @@ test('subscription deletion is owner-scoped, atomic and idempotent', async () =>
         .first(),
       { status: 'canceled', scheduled_price_id: null, canceled_at: at }
     );
+
+    hobby.stripePriceId = fixturePrice;
+    priceIndex[fixturePrice] = {
+      type: 'plan',
+      key: hobby.key,
+      name: hobby.name,
+      stripePriceId: fixturePrice,
+      priceInCents: hobby.priceInCents,
+      currency: hobby.currency,
+      credits: hobby.creditsPerCycle,
+      maxRollover: hobby.maxRollover ?? null,
+    };
+    await db.batch([
+      db.prepare(
+        "UPDATE profiles SET subscription_status='active',subscription_tier='pro' WHERE id='owner'"
+      ),
+      db
+        .prepare(
+          `UPDATE subscriptions SET status='active',scheduled_price_id=?,scheduled_change_date=?
+         WHERE id='sub_current'`
+        )
+        .bind(hobby.stripePriceId, at),
+    ]);
+    const schedule = {
+      id: 'sub_sched_fixture',
+      status: 'completed',
+      subscription: null,
+      released_subscription: 'sub_current',
+      customer: 'cus_owner',
+      phases: [{ start_date: Date.parse(at) / 1000, items: [{ price: hobby.stripePriceId }] }],
+    } as Stripe.SubscriptionSchedule;
+    let calls = 0;
+    stripe.subscriptions.retrieve = async id => {
+      calls++;
+      return {
+        id,
+        customer: 'cus_owner',
+        status: 'active',
+        schedule: null,
+        items: { data: [{ price: { id: hobby.stripePriceId } }] },
+      } as never;
+    };
+    await assert.rejects(
+      applyD1ScheduleCompletion(db, { ...schedule, customer: 'cus_elsewhere' }),
+      /owner/
+    );
+    await applyD1ScheduleCompletion(db, {
+      ...schedule,
+      phases: [{ ...schedule.phases[0], start_date: schedule.phases[0].start_date - 60 }],
+    });
+    assert.equal(calls, 0);
+    await Promise.all(Array.from({ length: 5 }, () => applyD1ScheduleCompletion(db, schedule)));
+    await applyD1ScheduleCompletion(db, schedule);
+    assert.deepEqual(
+      await db
+        .prepare(
+          "SELECT price_id,scheduled_price_id,scheduled_change_date FROM subscriptions WHERE id='sub_current'"
+        )
+        .first(),
+      { price_id: hobby.stripePriceId, scheduled_price_id: null, scheduled_change_date: null }
+    );
+    assert.equal(
+      await db
+        .prepare("SELECT subscription_tier FROM profiles WHERE id='owner'")
+        .first('subscription_tier'),
+      'hobby'
+    );
   } finally {
+    stripe.subscriptions.retrieve = retrieve;
+    hobby.stripePriceId = originalPrice;
+    delete priceIndex[fixturePrice];
     await runtime.dispose();
   }
 });

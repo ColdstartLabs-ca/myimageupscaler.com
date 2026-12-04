@@ -43,6 +43,9 @@ const refillCronIntent = 'pi_preview_refill_cron';
 const subscriptionDeleteOwner = '45293f80-f9db-4be5-a206-76e0dae31c9a';
 const subscriptionDeleteCustomer = 'cus_preview_subscription_delete';
 const subscriptionDeleteId = 'sub_preview_subscription_delete';
+const subscriptionScheduleCustomer = 'cus_preview_schedule_complete';
+const subscriptionScheduleId = 'sub_preview_schedule_complete';
+const subscriptionSchedulePrice = 'price_preview_hobby_monthly';
 
 async function refillCronFixture(request, url, env, priceId) {
   const intentPath = '/v1/payment_intents/' + refillCronIntent;
@@ -147,6 +150,30 @@ globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     if (request.method === 'GET' && url.pathname === '/v1/invoices/' + invoiceRenewal) {
       return Response.json(makePreviewInvoice(invoiceRenewal));
+    }
+    const renewalRecovery = /^\/v1\/events\/(evt_preview_[a-f0-9-]{36})$/.exec(url.pathname);
+    if (request.method === 'GET' && renewalRecovery) {
+      const saved = await env.APP_DB.prepare(
+        `SELECT payload FROM webhook_events WHERE event_id = ?
+         AND event_type IN ('invoice.paid','invoice.payment_succeeded','invoice_payment.paid')
+         AND json_extract(payload,'$.data.object.id') IN (?, ?, ?)
+         AND json_extract(payload,'$.livemode') = 0`
+      )
+        .bind(renewalRecovery[1], invoiceRenewal, invoiceCapped, invoicePayment)
+        .first();
+      if (saved) return Response.json(JSON.parse(saved.payload));
+    }
+    if (
+      request.method === 'GET' &&
+      url.pathname === '/v1/subscriptions/' + subscriptionScheduleId
+    ) {
+      return Response.json({
+        id: subscriptionScheduleId,
+        customer: subscriptionScheduleCustomer,
+        status: 'active',
+        schedule: null,
+        items: { data: [{ price: { id: subscriptionSchedulePrice } }] },
+      });
     }
     if (request.method === 'GET' && url.pathname === '/v1/payment_intents/pi_preview_auto_top_up') {
       return Response.json({
@@ -1161,6 +1188,7 @@ async function replayWebhookFixture(request, env, ctx) {
     const refund = session?.metadata?.preview_refund === 'application';
     const settlement = session?.metadata?.preview_refill === 'application';
     const subscriptionDeletion = session?.metadata?.preview_subscription === 'delete';
+    const subscriptionSchedule = session?.metadata?.preview_subscription === 'schedule';
     const renewal =
       session?.metadata?.preview_subscription === 'invoice' ||
       (event.type === 'invoice_payment.paid' && session?.id === invoicePayment);
@@ -1170,6 +1198,7 @@ async function replayWebhookFixture(request, env, ctx) {
       refund ||
       settlement ||
       subscriptionDeletion ||
+      subscriptionSchedule ||
       renewal;
     if (renewal) {
       const direct =
@@ -1185,6 +1214,23 @@ async function replayWebhookFixture(request, env, ctx) {
         session.currency === 'usd' &&
         session.amount_paid === 4900;
       if (!direct && !payment) throw new Error('Invalid preview renewal');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (subscriptionSchedule) {
+      const phases = session.phases;
+      if (
+        event.type !== 'subscription_schedule.completed' ||
+        session.object !== 'subscription_schedule' ||
+        session.id !== 'sub_sched_preview_complete' ||
+        session.status !== 'completed' ||
+        session.customer !== subscriptionScheduleCustomer ||
+        session.subscription !== null ||
+        session.released_subscription !== subscriptionScheduleId ||
+        phases?.length !== 1 ||
+        ![1796371200, 1796371140].includes(phases[0].start_date) ||
+        phases[0].items?.length !== 1 ||
+        phases[0].items[0].price !== subscriptionSchedulePrice
+      )
+        throw new Error('Invalid preview subscription schedule');
       await replayApplicationPurchase(request, env, ctx, event);
     } else if (subscriptionDeletion) {
       const creation =

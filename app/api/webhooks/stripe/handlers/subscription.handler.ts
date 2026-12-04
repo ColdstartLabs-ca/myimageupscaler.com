@@ -17,6 +17,7 @@ import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
 import { readD1BillingEmail } from '@server/cloudflare/auto-top-up-settlement';
 import {
   applyD1SubscriptionDeletion,
+  applyD1ScheduleCompletion,
   readD1SubscriptionDeletion,
 } from '@server/cloudflare/subscription-webhook-state';
 
@@ -1271,6 +1272,8 @@ export class SubscriptionHandler {
   static async handleSubscriptionScheduleCompleted(
     schedule: Stripe.SubscriptionSchedule
   ): Promise<void> {
+    const database = configuredApplicationDatabase('SUBSCRIPTION_SCHEDULE_WEBHOOK_ON_D1');
+    if (database) return applyD1ScheduleCompletion(database, schedule);
     const subscriptionId = schedule.subscription;
 
     if (!subscriptionId) {
