@@ -4,6 +4,7 @@ import { CutoverWebhookInbox } from '../../../server/cloudflare/cutover-webhook-
 import { applyAccountBatch, importAccountSnapshotPage } from '../account-snapshot.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
+import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
 import { serveFixture } from './fixture.mjs';
 
 export * from '../../../worker.mjs';
@@ -172,6 +173,17 @@ export default {
             const { table, rows } = await request.json();
             await importAccountSnapshotPage(env.APP_DB, table, rows);
             response = new Response(null, { status: 204 });
+          } catch (error) {
+            response = Response.json({ error: error.message }, { status: 409 });
+          }
+        }
+      } else if (path === '/__preview/identity-blocks' && request.method === 'POST') {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          try {
+            const result = await applyIdentityBlockBatch(env.APP_DB, await request.json());
+            response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
           }

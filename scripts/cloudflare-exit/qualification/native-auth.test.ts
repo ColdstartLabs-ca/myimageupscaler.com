@@ -6,6 +6,10 @@ import { Miniflare } from 'miniflare';
 import { readVerifiedLegacySessionId } from '../../../server/cloudflare/legacy-auth';
 import { createNativeAuth } from '../../../server/cloudflare/native-auth';
 import { readNativeSessionUser } from '../../../server/cloudflare/native-session';
+import {
+  applyIdentityBlockBatch,
+  decodeIdentityBlockTransaction,
+} from '../identity-block-replication.mjs';
 
 test('Better Auth upgrades a migrated credential and preserves the UUID in its D1 session', async () => {
   const runtime = new Miniflare({
@@ -35,6 +39,21 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
     );
     await db.batch(
       revocations
+        .trim()
+        .split('\n\n')
+        .map(sql => db.prepare(sql))
+    );
+    await db
+      .prepare(
+        'CREATE TABLE migration_checkpoints (source TEXT PRIMARY KEY, position TEXT, batch_digest TEXT)'
+      )
+      .run();
+    const identityBlocks = await readFile(
+      new URL('../../../d1/migrations/0017_legacy_identity_blocks.sql', import.meta.url),
+      'utf8'
+    );
+    await db.batch(
+      identityBlocks
         .trim()
         .split('\n\n')
         .map(sql => db.prepare(sql))
@@ -157,6 +176,53 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
       auth.api.bridgeLegacySession({ body: source, headers: new Headers() }),
       /Legacy session revoked/
     );
+
+    const ban = decodeIdentityBlockTransaction({
+      change: [
+        {
+          schema: 'auth',
+          table: 'users',
+          kind: 'update',
+          columnnames: ['id', 'banned_until', 'deleted_at', 'encrypted_password'],
+          columnvalues: [
+            userId,
+            '2099-01-02 09:07:00+00',
+            null,
+            'excluded from the application stream',
+          ],
+        },
+      ],
+    });
+    assert.deepEqual(ban, [{ userId, bannedUntil: '2099-01-02T09:07:00.000Z', deleted: false }]);
+    const batch = { previousPosition: '0/0', position: '0/AA', changes: ban };
+    assert.equal(await applyIdentityBlockBatch(db, batch), 'applied');
+    assert.equal(await applyIdentityBlockBatch(db, batch), 'replayed');
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM session').first('n'), 0);
+    assert.equal((await login(password, origin, '192.0.2.5')).status, 401);
+    const newSource = { ...source, legacySessionId: crypto.randomUUID() };
+    assert.equal(
+      (
+        await auth.api.bridgeLegacySession({
+          body: newSource,
+          asResponse: true,
+          headers: new Headers(),
+        })
+      ).status,
+      401
+    );
+    await applyIdentityBlockBatch(db, {
+      previousPosition: '0/AA',
+      position: '0/BB',
+      changes: [{ userId, bannedUntil: null, deleted: false }],
+    });
+    assert.equal((await login(password, origin, '192.0.2.6')).status, 200);
+    await applyIdentityBlockBatch(db, {
+      previousPosition: '0/BB',
+      position: '0/CC',
+      changes: [{ userId, bannedUntil: null, deleted: true }],
+    });
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM session').first('n'), 0);
+    assert.equal((await login(password, origin, '192.0.2.7')).status, 401);
   } finally {
     await runtime.dispose();
   }

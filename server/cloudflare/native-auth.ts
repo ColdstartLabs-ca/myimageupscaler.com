@@ -16,6 +16,8 @@ export type NativeAuthDatabase = Extract<
 
 const legacyBcrypt = /^\$2[aby]\$10\$[./0-9A-Za-z]{53}$/;
 const signInEmail = z.string().email().max(254);
+const activeBlock = `SELECT 1 FROM legacy_identity_blocks
+  WHERE user_id = ? AND (deleted = 1 OR julianday(banned_until) > julianday('now'))`;
 
 const legacySessionBridge = (database: NativeAuthDatabase) => ({
   id: 'legacy-session-bridge',
@@ -35,6 +37,10 @@ const legacySessionBridge = (database: NativeAuthDatabase) => ({
         const user = await internalAdapter.findUserById(userId);
         if (!user?.emailVerified || user.email.toLowerCase() !== email.toLowerCase()) {
           throw new APIError('CONFLICT', { message: 'Verified identity is unavailable' });
+        }
+        const { results: blocked } = await database.prepare(activeBlock).bind(userId).all();
+        if (blocked.length) {
+          throw new APIError('UNAUTHORIZED', { message: 'Verified identity is unavailable' });
         }
 
         const current = await getSessionFromCtx(ctx, {
@@ -124,12 +130,21 @@ export function createNativeAuth(
           results: [credential],
         } = await database
           .prepare(
-            `SELECT a.id, a.password FROM account a JOIN "user" u ON u.id = a.userId
-             WHERE u.email = ? AND a.providerId = 'credential' AND a.accountId = u.id`
+            `SELECT a.id, a.password, EXISTS(
+               SELECT 1 FROM legacy_identity_blocks WHERE user_id = u.id
+                 AND (deleted = 1 OR julianday(banned_until) > julianday('now'))
+             ) AS blocked
+             FROM "user" u LEFT JOIN account a
+               ON a.userId = u.id AND a.providerId = 'credential' AND a.accountId = u.id
+             WHERE u.email = ?`
           )
           .bind(email.data.toLowerCase())
-          .all<{ id: string; password: string | null }>();
-        if (!credential?.password || !legacyBcrypt.test(credential.password)) return;
+          .all<{ id: string | null; password: string | null; blocked: 0 | 1 }>();
+        if (credential?.blocked) {
+          throw new APIError('UNAUTHORIZED', { message: 'Invalid email or password' });
+        }
+        if (!credential?.id || !credential.password || !legacyBcrypt.test(credential.password))
+          return;
         if (!(await compare(password, credential.password))) {
           throw new APIError('UNAUTHORIZED', { message: 'Invalid email or password' });
         }

@@ -185,6 +185,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `80f4a0dc-c982-4d7c-aa18-1b0f8b4c4222` granted a user-scoped R2 PUT URL using the native cookie and D1 upload entitlements. The preview returned 403 for a cross-origin cookie POST and produced a signed URL for the correct owner and job on a same-origin POST. Chromium account, dashboard, R2 thumbnail and sign-out checks, 27 related tests, `yarn verify` and both builds passed. The hosted PUT grant used synthetic credentials, so an actual native-only browser upload and new job admission remain open.
 
+- Preview version `c5cc29f8-7bef-493b-95c5-36aceb629a04` consumed three `auth.users` WAL transactions from an isolated PostgreSQL rehearsal. An active ban immediately removed native sessions and blocked password sign-in. Unban allowed a new session. Deletion removed that session and blocked reauthentication. The decoder copied only the UUID, ban time and deletion state. Exact replays succeeded. Independent D1 reads verified one durable deletion record, zero remaining sessions and the final checkpoint. The Workerd test also verified denial through the legacy bridge, and the Chromium, build and `yarn verify` checks passed. Production source delivery and full Auth profile/credential replication remain open.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** IN PROGRESS
