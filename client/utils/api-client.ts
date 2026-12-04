@@ -745,7 +745,7 @@ export const processImage = async (
     // MEDIUM-20 FIX: Remove client-side test bypass - server enforces auth properly
     // Client-side test bypass is a security risk as window variables can be manipulated
     // Authentication is enforced on the server side, which is the proper security boundary
-    if (!accessToken) {
+    if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
       throw new Error('You must be logged in to process images');
     }
 

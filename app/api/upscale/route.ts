@@ -5,6 +5,7 @@ import {
   readBoundedJsonBody,
 } from '@server/http/read-bounded-json-body';
 import { trackServerEvent } from '@server/analytics';
+import { readConfiguredUpscaleAccount } from '@server/cloudflare/upscale-account';
 import { parseGa4CookieContext } from '@shared/analytics/ga4-cookie-context';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
 import { createLogger } from '@server/monitoring/logger';
@@ -488,11 +489,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Read the durable grant decision first. If setup commits concurrently, the
     // following profile read will see either the granted balance or remain pending.
-    const { data: grantDecision, error: grantDecisionError } = await supabaseAdmin
-      .from('free_credit_grants')
-      .select('user_id')
-      .eq('user_id', userId)
-      .maybeSingle();
+    const cloudflareAccount = await readConfiguredUpscaleAccount(userId);
+    const { data: grantDecision, error: grantDecisionError } =
+      cloudflareAccount?.grant ??
+      (await supabaseAdmin
+        .from('free_credit_grants')
+        .select('user_id')
+        .eq('user_id', userId)
+        .maybeSingle());
 
     if (grantDecisionError && !(serverEnv.ENV === 'test' && userId.startsWith('mock_user_'))) {
       logFailure('account_setup_decision_lookup_failed', {}, 'error');
@@ -506,13 +510,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // 3. Get user's subscription status and tier to determine limits.
     // Also check purchased_credits_balance to grant paid model access to credit purchasers.
-    const { data: rawProfile, error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .select(
-        'subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance, is_flagged_freeloader, region_tier, signup_country, created_at'
-      )
-      .eq('id', userId)
-      .single();
+    const { data: rawProfile, error: profileError } =
+      cloudflareAccount?.profile ??
+      (await supabaseAdmin
+        .from('profiles')
+        .select(
+          'subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance, is_flagged_freeloader, region_tier, signup_country, created_at'
+        )
+        .eq('id', userId)
+        .single());
 
     if (profileError && !(serverEnv.ENV === 'test' && userId.startsWith('mock_user_'))) {
       logFailure('account_profile_lookup_failed', {}, 'error');

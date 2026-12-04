@@ -6,6 +6,12 @@ import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
 import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
 import { serveFixture } from './fixture.mjs';
+import {
+  acceptPreviewUpload,
+  issuePreviewUpload,
+  readPreviewInput,
+  uploadPath,
+} from './r2-input.mjs';
 
 export * from '../../../worker.mjs';
 const scope = new AsyncLocalStorage();
@@ -18,32 +24,6 @@ const fixtureDelivery = 'miu-supabase-exit-preview.replicate.delivery';
 const fixtureInput =
   '/miu-private/inputs/dddddddd-dddd-4ddd-8ddd-dddddddddddd/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.webp';
 const fixtureOutput = `https://${fixtureDelivery}/synthetic.webp`;
-
-async function fetchInputFixture(request, env) {
-  if (request.method === 'HEAD') {
-    const object = await env.PREVIEW_R2.head('saved/preview/gallery.webp');
-    if (!object) return new Response(null, { status: 404 });
-    return new Response(null, {
-      headers: { 'content-type': 'image/webp', 'content-length': String(object.size) },
-    });
-  }
-  if (request.method !== 'GET' || request.headers.get('range') !== 'bytes=0-65535') {
-    return new Response(null, { status: 416 });
-  }
-  const object = await env.PREVIEW_R2.get('saved/preview/gallery.webp', {
-    range: { offset: 0, length: 65536 },
-  });
-  if (!object) return new Response(null, { status: 404 });
-  const length = Math.min(65536, object.size);
-  return new Response(object.body, {
-    status: 206,
-    headers: {
-      'content-type': 'image/webp',
-      'content-length': String(length),
-      'content-range': `bytes 0-${length - 1}/${object.size}`,
-    },
-  });
-}
 
 function replicateFixture(request, url) {
   if (request.headers.get('authorization') !== 'Bearer preview-fixture-replicate-token') {
@@ -99,8 +79,14 @@ globalThis.fetch = async (input, init) => {
       result: { message_id: 'preview-alert-' + crypto.randomUUID() },
     });
   }
-  if (url.hostname === fixtureR2 && url.pathname === fixtureInput) {
-    return fetchInputFixture(new Request(input, init), env);
+  if (url.hostname === fixtureR2 && url.pathname.startsWith('/miu-private/inputs/')) {
+    const fallback = url.pathname === fixtureInput ? 'saved/preview/gallery.webp' : undefined;
+    return readPreviewInput(
+      new Request(input, init),
+      env.PREVIEW_R2,
+      url.pathname.slice('/miu-private/inputs/'.length),
+      fallback
+    );
   }
   if (url.hostname === fixtureR2 || url.hostname === fixtureDelivery) {
     const fixturePath =
@@ -137,6 +123,8 @@ export default {
       let response;
       if (path.startsWith(fixturePrefix)) {
         response = await serveFixture(request, env);
+      } else if (path.startsWith(uploadPath) && request.method === 'PUT') {
+        response = await acceptPreviewUpload(request, env);
       } else if (path === '/__preview/credit-authority' && request.method === 'POST') {
         response = await creditAuthorityProbe(request, env);
       } else if (path === '/__preview/credit-snapshot' && request.method === 'POST') {
@@ -220,8 +208,28 @@ export default {
         response = (await control.status()).fenced
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
+      } else if (path === '/api/upscale/upload' && request.method === 'POST') {
+        const original = request.clone();
+        response = await application.fetch(request, env, ctx);
+        if (response.ok) {
+          const { storagePath } = await response.json();
+          const uploadUrl = await issuePreviewUpload(
+            env.NEXT_PUBLIC_BASE_URL,
+            storagePath,
+            await original.json(),
+            env.PREVIEW_SESSION_KEY
+          );
+          response = Response.json(
+            { storagePath, uploadUrl },
+            {
+              headers: { 'cache-control': 'private, no-store' },
+            }
+          );
+        } else {
+          void original.body?.cancel().catch(() => {});
+        }
       } else if (
-        ['/api/upscale', '/api/upscale/output', '/api/upscale/upload'].includes(path) &&
+        ['/api/upscale', '/api/upscale/output'].includes(path) &&
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);

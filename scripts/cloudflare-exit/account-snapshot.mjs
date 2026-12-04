@@ -56,6 +56,19 @@ const tables = {
       retention_claimed_at: timestamp.nullable(),
     },
   },
+  free_credit_grants: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      identity_hash: z.string().regex(/^[a-f0-9]{64}$/),
+      network_hash: z.string().regex(/^[a-f0-9]{64}$/),
+      user_id: uuid.nullable(),
+      granted_credits: z.number().int().nonnegative().max(2147483647),
+      created_at: timestamp,
+      decision_reason: text.nullable(),
+      policy_version: text.nullable(),
+    },
+  },
 };
 const pageSize = 64;
 const replicationSource = 'public.account_state';

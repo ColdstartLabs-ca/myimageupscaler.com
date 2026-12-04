@@ -60,7 +60,8 @@ export async function verifyApiAuth(
   const pathname = req.nextUrl.pathname;
   const nativeRead = req.method === 'GET' && ['/api/me', '/api/upscale'].includes(pathname);
   const nativeMutation =
-    req.method === 'POST' && ['/api/upscale/output', '/api/upscale/upload'].includes(pathname);
+    req.method === 'POST' &&
+    ['/api/upscale', '/api/upscale/output', '/api/upscale/upload'].includes(pathname);
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
     try {
       const user = await getRequestNativeUser(req);

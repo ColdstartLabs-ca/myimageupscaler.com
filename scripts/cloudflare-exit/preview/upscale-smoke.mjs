@@ -6,11 +6,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
 const operator = (await readFile(process.argv[2], 'utf8')).trim();
 const jobId = process.argv[3] ?? randomUUID();
-const request = (path, token, body) =>
+const request = (path, token, body, headers = {}) =>
   fetch(origin + path, {
     headers: {
       ...(token && { authorization: 'Bearer ' + token }),
       ...(body && { 'content-type': 'application/json' }),
+      ...headers,
     },
     ...(body && { method: 'POST', body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(20_000),
@@ -36,13 +37,28 @@ const [owner, outsider] = await Promise.all([
   signIn('preview-alt@example.test'),
 ]);
 const auth = owner.access_token;
+const bridge = await request('/api/auth/bridge', auth, {}, { origin });
+assert.equal(bridge.status, 204);
+const cookie = bridge.headers
+  .getSetCookie()
+  .map(value => value.split(';')[0])
+  .join('; ');
 const userId = owner.user.id;
 const input = {
   jobId,
-  storagePath: userId + '/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.webp',
+  storagePath: userId + '/' + jobId + '.webp',
   mimeType: 'image/webp',
   config: { qualityTier: 'quick', scale: 2 },
 };
+assert.equal(
+  (
+    await request('/api/upscale', null, input, {
+      origin: 'https://another.example.test',
+      cookie,
+    })
+  ).status,
+  403
+);
 
 try {
   await authority('importBalances', userId, 0, 0);
@@ -57,14 +73,49 @@ await authority(
   'preview-route-upscale-' + jobId,
   'Preview fixture'
 );
+await authority('flush');
 
-async function submit(payload) {
-  const response = await request('/api/upscale', auth, payload);
+const expected = await readFile(
+  new URL('../../../public/before-after/women-after.webp', import.meta.url)
+);
+const grant = await request(
+  '/api/upscale/upload',
+  null,
+  {
+    jobId,
+    filename: 'fixture.webp',
+    mimeType: input.mimeType,
+    sizeBytes: expected.byteLength,
+  },
+  { origin, cookie }
+);
+assert.equal(grant.status, 200);
+const { storagePath, uploadUrl } = await grant.json();
+assert.equal(storagePath, input.storagePath);
+assert.equal(new URL(uploadUrl).origin, origin);
+const put = mimeType =>
+  fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'content-type': mimeType, 'if-none-match': '*' },
+    body: expected,
+    signal: AbortSignal.timeout(20_000),
+  });
+assert.equal((await put('image/png')).status, 403);
+assert.equal((await put(input.mimeType)).status, 204);
+assert.equal((await put(input.mimeType)).status, 412);
+
+async function submit(payload, native = false) {
+  const response = await request(
+    '/api/upscale',
+    native ? null : auth,
+    payload,
+    native ? { origin, cookie } : {}
+  );
   const body = await response.json();
   return { response, body };
 }
 
-const starts = await Promise.all([submit(input), submit(input)]);
+const starts = await Promise.all([submit(input), submit(input, true)]);
 for (const start of starts) {
   assert.ok([200, 202].includes(start.response.status), JSON.stringify(start.body.error));
   assert.equal(start.body.jobId, jobId);
@@ -79,7 +130,7 @@ assert.equal((await request(statusPath, outsider.access_token)).status, 404);
 
 let ready;
 for (let i = 0; i < 8; i += 1) {
-  const response = await request(statusPath, auth);
+  const response = await request(statusPath, null, null, { cookie });
   const body = await response.json();
   if (response.status === 200) {
     ready = body;
@@ -93,13 +144,12 @@ assert.equal(ready.jobId, jobId);
 assert.ok(['ready', 'completed'].includes(ready.status));
 assert.equal(ready.processing.creditsUsed, 1);
 
-const expected = await readFile(
-  new URL('../../../public/before-after/women-after.webp', import.meta.url)
+const downloaded = await request(
+  '/api/upscale/output',
+  null,
+  { reservationJobId: jobId, deliveryToken: ready.processing.deliveryToken },
+  { origin, cookie }
 );
-const downloaded = await request('/api/upscale/output', auth, {
-  reservationJobId: jobId,
-  deliveryToken: ready.processing.deliveryToken,
-});
 assert.equal(downloaded.status, 200);
 assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), expected);
 await authority('flush');

@@ -133,9 +133,9 @@ try {
   const { storagePath, uploadUrl } = await grant.json();
   assert.equal(storagePath, owner.user.id + '/' + uploadId + '.webp');
   const destination = new URL(uploadUrl);
-  assert.equal(destination.hostname, 'miu-supabase-exit-fixtures.r2.cloudflarestorage.com');
-  assert.equal(destination.pathname, '/miu-private/inputs/' + storagePath);
-  assert.ok(destination.searchParams.has('X-Amz-Signature'));
+  assert.equal(destination.origin, origin);
+  assert.equal(destination.pathname, '/__preview/r2-upload/' + storagePath);
+  assert.ok(destination.searchParams.has('signature'));
   assert.equal((await fetchPreview('/pt/dashboard', { redirect: 'manual' })).status, 307);
   assert.equal((await fetchPreview('/pt/dashboard', nativeOnly)).status, 200);
   const nativeThumbnail = await fetchPreview(image, nativeOnly);

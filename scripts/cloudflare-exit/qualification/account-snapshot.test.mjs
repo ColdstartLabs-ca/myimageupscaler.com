@@ -28,6 +28,17 @@ test('account snapshot preserves roles and scheduled subscription changes and re
         .filter(Boolean)
         .map(sql => db.prepare(sql))
     );
+    const grantsSchema = await readFile(
+      new URL('../../../d1/migrations/0018_free_credit_grant_decisions.sql', import.meta.url),
+      'utf8'
+    );
+    await db.batch(
+      grantsSchema
+        .split(';')
+        .map(sql => sql.trim())
+        .filter(Boolean)
+        .map(sql => db.prepare(sql))
+    );
     const id = randomUUID();
     const at = '2026-12-04T03:00:00.012345+01:00';
     const expected = '2026-12-04T02:00:00.012345Z';
@@ -66,6 +77,27 @@ test('account snapshot preserves roles and scheduled subscription changes and re
     await assert.rejects(importAccountSnapshotPage(db, 'subscriptions', [subscription]));
     await importAccountSnapshotPage(db, 'profiles', [profile]);
     await importAccountSnapshotPage(db, 'subscriptions', [subscription]);
+    const grant = {
+      id: randomUUID(),
+      user_id: id,
+      identity_hash: 'a'.repeat(64),
+      network_hash: 'b'.repeat(64),
+      created_at: at,
+      granted_credits: 0,
+      decision_reason: 'network_limit',
+      policy_version: 'v1',
+    };
+    await importAccountSnapshotPage(db, 'free_credit_grants', [grant]);
+    await importAccountSnapshotPage(db, 'free_credit_grants', [grant]);
+    assert.deepEqual(await db.prepare('SELECT * FROM free_credit_grants').first(), {
+      ...grant,
+      created_at: expected,
+    });
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'free_credit_grants', [
+        { ...grant, id: randomUUID(), granted_credits: 5 },
+      ])
+    );
     await importAccountSnapshotPage(db, 'profiles', [profile]);
     await importAccountSnapshotPage(db, 'subscriptions', [subscription]);
     await assert.rejects(
