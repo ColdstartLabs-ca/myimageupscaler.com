@@ -422,31 +422,68 @@ describe('Gallery Storage Service (R2)', () => {
     });
   });
 
-  test('uses a single D1 insert to recheck space for an uploaded gallery image', async () => {
-    const batch = vi
-      .fn()
-      .mockResolvedValueOnce([{ results: [{ total: 0 }] }, { results: [] }])
-      .mockResolvedValueOnce([{ results: [{ id: 'd1-image' }] }]);
-    const prepare = vi.fn((sql: string) => ({
-      bind: (...values: unknown[]) => ({ sql, values }),
-    }));
-    cloudflareContext.mockReturnValue({
-      env: { GALLERY_READS_ON_D1: '1', GALLERY_WRITES_ON_D1: '1', APP_DB: { batch, prepare } },
-    });
+  test.each([false, true])(
+    'guards the D1 image insert during cutover (fenced: %s)',
+    async fenced => {
+      const batch = vi
+        .fn()
+        .mockResolvedValueOnce([{ results: [{ total: 0 }] }, { results: [] }])
+        .mockResolvedValueOnce([{ results: [{ id: 'd1-image' }] }]);
+      const prepare = vi.fn((sql: string) => ({
+        bind: (...values: unknown[]) => ({ sql, values }),
+      }));
+      const acquireWrite = vi.fn();
+      const finishWrite = vi.fn();
+      cloudflareContext.mockReturnValue({
+        env: {
+          GALLERY_READS_ON_D1: '1',
+          GALLERY_WRITES_ON_D1: '1',
+          APP_DB: { batch, prepare },
+          CUTOVER_WRITE_LEASES: '1',
+          CUTOVER_CONTROL: {
+            getByName: () => ({
+              status: async () => ({ fenced, authority: 'cloudflare', epoch: 2 }),
+              acquireWrite,
+              finishWrite,
+            }),
+          },
+        },
+      });
 
-    const result = await saveUploadedImage('user-123', Buffer.from([1, 2, 3]), 'image/png', {
-      filename: 'uploaded.png',
-      width: 10,
-      height: 10,
-    });
+      const save = saveUploadedImage('user-123', Buffer.from([1, 2, 3]), 'image/png', {
+        filename: 'uploaded.png',
+        width: 10,
+        height: 10,
+      });
 
-    expect(result.image.id).toBe('d1-image');
-    expect(batch.mock.calls[1]?.[0][0]).toEqual({
-      sql: expect.stringMatching(/INSERT INTO saved_images.*WHERE.*count\(\*\).*RETURNING/s),
-      values: expect.arrayContaining(['user-123', GALLERY_LIMITS.free]),
-    });
-    expect(h.from).not.toHaveBeenCalled();
-  });
+      if (fenced) {
+        await expect(save).rejects.toThrow('Writes are temporarily paused');
+        expect(acquireWrite).not.toHaveBeenCalled();
+        expect(r2.put).not.toHaveBeenCalled();
+        expect(batch).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect((await save).image.id).toBe('d1-image');
+      expect(acquireWrite).toHaveBeenCalledWith(
+        expect.stringMatching(/^gallery-save:user-123\//),
+        'cloudflare',
+        2
+      );
+      expect(acquireWrite.mock.invocationCallOrder[0]).toBeLessThan(
+        r2.put.mock.invocationCallOrder[0]
+      );
+      expect(finishWrite).toHaveBeenCalledWith(
+        acquireWrite.mock.calls[0][0],
+        'committed',
+        'Gallery image saved d1-image'
+      );
+      expect(batch.mock.calls[1]?.[0][0]).toEqual({
+        sql: expect.stringMatching(/INSERT INTO saved_images.*WHERE.*count\(\*\).*RETURNING/s),
+        values: expect.arrayContaining(['user-123', GALLERY_LIMITS.free]),
+      });
+      expect(h.from).not.toHaveBeenCalled();
+    }
+  );
 
   describe('deleteImage', () => {
     test.each([undefined, 'gcs', 'supabase'])(

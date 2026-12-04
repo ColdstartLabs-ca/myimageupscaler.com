@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'crypto';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { beginCutoverWrite } from '@server/cloudflare/cutover-write';
 import { supabaseAdmin } from '../supabase/supabaseAdmin';
 import {
   buildSavedKey,
@@ -213,6 +214,10 @@ async function saveImageBufferInternal(
   const db = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
   const storagePath = `${userId}/${randomUUID()}.${preparedImage.extension}`;
   const key = buildSavedKey(storagePath);
+  const finish = await beginCutoverWrite(
+    'gallery-save:' + storagePath,
+    db ? 'cloudflare' : 'supabase'
+  );
   await put(
     R2_PRIVATE_BUCKET,
     key,
@@ -263,6 +268,8 @@ async function saveImageBufferInternal(
       // This result proves the insert did not commit, so the upload has no live row.
       try {
         await deleteObject(R2_PRIVATE_BUCKET, key);
+        if (finish && (await head(R2_PRIVATE_BUCKET, key)).status === 404)
+          await finish('aborted', 'Gallery quota reached and upload removed ' + storagePath);
       } catch (error) {
         console.error('Failed to remove an unreferenced gallery upload:', error);
       }
@@ -280,6 +287,8 @@ async function saveImageBufferInternal(
     if (error) throw new Error(`Failed to save image record: ${error.message}`);
     dbRecord = data as IGalleryImage;
   }
+
+  await finish?.('committed', 'Gallery image saved ' + dbRecord.id);
 
   // 12. Generate signed URL for viewing
   const signedUrl = await generateSignedUrl(storagePath);
@@ -484,6 +493,10 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
   if (image.storage_backend !== 'r2') throw new Error('Unsupported gallery storage backend');
 
   const key = buildSavedKey(image.storage_path);
+  const finish = await beginCutoverWrite(
+    'gallery-delete:' + imageId + ':' + randomUUID(),
+    db ? 'cloudflare' : 'supabase'
+  );
   await deleteObject(R2_PRIVATE_BUCKET, key);
   const remaining = await head(R2_PRIVATE_BUCKET, key);
   if (remaining.status !== 404) {
@@ -519,6 +532,7 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
   }
 
   if (!deleted) throw new Error('Image changed before deletion; please retry');
+  await finish?.('committed', 'Gallery image deleted ' + imageId);
   return true;
 }
 

@@ -43,7 +43,7 @@ const before = (await list()).usage;
 const available = before.max_allowed - before.current_count;
 assert.ok(available > 0 && available < 8);
 const runId = 'preview-write-' + randomUUID();
-const save = (index, requestOrigin = origin) => {
+const save = (index, requestOrigin = origin, headers = {}) => {
   const form = new FormData();
   form.set('file', new File([expected], runId + '-' + index + '.webp', { type: 'image/webp' }));
   form.set('width', '1200');
@@ -51,10 +51,92 @@ const save = (index, requestOrigin = origin) => {
   form.set('processingMode', 'upscale');
   return request('/api/gallery', {
     method: 'POST',
-    headers: { origin: requestOrigin, cookie, 'X-User-Id': other.user.id },
+    headers: { origin: requestOrigin, cookie, 'X-User-Id': other.user.id, ...headers },
     body: form,
   });
 };
+const operatorFile = process.argv[2];
+if (operatorFile) {
+  const authorization = 'Bearer ' + (await readFile(operatorFile, 'utf8')).trim();
+  const id = randomUUID();
+  const scope = { authorization, 'x-miu-preview-stripe-writer': id };
+  const control = async action => {
+    const response = await request('/__preview/stripe-writer', {
+      method: 'POST',
+      headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({ id, action }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  const remove = (imageId, headers = {}) =>
+    request('/api/gallery/' + imageId, {
+      method: 'DELETE',
+      headers: { origin, cookie, ...scope, ...headers },
+    });
+
+  assert.equal((await save(-1, origin, { ...scope, authorization: 'Bearer wrong' })).status, 401);
+  const initial = await control('activate');
+  assert.equal(initial.epoch, 2);
+  assert.equal((await save(-1, origin, { ...scope, cookie: '' })).status, 401);
+  assert.equal((await control('state')).unsettled, 0);
+  assert.equal((await control('state')).firstCloudflareWrite, undefined);
+
+  const response = await save(0, origin, scope);
+  assert.equal(response.status, 201, await response.clone().text());
+  const { data: image } = await response.json();
+  let fenced = false;
+  try {
+    assert.equal(image.user_id, owner.user.id);
+    assert.equal(
+      (await control('state')).firstCloudflareWrite.proof,
+      'Gallery image saved ' + image.id
+    );
+
+    const fenceStarted = performance.now();
+    await control('fence');
+    fenced = true;
+    const [blockedSave, blockedDelete, gallery, asset] = await Promise.all([
+      save(1, origin, scope),
+      remove(image.id),
+      list(),
+      request(image.signed_url, { headers: { cookie } }),
+    ]);
+    for (const blocked of [blockedSave, blockedDelete]) {
+      assert.equal(blocked.status, 503, await blocked.clone().text());
+      assert.equal(blocked.headers.get('retry-after'), '3');
+    }
+    assert.equal(gallery.usage.current_count, before.current_count + 1);
+    assert.equal(asset.status, 200);
+    assert.deepEqual(Buffer.from(await asset.arrayBuffer()), expected);
+    assert.equal((await control('rollback')).action, 'recover_forward');
+    assert.equal((await control('resume')).epoch, 3);
+    fenced = false;
+    const fenceMs = Math.round(performance.now() - fenceStarted);
+    assert.ok(fenceMs < 10_000, 'Gallery fence exceeded 10 seconds: ' + fenceMs);
+
+    const removed = await remove(image.id);
+    assert.equal(removed.status, 200, await removed.clone().text());
+    const state = await control('state');
+    assert.equal(state.unsettled, 0);
+    assert.equal(state.firstCloudflareWrite.proof, 'Gallery image saved ' + image.id);
+    assert.equal((await list()).usage.current_count, before.current_count);
+    assert.equal((await request(image.signed_url, { headers: { cookie } })).status, 404);
+    console.log(
+      JSON.stringify({
+        id,
+        imageId: image.id,
+        storagePath: image.storage_path,
+        fenceMs,
+        bytes: expected.byteLength,
+      })
+    );
+  } finally {
+    if (fenced) await control('resume');
+    if ((await list()).usage.current_count > before.current_count) await remove(image.id);
+  }
+}
+
 assert.equal((await save(-1, 'https://another.example.test')).status, 403);
 const attempts = await Promise.allSettled(
   Array.from({ length: available + 1 }, async (_, index) => {

@@ -1099,7 +1099,10 @@ export default {
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (path === '/api/gallery' && ['GET', 'POST'].includes(request.method)) {
-        response = await application.fetch(request, env, ctx);
+        response =
+          request.method === 'POST'
+            ? await deliverGalleryWrite(request, env, ctx)
+            : await application.fetch(request, env, ctx);
         if (response.ok) {
           const gallery = await response.json();
           // The private thumbnail handler returns full fixture bytes on this Worker.
@@ -1110,7 +1113,7 @@ export default {
           response = Response.json(gallery, { status: response.status, headers });
         }
       } else if (request.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/.test(path)) {
-        response = await application.fetch(request, env, ctx);
+        response = await deliverGalleryWrite(request, env, ctx);
       } else if (path === '/api/upscale/upload' && request.method === 'POST') {
         const original = request.clone();
         response = await application.fetch(request, env, ctx);
@@ -1433,6 +1436,21 @@ async function deliverStripeWriterFixture(request, env, ctx, id) {
   )
     return new Response(null, { status: 400 });
   return application.fetch(request, stripeWriterEnvironment(env, id), ctx);
+}
+
+function deliverGalleryWrite(request, env, ctx) {
+  const id = request.headers.get('x-miu-preview-stripe-writer');
+  if (!id) return application.fetch(request, env, ctx);
+  if (!stripeWriterId.test(id) || !isPreviewOperator(request, env))
+    return new Response(null, { status: 401 });
+
+  const headers = new Headers(request.headers);
+  headers.delete('authorization');
+  return application.fetch(
+    new Request(request, { headers }),
+    { ...stripeWriterEnvironment(env, id), CUTOVER_WRITE_LEASES: '1' },
+    ctx
+  );
 }
 
 function stripeWriterEnvironment(env, id) {

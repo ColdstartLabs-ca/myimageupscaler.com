@@ -5,6 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { CutoverWriteFencedError } from '@server/cloudflare/cutover-write';
 import { createLogger } from '@server/monitoring/logger';
 import { ErrorCodes, createErrorResponse, serializeError } from '@shared/utils/errors';
 import {
@@ -207,6 +208,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json(response, { status: 201 });
   } catch (error) {
+    if (error instanceof CutoverWriteFencedError) {
+      const { body, status } = createErrorResponse(ErrorCodes.INTERNAL_ERROR, error.message, 503);
+      return NextResponse.json(body, { status, headers: { 'retry-after': '3' } });
+    }
+
     // Handle validation errors
     if (error instanceof ZodError) {
       logger.warn('Validation error', { errors: error.errors });

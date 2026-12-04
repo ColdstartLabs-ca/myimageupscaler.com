@@ -1,29 +1,11 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { CutoverWebhookInbox } from '@server/cloudflare/cutover-webhook-inbox.mjs';
 import type Stripe from 'stripe';
+import type { ICutoverWriteBindings, WriteAuthority } from '@server/cloudflare/cutover-write';
 
-type WebhookWriter = 'supabase' | 'cloudflare';
-
-interface ICutoverState {
-  authority: WebhookWriter;
-  epoch: number;
-  fenced: boolean;
-}
-
-interface IWebhookCutoverBindings {
+interface IWebhookCutoverBindings extends ICutoverWriteBindings {
   CUTOVER_INBOX?: unknown;
   STRIPE_RECEIPTS_ON_D1?: string;
-  CUTOVER_CONTROL?: {
-    getByName(name: string): {
-      status(): Promise<ICutoverState>;
-      acquireWrite(operationId: string, authority: WebhookWriter, epoch: number): Promise<unknown>;
-      finishWrite(
-        operationId: string,
-        outcome: 'committed' | 'aborted' | 'uncertain',
-        proof?: string
-      ): Promise<unknown>;
-    };
-  };
 }
 
 function getWebhookBindings(): IWebhookCutoverBindings {
@@ -67,7 +49,7 @@ export async function beginWebhookDelivery(event: Stripe.Event) {
   return 'queued';
 }
 
-export async function beginWebhookRecovery(authority: WebhookWriter) {
+export async function beginWebhookRecovery(authority: WriteAuthority) {
   const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = getWebhookBindings();
   if (!CUTOVER_INBOX) return;
   if (!CUTOVER_CONTROL) throw new Error('Webhook cutover control is unavailable');
