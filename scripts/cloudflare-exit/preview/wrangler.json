@@ -45,7 +45,7 @@
   "name": "miu-supabase-exit-preview",
   "main": "worker.mjs",
   "workers_dev": true,
-  "triggers": { "crons": ["* * * * *"] },
+  "triggers": { "crons": ["* * * * *", "25 * * * *", "0 2 * * *"] },
   "preview_urls": false,
   "assets": {
     "binding": "ASSETS",
@@ -116,6 +116,7 @@
     "PROCESSING_JOBS_ON_D1": "1",
     "APP_HEALTH_ON_D1": "1",
     "DATABASE_RETENTION_ON_D1": "1",
+    "QUOTA_GUARD_ON_D1": "1",
     "THREE_KINGS_ON_D1": "1",
     "BLOG_POSTS_ON_D1": "1",
     "BLOG_IMAGES_ON_D1": "1",

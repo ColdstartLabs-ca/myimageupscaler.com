@@ -8,12 +8,16 @@ vi.unmock('dayjs/plugin/utc');
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  configuredApplicationDatabase: vi.fn(),
   from: vi.fn(),
   send: vi.fn(),
   getCronJobHealth: vi.fn(),
   measureR2AccountPayloadBytes: vi.fn(),
 }));
 
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: mocks.configuredApplicationDatabase,
+}));
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: { rpc: mocks.rpc, from: mocks.from },
 }));
@@ -291,5 +295,56 @@ describe('runDailyQuotaGuard UTC day boundary (real dayjs)', () => {
 
     // 30 UTC days before 2026-09-20 is 2026-08-21.
     expect(sinceWindow).toBe('2026-08-21');
+  });
+});
+
+describe('Cloudflare quota guard', () => {
+  const now = new Date('2026-12-04T02:00:00.000Z');
+  const prepare = (sql: string) => ({ sql, bind: (...values: unknown[]) => ({ sql, values }) });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.send.mockResolvedValue({ success: true });
+    mocks.getCronJobHealth.mockResolvedValue([]);
+    mocks.measureR2AccountPayloadBytes.mockResolvedValue(null);
+  });
+
+  it('samples the bound D1 database and retains the current R2 measurement on a missing retry', async () => {
+    const batch = vi
+      .fn()
+      .mockResolvedValueOnce([{ meta: { size_after: 8_100_000_000 } }])
+      .mockResolvedValueOnce([
+        {},
+        {
+          results: [
+            { day: '2026-12-03', databaseBytes: 8_000_000_000, r2Bytes: 125 },
+            { day: '2026-12-04', databaseBytes: 8_100_000_000, r2Bytes: 150 },
+          ],
+        },
+      ]);
+    mocks.configuredApplicationDatabase.mockReturnValueOnce({ prepare, batch });
+    const result = await runDailyQuotaGuard(now);
+    expect(result.alerted).toBe(true);
+    expect(result.r2Measured).toBe(false);
+    expect(result.resources).toMatchObject([
+      { resource: 'database', budgetBytes: 10_000_000_000, growthBytesPerDay: 100_000_000 },
+      { resource: 'r2', measured: false },
+    ]);
+    expect(batch).toHaveBeenLastCalledWith([
+      {
+        sql: expect.stringMatching(/COALESCE\(excluded.r2_bytes/),
+        values: ['2026-12-04', 8_100_000_000, null],
+      },
+      { sql: expect.stringContaining('quota_guard_cloudflare_samples'), values: ['2026-11-04'] },
+    ]);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('rejects unavailable D1 measurement before recording a sample', async () => {
+    const batch = vi.fn().mockResolvedValue([{ meta: {} }]);
+    mocks.configuredApplicationDatabase.mockReturnValueOnce({ prepare, batch });
+    await expect(runDailyQuotaGuard(now)).rejects.toThrow('Failed to measure D1 database size');
+    expect(batch).toHaveBeenCalledOnce();
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });

@@ -7,7 +7,9 @@ interface IAccountStatement {
 
 export interface IAccountDatabase {
   prepare(sql: string): IAccountStatement;
-  batch(statements: IAccountStatement[]): Promise<{ results: unknown[] }[]>;
+  batch(
+    statements: IAccountStatement[]
+  ): Promise<{ results: unknown[]; meta?: { size_after?: number } }[]>;
 }
 
 type ApplicationDatabaseFlag =
@@ -41,6 +43,7 @@ type ApplicationDatabaseFlag =
   | 'PROCESSING_JOBS_ON_D1'
   | 'APP_HEALTH_ON_D1'
   | 'DATABASE_RETENTION_ON_D1'
+  | 'QUOTA_GUARD_ON_D1'
   | 'THREE_KINGS_ON_D1'
   | 'BLOG_POSTS_ON_D1'
   | 'BLOG_IMAGES_ON_D1'

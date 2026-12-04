@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getEmailService } from '@server/services/email.service';
 import { getCronJobHealth } from '@server/services/cronHealth.service';
@@ -19,6 +20,8 @@ export const MIU_QUOTA_BUDGETS = {
   r2Bytes: 10 * DECIMAL_GB,
 } as const;
 
+const D1_DATABASE_BUDGET = 10 * DECIMAL_GB;
+
 export const QUOTA_ALERT_THRESHOLD = 0.8;
 export const QUOTA_GROWTH_WINDOW_DAYS = 30;
 
@@ -27,7 +30,7 @@ export type QuotaResource = 'database' | 'storage' | 'r2';
 export interface IQuotaSample {
   day: string;
   databaseBytes: number;
-  storageBytes: number;
+  storageBytes: number | null;
   r2Bytes: number | null;
 }
 
@@ -52,9 +55,7 @@ export interface IQuotaGuardResult {
 }
 
 function isByteCount(value: unknown): value is number {
-  return (
-    typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0
-  );
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 export function computeUtilization(currentBytes: number, budgetBytes: number): number {
@@ -186,8 +187,7 @@ async function sendQuotaAlert(
 }
 
 /**
- * Daily MIU quota guard (PRD-SQR-03 AC-6). Measures database and Supabase
- * Storage bytes, persists one sample per UTC day, computes the 30-day growth
+ * Daily MIU quota guard (PRD-SQR-03 AC-6). Measures the active database and file storage, persists one sample per UTC day, computes the 30-day growth
  * rate and days-left runway, and emails PROVIDER_ALERT_EMAIL when any resource
  * reaches 80% of budget or a scheduled cron job is stale. The stale-cron leg
  * covers the deploy gate, which sees HTTP 200 and cannot alert on a degraded
@@ -198,43 +198,75 @@ async function sendQuotaAlert(
 export async function runDailyQuotaGuard(now: Date = new Date()): Promise<IQuotaGuardResult> {
   const day = dayjs(now).utc().format('YYYY-MM-DD');
 
-  const databaseBytes = await measureRpcByteCount('measure_current_database_bytes');
-  const storageBytes = await measureRpcByteCount('measure_supabase_storage_bytes');
+  const database = configuredApplicationDatabase('QUOTA_GUARD_ON_D1');
+  const databaseBytes = database
+    ? (await database.batch([database.prepare('SELECT 1')]))[0]?.meta?.size_after
+    : await measureRpcByteCount('measure_current_database_bytes');
+  if (!isByteCount(databaseBytes)) throw new Error('Failed to measure D1 database size');
+  const storageBytes = database
+    ? null
+    : await measureRpcByteCount('measure_supabase_storage_bytes');
   const r2Bytes = await measureR2AccountPayloadBytes();
-
-  const { error: persistError } = await supabaseAdmin.rpc('record_quota_guard_sample', {
-    p_sample_day: day,
-    p_database_bytes: databaseBytes,
-    p_storage_bytes: storageBytes,
-    p_r2_bytes: r2Bytes,
-  });
-  if (persistError) {
-    throw new Error(`Failed to persist quota guard sample: ${persistError.message}`);
+  let samples: IQuotaSample[];
+  if (database) {
+    const since = dayjs(now).utc().subtract(QUOTA_GROWTH_WINDOW_DAYS, 'day').format('YYYY-MM-DD');
+    const [, recent] = await database.batch([
+      database
+        .prepare(
+          `INSERT INTO quota_guard_cloudflare_samples(sample_day,database_bytes,r2_bytes)
+         VALUES (?,?,?) ON CONFLICT(sample_day) DO UPDATE SET database_bytes=excluded.database_bytes,
+         r2_bytes=COALESCE(excluded.r2_bytes,quota_guard_cloudflare_samples.r2_bytes)`
+        )
+        .bind(day, databaseBytes, r2Bytes),
+      database
+        .prepare(
+          `SELECT sample_day AS day, database_bytes AS databaseBytes, r2_bytes AS r2Bytes
+         FROM quota_guard_cloudflare_samples WHERE sample_day>=? ORDER BY sample_day`
+        )
+        .bind(since),
+    ]);
+    samples = recent.results as IQuotaSample[];
+  } else {
+    const { error: persistError } = await supabaseAdmin.rpc('record_quota_guard_sample', {
+      p_sample_day: day,
+      p_database_bytes: databaseBytes,
+      p_storage_bytes: storageBytes,
+      p_r2_bytes: r2Bytes,
+    });
+    if (persistError)
+      throw new Error(`Failed to persist quota guard sample: ${persistError.message}`);
+    samples = await loadSamples(now);
   }
-
-  const samples = await loadSamples(now);
   const resources: IQuotaResourceStatus[] = [
     buildStatus(
       'database',
       databaseBytes,
-      MIU_QUOTA_BUDGETS.databaseBytes,
+      database ? D1_DATABASE_BUDGET : MIU_QUOTA_BUDGETS.databaseBytes,
       samples.map(sample => ({ day: sample.day, bytes: sample.databaseBytes }))
     ),
-    buildStatus(
-      'storage',
-      storageBytes,
-      MIU_QUOTA_BUDGETS.storageBytes,
-      samples.map(sample => ({ day: sample.day, bytes: sample.storageBytes }))
-    ),
+  ];
+  if (storageBytes !== null) {
+    resources.push(
+      buildStatus(
+        'storage',
+        storageBytes,
+        MIU_QUOTA_BUDGETS.storageBytes,
+        samples.flatMap(sample =>
+          sample.storageBytes === null ? [] : [{ day: sample.day, bytes: sample.storageBytes }]
+        )
+      )
+    );
+  }
+  resources.push(
     buildStatus(
       'r2',
       r2Bytes,
       MIU_QUOTA_BUDGETS.r2Bytes,
-      samples
-        .filter(sample => sample.r2Bytes !== null)
-        .map(sample => ({ day: sample.day, bytes: sample.r2Bytes as number }))
-    ),
-  ];
+      samples.flatMap(sample =>
+        sample.r2Bytes === null ? [] : [{ day: sample.day, bytes: sample.r2Bytes }]
+      )
+    )
+  );
 
   const cronJobs = await getCronJobHealth(now);
   const staleCronJobs = cronJobs.filter(job => job.stale).map(job => job.jobKey);

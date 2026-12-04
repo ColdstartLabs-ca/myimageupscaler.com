@@ -981,17 +981,23 @@ globalThis.fetch = async (input, init) => {
   return realFetch(input, init);
 };
 
-const cronPath = '/api/cron/provider-health';
+const cronPaths = {
+  '* * * * *': '/api/cron/provider-health',
+  '25 * * * *': '/api/cron/database-retention',
+  '0 2 * * *': '/api/cron/quota-guard',
+};
 
 export default {
-  async scheduled(_event, env, ctx) {
-    if (!env.CRON_SECRET) throw new Error('Preview provider-health cron secret is unavailable');
-    const request = new Request(new URL(cronPath, env.NEXT_PUBLIC_BASE_URL), {
+  async scheduled(event, env, ctx) {
+    if (!env.CRON_SECRET) throw new Error('Preview cron secret is unavailable');
+    const path = cronPaths[event.cron];
+    if (!path) throw new Error('Unexpected preview schedule: ' + event.cron);
+    const request = new Request(new URL(path, env.NEXT_PUBLIC_BASE_URL), {
       method: 'POST',
       headers: { 'x-cron-secret': env.CRON_SECRET },
     });
     const response = await scope.run(env, () => application.fetch(request, env, ctx));
-    if (!response.ok) throw new Error('Preview provider-health cron returned ' + response.status);
+    if (!response.ok) throw new Error(path + ' returned ' + response.status);
     await response.body?.cancel();
   },
 
@@ -1218,11 +1224,10 @@ export default {
         }
       } else if (
         [
-          cronPath,
+          ...Object.values(cronPaths),
           '/api/cron/email-lifecycle',
           '/api/cron/gallery-cleanup',
           '/api/cron/upscale-tail-refund',
-          '/api/cron/database-retention',
           '/api/cron/upscale-completion-health',
           '/api/cron/refresh-3kings-sitemap',
           '/api/cron/check-expirations',
