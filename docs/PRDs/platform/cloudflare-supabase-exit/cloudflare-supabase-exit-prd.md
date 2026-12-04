@@ -448,6 +448,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 - 17 (one PostgreSQL transaction over 64 DO changes or about 1,000 D1 statements stalls replication): the appliers fail closed, so nothing is lost or corrupted. The only known source is the retention cron, which prunes up to 1,000 queue rows per call. Cutover runbook step: pause the database-retention cron (and any `cleanup_old_batch_usage` run, which has no caller in the repo) from the first snapshot until promotion. Chunked checkpoints `(position, chunk)` are the permanent fix, about 300 lines.
 - 22: the rollback CLI rerun is idempotent now. Its production operator endpoint (no `/__preview` path, epochs read from `status()`) is part of AC-9.
 - Business renewal (part of 1): see Blocked on.
+- Round 2 (head `330c6f75`) rejected 2 more: page navigations after cutover skipped the session exchange (fixed in `e6f90410`, 11 middleware tests), and an invoice that arrives before checkout still capped the first month (fixed on both paths in `ae90134e`). Round 3 (head `e6f90410`): **APPROVE**, no blocking findings.
+- Gate on `e6f90410`, split because João asked to move heavy jobs off the desktop: the laptop ran tsc, lint, i18n, schema, prettier check, `test:api` (226 passed), `test:e2e` (456 passed, 2 flaky passed on retry) and vitest (601 files passed). The desktop ran the git-bound indexation gate and the Docker PostgreSQL suite (22 passed), which the laptop could not pull because of an ECR rate limit. Preview version `4e625025` runs this build. OAuth (Google, Facebook, Microsoft fixtures) and native registration smokes pass on it.
 
 ## Decisions
 
