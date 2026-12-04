@@ -183,6 +183,12 @@ export class CreditAuthority extends DurableObject {
     return true;
   }
 
+  readTotalBalance(userId) {
+    if (!validUserId(userId)) throw new Error('Invalid credit account ID');
+    const { subscription, purchased } = this.#account(userId);
+    return subscription + purchased;
+  }
+
   async importBalances(userId, subscription, purchased) {
     if (
       !validUserId(userId) ||

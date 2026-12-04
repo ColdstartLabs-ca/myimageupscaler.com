@@ -28,7 +28,7 @@ export interface IAutoTopUpRunResult {
 
 class AmbiguousAutoTopUpConfirmationError extends Error {}
 
-function dailyAttemptKey(userId: string, consentVersion: string, now: Date): string {
+export function dailyAttemptKey(userId: string, consentVersion: string, now: Date): string {
   return `auto-top-up:${userId}:${consentVersion}:${now.toISOString().slice(0, 10)}`;
 }
 

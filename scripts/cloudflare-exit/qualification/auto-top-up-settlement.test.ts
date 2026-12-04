@@ -10,6 +10,8 @@ import {
   settleD1AutoTopUpSuccess,
 } from '../../../server/cloudflare/auto-top-up-settlement';
 import { stripe } from '../../../server/stripe';
+import { runD1AutoTopUp } from '../../../server/cloudflare/auto-top-up-cron';
+import { getPriceIndex } from '../../../shared/config/subscription.utils';
 
 test('top-up settlement binds provider ownership and links a single real DO grant', async () => {
   const { outputFiles } = await build({
@@ -35,6 +37,9 @@ test('top-up settlement binds provider ownership and links a single real DO gran
   const ctx = Symbol.for('__cloudflare-context__');
   const previous = bindings[ctx];
   const cancel = stripe.paymentIntents.cancel;
+  const create = stripe.paymentIntents.create;
+  const confirm = stripe.paymentIntents.confirm;
+  const retrievePrice = stripe.prices.retrieve;
   try {
     const db = await runtime.getD1Database('APP_DB');
     const authority = await runtime.getDurableObjectNamespace('CREDIT_AUTHORITY');
@@ -45,6 +50,7 @@ test('top-up settlement binds provider ownership and links a single real DO gran
       '0040_checkout_auto_top_up',
       '0041_auto_top_up_attempts',
       '0042_auto_top_up_provider_owner',
+      '0043_auto_top_up_scan_order',
     ]) {
       const sql = await readFile(
         new URL(`../../../d1/migrations/${migration}.sql`, import.meta.url),
@@ -168,8 +174,110 @@ test('top-up settlement binds provider ownership and links a single real DO gran
         .first('count'),
       1
     );
+
+    await db.batch([
+      db.prepare('INSERT INTO repeat_purchase_rollout(id) VALUES (1)'),
+      db.prepare('UPDATE auto_top_up_attempts SET failure_notification_pending = 0'),
+    ]);
+    const eligible = '77333333-3333-4333-8333-333333333341';
+    const recharged = '77333333-3333-4333-8333-333333333342';
+    for (const id of [eligible, recharged]) {
+      await db.batch([
+        db
+          .prepare(
+            "INSERT INTO profiles (id, role, stripe_customer_id, created_at, updated_at) VALUES (?, 'admin', ?, ?, ?)"
+          )
+          .bind(id, 'cus_' + id, at, at),
+        db
+          .prepare(
+            `INSERT INTO auto_top_up_settings
+           (user_id, enabled, threshold_credits, pack_key, stripe_price_id, stripe_customer_id,
+            stripe_payment_method_id, consent_version, consented_at)
+           VALUES (?, 1, 3, 'small', 'price_cron_fixture', ?, 'pm_saved', 'consent-1', ?)`
+          )
+          .bind(id, 'cus_' + id, at),
+      ]);
+      await authority.getByName('settlement').importBalances(id, 0, 1);
+    }
+    const index = getPriceIndex();
+    index.price_cron_fixture = {
+      type: 'pack',
+      key: 'small',
+      name: 'Small',
+      stripePriceId: 'price_cron_fixture',
+      priceInCents: 499,
+      currency: 'usd',
+      credits: 50,
+      maxRollover: null,
+    };
+    const intents = new Map<string, Stripe.PaymentIntent>();
+    let confirms = 0;
+    stripe.prices.retrieve = async id =>
+      ({ id, active: true, type: 'one_time', unit_amount: 499, currency: 'usd' }) as never;
+    stripe.paymentIntents.create = async (params, options) => {
+      assert.equal(params.confirm, false);
+      const user = String(params.metadata?.auto_top_up_user_id);
+      assert.equal(options?.idempotencyKey, `auto-top-up:${user}:consent-1:2026-12-04`);
+      const id = 'pi_' + user;
+      assert.equal(intents.has(id), false);
+      const intent = { ...params, id, status: 'requires_confirmation' } as Stripe.PaymentIntent;
+      intents.set(id, intent);
+      if (user === recharged) {
+        await authority
+          .getByName('settlement')
+          .addPurchasedCredits(user, 50, 'manual-purchase', 'Manual purchase');
+      }
+      return intent as never;
+    };
+    stripe.paymentIntents.confirm = async (id, params, options) => {
+      assert.equal(params?.off_session, true);
+      assert.equal(options?.idempotencyKey, `auto-top-up:${eligible}:consent-1:2026-12-04:confirm`);
+      assert.equal(
+        await db
+          .prepare('SELECT status FROM auto_top_up_attempts WHERE stripe_payment_intent_id = ?')
+          .bind(id)
+          .first('status'),
+        'payment_pending'
+      );
+      confirms++;
+      return { ...intents.get(id), status: 'processing' } as never;
+    };
+    stripe.paymentIntents.cancel = async id =>
+      ({ ...intents.get(id), status: 'canceled' }) as never;
+    const runs = await Promise.all(
+      Array.from({ length: 6 }, () => runD1AutoTopUp(db, 25, new Date(at)))
+    );
+    assert.equal(
+      runs.reduce((total, run) => total + run.claimed, 0),
+      2
+    );
+    assert.equal(
+      runs.reduce((total, run) => total + run.failed, 0),
+      0
+    );
+    assert.equal(confirms, 1);
+    assert.deepEqual(
+      (
+        await db
+          .prepare(
+            `SELECT user_id,status,error_class FROM auto_top_up_attempts
+         WHERE user_id IN (?, ?) ORDER BY user_id`
+          )
+          .bind(eligible, recharged)
+          .all()
+      ).results,
+      [
+        { user_id: eligible, status: 'payment_pending', error_class: null },
+        { user_id: recharged, status: 'cancelled', error_class: 'eligibility_changed' },
+      ]
+    );
+    assert.equal((await runD1AutoTopUp(db, 25, new Date(at))).claimed, 0);
+    delete index.price_cron_fixture;
   } finally {
     stripe.paymentIntents.cancel = cancel;
+    stripe.paymentIntents.create = create;
+    stripe.paymentIntents.confirm = confirm;
+    stripe.prices.retrieve = retrievePrice;
     if (previous === undefined) delete bindings[ctx];
     else bindings[ctx] = previous;
     await runtime.dispose();

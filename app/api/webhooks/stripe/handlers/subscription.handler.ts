@@ -12,6 +12,13 @@ import { isTest } from '@shared/config/env';
 import Stripe from 'stripe';
 import dayjs from 'dayjs';
 import type { IAnalyticsEventName } from '@server/analytics/types';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
+import { readD1BillingEmail } from '@server/cloudflare/auto-top-up-settlement';
+import {
+  applyD1SubscriptionDeletion,
+  readD1SubscriptionDeletion,
+} from '@server/cloudflare/subscription-webhook-state';
 
 // Stripe subscription interface for accessing fields not in the SDK types
 type IStripeSubscriptionExtended = Stripe.Subscription & {
@@ -194,6 +201,11 @@ export class SubscriptionHandler {
 
     if (userId) {
       try {
+        const database = configuredApplicationDatabase('CHECKOUT_ON_D1');
+        if (database) {
+          await associateD1StripeCustomer(database, userId, customer.id, null);
+          return;
+        }
         const { error } = await supabaseAdmin
           .from('profiles')
           .update({
@@ -1011,18 +1023,30 @@ export class SubscriptionHandler {
     subscription: Stripe.Subscription,
     _options: ISubscriptionWebhookOptions = {}
   ): Promise<void> {
-    const customerId = subscription.customer as string;
+    const customerId =
+      typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
+    const database = configuredApplicationDatabase('SUBSCRIPTION_CANCELLATION_WEBHOOK_ON_D1');
+    if (!customerId) throw new Error('Stripe subscription cancellation is missing its customer');
+    if (database && subscription.status !== 'canceled')
+      throw new Error('Stripe subscription deletion must have canceled status');
+    const d1State = database
+      ? await readD1SubscriptionDeletion(database, customerId, subscription.id)
+      : undefined;
 
     // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const userId = database
+      ? d1State?.userId
+      : (
+          await supabaseAdmin
+            .from('profiles')
+            .select('id')
+            .eq('stripe_customer_id', customerId)
+            .maybeSingle()
+        ).data?.id;
 
     // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
     // In production, throw error so Stripe will retry
-    if (!profile) {
+    if (!userId) {
       if (isTest()) {
         console.warn(
           `[WEBHOOK_TEST_MODE] No profile found for customer ${customerId} - skipping in test mode`,
@@ -1042,22 +1066,22 @@ export class SubscriptionHandler {
       throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
     }
 
-    const userId = profile.id;
-
-    let storedSubscription: IStoredSubscriptionLifecycleState | null = null;
-    try {
-      const { data } = await supabaseAdmin
-        .from('subscriptions')
-        .select('price_id, cancellation_reason, current_period_end')
-        .eq('id', subscription.id)
-        .maybeSingle();
-      storedSubscription = data as IStoredSubscriptionLifecycleState | null;
-    } catch (error) {
-      // Deletion must still converge billing state if the optional reason lookup is unavailable.
-      console.error('[WEBHOOK_CANCELLATION_CONTEXT_UNAVAILABLE]', {
-        subscriptionId: subscription.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    let storedSubscription: IStoredSubscriptionLifecycleState | null =
+      d1State?.subscription ?? null;
+    if (!database) {
+      try {
+        const { data } = await supabaseAdmin
+          .from('subscriptions')
+          .select('price_id, cancellation_reason, current_period_end')
+          .eq('id', subscription.id)
+          .maybeSingle();
+        storedSubscription = data as IStoredSubscriptionLifecycleState | null;
+      } catch (error) {
+        console.error('[WEBHOOK_CANCELLATION_CONTEXT_UNAVAILABLE]', {
+          subscriptionId: subscription.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
 
     let planKey = subscription.metadata?.plan_key || undefined;
@@ -1071,53 +1095,56 @@ export class SubscriptionHandler {
       ? { gaClientId: subscription.metadata.ga_client_id }
       : {};
 
-    // Update subscription status
-    const { error: subError } = await supabaseAdmin
-      .from('subscriptions')
-      .update({
-        status: 'canceled',
-        canceled_at: dayjs().toISOString(),
-      })
-      .eq('id', subscription.id);
-
-    if (subError) {
-      console.error('Error updating canceled subscription:', subError);
+    let resetPlan = true;
+    if (database) {
+      const result = await applyD1SubscriptionDeletion(
+        database,
+        userId,
+        customerId,
+        subscription.id,
+        isoFromUnixTimestamp(subscription.canceled_at) ?? effectiveAt
+      );
+      if (!result.changed) return;
+      resetPlan = result.profileReset;
+    } else {
+      const { error: subError } = await supabaseAdmin
+        .from('subscriptions')
+        .update({ status: 'canceled', canceled_at: dayjs().toISOString() })
+        .eq('id', subscription.id);
+      if (subError) console.error('Error updating canceled subscription:', subError);
+      const { error: profileError } = await supabaseAdmin
+        .from('profiles')
+        .update({ subscription_status: 'canceled', subscription_tier: null })
+        .eq('id', userId);
+      if (profileError) {
+        console.error('Error updating profile subscription status:', profileError);
+        return;
+      }
     }
 
-    // Update profile
-    const { error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .update({
-        subscription_status: 'canceled',
-        subscription_tier: null,
-      })
-      .eq('id', userId);
+    console.log(`Canceled subscription for user ${userId}`);
 
-    if (profileError) {
-      console.error('Error updating profile subscription status:', profileError);
-    } else {
-      console.log(`Canceled subscription for user ${userId}`);
+    await trackAnalyticsSafely(
+      'subscription_canceled',
+      {
+        plan: planKey || 'unknown',
+        subscriptionId: subscription.id,
+        effectiveAt,
+        reasonCategory: cancellationReason.category,
+        reasonSource: cancellationReason.source,
+      },
+      {
+        apiKey: serverEnv.AMPLITUDE_API_KEY,
+        userId,
+        sourceObjectId: subscription.id,
+        lifecycleAction: 'subscription_canceled',
+        deduplicate: true,
+        ...gaContext,
+      }
+    );
 
-      await trackAnalyticsSafely(
-        'subscription_canceled',
-        {
-          plan: planKey || 'unknown',
-          subscriptionId: subscription.id,
-          effectiveAt,
-          reasonCategory: cancellationReason.category,
-          reasonSource: cancellationReason.source,
-        },
-        {
-          apiKey: serverEnv.AMPLITUDE_API_KEY,
-          userId,
-          sourceObjectId: subscription.id,
-          lifecycleAction: 'subscription_canceled',
-          deduplicate: true,
-          ...gaContext,
-        }
-      );
-
-      // Update user properties in Amplitude - set plan to 'free'
+    // Update user properties in Amplitude - set plan to 'free'
+    if (resetPlan)
       await trackAnalyticsSafely(
         '$identify',
         {
@@ -1130,32 +1157,29 @@ export class SubscriptionHandler {
         { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
       );
 
-      // Send cancellation email notification
-      try {
-        const { data: profileWithEmail } = await supabaseAdmin
-          .from('profiles')
-          .select('email')
-          .eq('id', userId)
-          .single();
-
-        if (profileWithEmail?.email) {
-          const emailService = getEmailService();
-          await emailService.send({
-            to: profileWithEmail.email,
-            template: 'subscription-update',
-            data: {
-              userName: profileWithEmail.email.split('@')[0] || 'there',
-              status: 'canceled',
-              action:
-                'Your subscription has been canceled. Your remaining credits will be available until the end of your billing period.',
-            },
-            userId,
-          });
-        }
-      } catch (emailError) {
-        // Log but don't fail the webhook
-        console.error('Failed to send cancellation email:', emailError);
+    // Send cancellation email notification
+    try {
+      const email = database
+        ? await readD1BillingEmail(database, userId)
+        : (await supabaseAdmin.from('profiles').select('email').eq('id', userId).single()).data
+            ?.email;
+      if (email) {
+        const emailService = getEmailService();
+        await emailService.send({
+          to: email,
+          template: 'subscription-update',
+          data: {
+            userName: email.split('@')[0] || 'there',
+            status: 'canceled',
+            action:
+              'Your subscription has been canceled. Your remaining credits will be available until the end of your billing period.',
+          },
+          userId,
+        });
       }
+    } catch (emailError) {
+      // Log but don't fail the webhook
+      console.error('Failed to send cancellation email:', emailError);
     }
   }
 

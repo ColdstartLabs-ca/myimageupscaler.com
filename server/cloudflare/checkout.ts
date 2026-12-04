@@ -32,16 +32,25 @@ export async function replaceD1CheckoutCustomer(
     { email: user.email, metadata: { supabase_user_id: user.id } },
     { idempotencyKey: `miu_customer:${user.id}:${observedId ?? 'new'}` }
   );
+  return associateD1StripeCustomer(db, user.id, customer.id, observedId);
+}
+
+export async function associateD1StripeCustomer(
+  db: IAccountDatabase,
+  userId: string,
+  customerId: string,
+  observedId: string | null
+): Promise<string> {
   const [, profiles] = await db.batch([
     db
       .prepare(
         'UPDATE profiles SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS ?'
       )
-      .bind(customer.id, new Date().toISOString(), user.id, observedId),
-    db.prepare('SELECT stripe_customer_id FROM profiles WHERE id = ?').bind(user.id),
+      .bind(customerId, new Date().toISOString(), userId, observedId),
+    db.prepare('SELECT stripe_customer_id FROM profiles WHERE id = ?').bind(userId),
   ]);
   const saved = profiles.results[0] as { stripe_customer_id: string | null } | undefined;
-  if (!saved?.stripe_customer_id) throw new Error('Checkout customer could not be associated');
+  if (!saved?.stripe_customer_id) throw new Error('Stripe customer could not be associated');
   return saved.stripe_customer_id;
 }
 

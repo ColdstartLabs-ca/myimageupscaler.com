@@ -29,6 +29,78 @@ const previewRegistrationEmail = /^preview-native-[a-f0-9-]{36}@example\.test$/;
 const previewAdminCreditTarget = '68333333-3333-4333-8333-333333333333';
 const previewBanditAssignment = /^preview-bandit-[a-f0-9-]{36}$/;
 const previewBlogSlug = /^preview-worker-blog-[a-f0-9-]{36}$/;
+const refillCronOwner = '2e154c28-1d6e-49a9-9d35-034989af8545';
+const refillCronCustomer = 'cus_preview_refill_cron';
+const refillCronMethod = 'pm_preview_refill_cron';
+const refillCronConsent = '3d635ece-857a-4f62-b22b-8bd9dcc940d7';
+const refillCronIntent = 'pi_preview_refill_cron';
+const subscriptionDeleteOwner = '45293f80-f9db-4be5-a206-76e0dae31c9a';
+const subscriptionDeleteCustomer = 'cus_preview_subscription_delete';
+const subscriptionDeleteId = 'sub_preview_subscription_delete';
+
+async function refillCronFixture(request, url, env, priceId) {
+  const intentPath = '/v1/payment_intents/' + refillCronIntent;
+  const create = request.method === 'POST' && url.pathname === '/v1/payment_intents';
+  const confirm = request.method === 'POST' && url.pathname === intentPath + '/confirm';
+  const retrieve = request.method === 'GET' && url.pathname === intentPath;
+  if (!create && !confirm && !retrieve) return undefined;
+  const payload = create || confirm ? new URLSearchParams(await request.clone().text()) : null;
+  if (create && payload.get('customer') !== refillCronCustomer) return undefined;
+  const row = await env.APP_DB.prepare(
+    `SELECT a.id,a.idempotency_key,a.status,a.stripe_payment_intent_id
+     FROM auto_top_up_attempts a JOIN auto_top_up_settings s
+       ON s.user_id = a.user_id AND s.charge_claim_id = a.id
+     WHERE a.user_id = ? AND s.consent_version = ? AND a.stripe_customer_id = ?`
+  )
+    .bind(refillCronOwner, refillCronConsent, refillCronCustomer)
+    .first();
+  if (!row) return new Response(null, { status: 404 });
+  const metadata = {
+    auto_top_up: 'true',
+    auto_top_up_user_id: refillCronOwner,
+    auto_top_up_attempt_id: row.id,
+    auto_top_up_consent_version: refillCronConsent,
+    auto_top_up_pack_key: 'small',
+    auto_top_up_price_id: priceId,
+  };
+  const key = request.headers.get('idempotency-key');
+  if (
+    create &&
+    (key !== row.idempotency_key ||
+      row.status !== 'claimed' ||
+      payload.get('confirm') !== 'false' ||
+      payload.get('amount') !== '499' ||
+      payload.get('currency') !== 'usd' ||
+      payload.get('payment_method') !== refillCronMethod ||
+      Object.entries(metadata).some(([name, value]) => payload.get(`metadata[${name}]`) !== value))
+  )
+    return new Response(null, { status: 400 });
+  const recordKey = 'preview-stripe/refill-cron/' + row.id;
+  if (confirm) {
+    if (
+      key !== row.idempotency_key + ':confirm' ||
+      payload.get('off_session') !== 'true' ||
+      row.status !== 'payment_pending' ||
+      row.stripe_payment_intent_id !== refillCronIntent
+    )
+      return new Response(null, { status: 400 });
+    await env.PREVIEW_R2.put(
+      recordKey,
+      JSON.stringify({ id: refillCronIntent, key, offSession: true })
+    );
+  }
+  const succeeded = confirm || (retrieve && (await env.PREVIEW_R2.head(recordKey)));
+  return Response.json({
+    id: refillCronIntent,
+    status: succeeded ? 'succeeded' : 'requires_confirmation',
+    customer: refillCronCustomer,
+    payment_method: refillCronMethod,
+    amount: 499,
+    amount_received: succeeded ? 499 : 0,
+    currency: 'usd',
+    metadata,
+  });
+}
 
 function replicateFixture(request, url) {
   if (request.headers.get('authorization') !== 'Bearer preview-fixture-replicate-token') {
@@ -141,6 +213,8 @@ globalThis.fetch = async (input, init) => {
     const checkoutOwner = '63333333-3333-4333-8333-333333333333';
     const checkoutCustomer = 'cus_preview_checkout_admin';
     const checkoutPrice = 'price_preview_credit_pack_small';
+    const refillResponse = await refillCronFixture(request, url, env, checkoutPrice);
+    if (refillResponse) return refillResponse;
     const paidCheckout = /^\/v1\/payment_intents\/(pi_preview_checkout_([a-f0-9-]{36}))$/.exec(
       url.pathname
     );
@@ -174,6 +248,7 @@ globalThis.fetch = async (input, init) => {
     if (request.method === 'GET' && url.pathname === '/v1/prices/' + checkoutPrice) {
       return Response.json({
         id: checkoutPrice,
+        active: true,
         type: 'one_time',
         unit_amount: 499,
         product: 'prod_preview_checkout',
@@ -554,12 +629,24 @@ globalThis.fetch = async (input, init) => {
       await env.PREVIEW_R2.put('preview-mail/lifecycle/latest.html', html);
       return Response.json({ success: true, result: { message_id: messageId } });
     } else if (
-      ['preview-refill-paid@example.test', 'preview-refill-declined@example.test'].includes(to)
+      to === 'preview-subscription-delete@example.test' &&
+      typeof html === 'string' &&
+      html
+    ) {
+      const id = 'preview-subscription-delete-' + crypto.randomUUID();
+      await env.PREVIEW_R2.put('preview-mail/subscription/' + id + '.html', html);
+      return Response.json({ success: true, result: { message_id: id } });
+    } else if (
+      [
+        'preview-refill-paid@example.test',
+        'preview-refill-declined@example.test',
+        'preview-refill-cron@example.test',
+      ].includes(to)
     ) {
       if (typeof html !== 'string' || !html || typeof subject !== 'string' || !subject) {
         return new Response(null, { status: 400 });
       }
-      const plan = to === 'preview-refill-paid@example.test' ? 'paid' : 'declined';
+      const plan = to.slice('preview-refill-'.length, to.indexOf('@'));
       const id = 'preview-refill-' + crypto.randomUUID();
       await env.PREVIEW_R2.put('preview-mail/refill/' + plan + '/' + id + '.html', html);
       return Response.json({ success: true, result: { message_id: id } });
@@ -865,6 +952,7 @@ export default {
           '/api/cron/refresh-3kings-sitemap',
           '/api/cron/check-expirations',
           '/api/cron/recover-webhooks',
+          '/api/cron/auto-top-up',
         ].includes(path) &&
         request.method === 'POST'
       ) {
@@ -1063,9 +1151,31 @@ async function replayWebhookFixture(request, env, ctx) {
     const topUpCheckout = purchaseMode === 'application_top_up';
     const refund = session?.metadata?.preview_refund === 'application';
     const settlement = session?.metadata?.preview_refill === 'application';
+    const subscriptionDeletion = session?.metadata?.preview_subscription === 'delete';
     const applicationPurchase =
-      purchaseMode === 'application' || topUpCheckout || refund || settlement;
-    if (settlement) {
+      purchaseMode === 'application' ||
+      topUpCheckout ||
+      refund ||
+      settlement ||
+      subscriptionDeletion;
+    if (subscriptionDeletion) {
+      const creation =
+        event.type === 'customer.created' &&
+        session.object === 'customer' &&
+        [subscriptionDeleteCustomer, subscriptionDeleteCustomer + '_stale'].includes(session.id) &&
+        session.metadata.supabase_user_id === subscriptionDeleteOwner &&
+        Object.keys(session.metadata).length === 2;
+      const deletion =
+        event.type === 'customer.subscription.deleted' &&
+        session.object === 'subscription' &&
+        session.id === subscriptionDeleteId &&
+        session.customer === subscriptionDeleteCustomer &&
+        session.status === 'canceled' &&
+        session.canceled_at === 1796371200 &&
+        Object.keys(session.metadata).length === 1;
+      if (!creation && !deletion) throw new Error('Invalid preview subscription deletion');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (settlement) {
       const declined = event.type === 'payment_intent.payment_failed';
       const variant = declined ? 'declined' : 'paid';
       const owner = declined
