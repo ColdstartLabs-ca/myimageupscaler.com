@@ -1294,13 +1294,22 @@ export class SubscriptionHandler {
    */
   static async handleTrialWillEnd(subscription: Stripe.Subscription): Promise<void> {
     const customerId = subscription.customer as string;
+    const database = configuredApplicationDatabase('SUBSCRIPTION_LIFECYCLE_ON_D1');
+    const observed = database
+      ? await observeD1Subscription(database, subscription.id, customerId)
+      : undefined;
 
     // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id, email')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile =
+      database && observed
+        ? { id: observed.user_id, email: await readD1BillingEmail(database, observed.user_id) }
+        : (
+            await supabaseAdmin
+              .from('profiles')
+              .select('id, email')
+              .eq('stripe_customer_id', customerId)
+              .maybeSingle()
+          ).data;
 
     // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
     // In production, throw error so Stripe will retry
@@ -1354,6 +1363,10 @@ export class SubscriptionHandler {
       // Log but don't fail the webhook
       console.error('Failed to send trial ending email:', emailError);
     }
+
+    // D1 credit_transactions is the credit authority projection (no trial_warning type),
+    // and nothing reads this audit row, so the Cloudflare path skips it.
+    if (database) return;
 
     // Log this notification attempt for tracking
     await supabaseAdmin.from('credit_transactions').insert({

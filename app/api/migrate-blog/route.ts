@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { clientEnv, serverEnv } from '@shared/config/env';
 
 /**
@@ -6,6 +7,11 @@ import { clientEnv, serverEnv } from '@shared/config/env';
  * This should be removed after the migration is applied
  */
 export async function POST(request: NextRequest) {
+  // Postgres DDL has no meaning once the blog lives in D1 (schema is in d1/migrations).
+  if (configuredApplicationDatabase('BLOG_POSTS_ON_D1')) {
+    return NextResponse.json({ error: 'Gone' }, { status: 410 });
+  }
+
   // Security check - only allow in development or with a special header
   const isDev = serverEnv.ENV === 'development';
   const migrateHeader = request.headers.get('x-migration-token');

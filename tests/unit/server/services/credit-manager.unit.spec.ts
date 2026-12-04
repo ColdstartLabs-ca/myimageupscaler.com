@@ -259,6 +259,18 @@ describe('CreditManager durable reservations', () => {
     });
   });
 
+  it('skips the Supabase stale-reservation sweep when the credit authority is configured', async () => {
+    mocks.getCloudflareContext.mockReturnValue({
+      env: { CREDIT_AUTHORITY_NAME: 'preview-billing', CREDIT_AUTHORITY: { getByName: vi.fn() } },
+    });
+
+    await expect(new CreditManager().reconcileStaleReservations(600, 100)).resolves.toEqual({
+      refundedCount: 0,
+      quarantinedCount: 0,
+    });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
   it('refunds from server-owned reservation state rather than caller pool hints', async () => {
     mocks.rpc.mockResolvedValue({ data: true, error: null });
     const manager = new CreditManager();

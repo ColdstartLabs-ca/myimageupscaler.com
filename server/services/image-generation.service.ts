@@ -14,6 +14,7 @@ import type {
   IImageProcessorResult,
   IProcessImageOptions,
 } from './image-processor.interface';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { creditManager } from './replicate/utils/credit-manager';
 import { recordProcessingCostTelemetry } from './cost-telemetry.service';
 import { bindReservationToWorkerRay } from './reservation-worker-binding';
@@ -209,6 +210,10 @@ export class ImageGenerationService implements IImageProcessor {
     input: IUpscaleInput,
     options?: IProcessImageOptions
   ): Promise<IImageProcessorResult> {
+    // No non-Replicate model is registered, so this Supabase-only path is unreachable on Cloudflare.
+    if (configuredCreditAuthority()) {
+      throw new Error('Synchronous image processing has no credit authority path');
+    }
     const jobId = options?.reservationJobId ?? randomUUID();
     // Use pre-calculated credit cost if provided, otherwise calculate locally
     const creditCost = options?.creditCost ?? calculateCreditCost(input.config);

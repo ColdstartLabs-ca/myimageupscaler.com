@@ -86,6 +86,7 @@ vi.mock('@shared/config/env', () => ({
   serverEnv: {
     AMPLITUDE_API_KEY: 'test-key',
   },
+  clientEnv: {},
 }));
 
 vi.mock('@shared/config/stripe', () => ({

@@ -350,6 +350,9 @@ export class CreditManager {
     staleAfterSeconds: number,
     limit = 100
   ): Promise<{ refundedCount: number; quarantinedCount: number }> {
+    // The RPC only sweeps sync rows (execution_mode IS NULL). The credit authority admits async
+    // rows only, and asyncUpscaleService.reconcileDue recovers those.
+    if (configuredCreditAuthority()) return { refundedCount: 0, quarantinedCount: 0 };
     const staleBefore = new Date(Date.now() - staleAfterSeconds * 1000).toISOString();
     const { data, error } = await supabaseAdmin.rpc('reconcile_stale_credit_reservations', {
       p_stale_before: staleBefore,

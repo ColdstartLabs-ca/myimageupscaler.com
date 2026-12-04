@@ -12,7 +12,14 @@ import {
   settleD1AutoTopUpSuccess,
 } from '@server/cloudflare/auto-top-up-settlement';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
-import { recordD1RetentionRefund } from '@server/cloudflare/subscription-invoice';
+import {
+  applyD1SubscriptionInvoice,
+  recordD1RetentionRefund,
+} from '@server/cloudflare/subscription-invoice';
+import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
+import { observeD1Subscription, writeD1Subscription } from '@server/cloudflare/subscription-sync';
+import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
+import { getPlanByPriceId } from '@shared/config/subscription.utils';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
 import { stripe } from '@server/stripe';
@@ -235,6 +242,24 @@ export class PaymentHandler {
     planKey: string;
   }): Promise<void> {
     const { userId, customerId, subscription, priceId, planKey } = params;
+    const database = configuredApplicationDatabase('SUBSCRIPTION_LIFECYCLE_ON_D1');
+    if (database) {
+      if (!customerId) throw new Error('Checkout subscription is missing its Stripe customer');
+      const { start, end } = readStripeSubscriptionPeriod(subscription);
+      if (!start || !end || start >= end)
+        throw new Error('Stripe subscription has an invalid billing period');
+      await associateD1StripeCustomer(database, userId, customerId, null);
+      const observed = await observeD1Subscription(database, subscription.id, customerId);
+      if (observed.user_id !== userId)
+        throw new Error('Checkout customer belongs to a different account');
+      await writeD1Subscription(database, observed, subscription, {
+        priceId,
+        plan: { key: planKey },
+        start: new Date(start * 1000).toISOString(),
+        end: new Date(end * 1000).toISOString(),
+      });
+      return;
+    }
     const subscriptionWithPeriods = subscription as Stripe.Subscription & {
       current_period_start?: number;
       current_period_end?: number;
@@ -567,36 +592,48 @@ export class PaymentHandler {
                 } else {
                   const refId = `invoice_${invoiceId}`;
 
-                  // Check if credits were already added (e.g., by invoice.payment_succeeded fallback)
-                  // This prevents double-crediting if Stripe retries this event after invoice handler ran
-                  const { data: existingCredit } = await supabaseAdmin
-                    .from('credit_transactions')
-                    .select('id')
-                    .eq('reference_id', refId)
-                    .limit(1)
-                    .maybeSingle();
-
-                  if (existingCredit) {
-                    console.log(
-                      `[CHECKOUT_SKIP] Credits already added for ref ${refId} - skipping to prevent double allocation`
+                  if (configuredApplicationDatabase('SUBSCRIPTION_LIFECYCLE_ON_D1')) {
+                    // Same idempotent grant as invoice.paid (reference invoice_<id>).
+                    await applyD1SubscriptionInvoice(
+                      userId,
+                      invoiceId,
+                      plan.creditsPerMonth,
+                      plan.maxRollover,
+                      getPlanByPriceId(basePriceId)?.creditsExpiration?.mode ?? 'never',
+                      plan.name
                     );
                   } else {
-                    const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-                      target_user_id: userId,
-                      amount: plan.creditsPerMonth,
-                      ref_id: refId,
-                      description: `Initial subscription credits - ${plan.name} plan - ${plan.creditsPerMonth} credits`,
-                    });
+                    // Check if credits were already added (e.g., by invoice.payment_succeeded fallback)
+                    // This prevents double-crediting if Stripe retries this event after invoice handler ran
+                    const { data: existingCredit } = await supabaseAdmin
+                      .from('credit_transactions')
+                      .select('id')
+                      .eq('reference_id', refId)
+                      .limit(1)
+                      .maybeSingle();
 
-                    if (error) {
-                      console.error('Error adding initial subscription credits:', error);
-                      throw new Error(
-                        `Failed to add initial subscription credits for session ${session.id}: ${error.message}`
+                    if (existingCredit) {
+                      console.log(
+                        `[CHECKOUT_SKIP] Credits already added for ref ${refId} - skipping to prevent double allocation`
                       );
                     } else {
-                      console.log(
-                        `Added ${plan.creditsPerMonth} initial subscription credits to user ${userId} for ${plan.name} plan`
-                      );
+                      const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
+                        target_user_id: userId,
+                        amount: plan.creditsPerMonth,
+                        ref_id: refId,
+                        description: `Initial subscription credits - ${plan.name} plan - ${plan.creditsPerMonth} credits`,
+                      });
+
+                      if (error) {
+                        console.error('Error adding initial subscription credits:', error);
+                        throw new Error(
+                          `Failed to add initial subscription credits for session ${session.id}: ${error.message}`
+                        );
+                      } else {
+                        console.log(
+                          `Added ${plan.creditsPerMonth} initial subscription credits to user ${userId} for ${plan.name} plan`
+                        );
+                      }
                     }
                   }
                 }

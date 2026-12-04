@@ -11,6 +11,9 @@ vi.mock('@server/supabase/supabaseAdmin', () => ({
   },
 }));
 
+const mockCloudflareContext = vi.hoisted(() => vi.fn());
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mockCloudflareContext }));
+
 // Mock Analytics
 vi.mock('@server/analytics', () => ({
   trackServerEvent: vi.fn(),
@@ -179,6 +182,7 @@ describe('ImageGenerationService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCloudflareContext.mockReturnValue({ env: {} });
     service = new ImageGenerationService();
   });
 
@@ -302,6 +306,23 @@ describe('ImageGenerationService', () => {
       config.scale = 8;
       const cost = calculateCreditCost(config);
       expect(cost).toBe(1); // 1 * 1.0 = 1
+    });
+  });
+
+  // ========================================
+  // processImage - Credit Authority Guard
+  // ========================================
+  describe('processImage - credit authority guard', () => {
+    it('throws before reserving credits when the credit authority is configured', async () => {
+      mockCloudflareContext.mockReturnValue({
+        env: { CREDIT_AUTHORITY_NAME: 'billing', CREDIT_AUTHORITY: { getByName: vi.fn() } },
+      });
+
+      await expect(service.processImage('user-123', createMockInput())).rejects.toThrow(
+        /credit authority/i
+      );
+      expect(mockSupabaseRpc).not.toHaveBeenCalled();
+      expect(mockGenerateContent).not.toHaveBeenCalled();
     });
   });
 

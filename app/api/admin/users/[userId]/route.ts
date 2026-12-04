@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { configuredAccountDatabase } from '@server/cloudflare/account-database';
+import {
+  configuredAccountDatabase,
+  configuredApplicationDatabase,
+} from '@server/cloudflare/account-database';
+import { deleteD1Account } from '@server/cloudflare/account-deletion';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 
@@ -110,7 +114,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ user
 }
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ userId: string }> }) {
-  const { isAdmin, error } = await requireAdmin(req);
+  const database = configuredApplicationDatabase('ACCOUNT_SETUP_ON_D1');
+  const { isAdmin, error } = await requireAdmin(req, database);
   if (!isAdmin) return error;
 
   const { userId: rawUserId } = await params;
@@ -145,6 +150,24 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ us
 
     updates.updated_at = new Date().toISOString();
 
+    if (database) {
+      // The D1 profiles table does not store 'incomplete'.
+      if (updates.subscription_status === 'incomplete') {
+        return NextResponse.json({ error: 'Unsupported subscription status' }, { status: 400 });
+      }
+      const columns = Object.keys(updates);
+      const [result] = await database.batch([
+        database
+          .prepare(
+            `UPDATE profiles SET ${columns.map(column => `${column} = ?`).join(', ')} WHERE id = ? RETURNING *`
+          )
+          .bind(...columns.map(column => updates[column] as string), userId),
+      ]);
+      if (!result.results.length)
+        return NextResponse.json({ error: 'User not found' }, { status: 404 });
+      return NextResponse.json({ success: true, data: result.results[0] });
+    }
+
     const { data, error: dbError } = await supabaseAdmin
       .from('profiles')
       .update(updates)
@@ -171,7 +194,8 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ userId: string }> }
 ) {
-  const { isAdmin, error } = await requireAdmin(req);
+  const database = configuredApplicationDatabase('ACCOUNT_DELETE_ON_D1');
+  const { isAdmin, error } = await requireAdmin(req, database);
   if (!isAdmin) return error;
 
   const { userId: rawUserId } = await params;
@@ -187,6 +211,13 @@ export async function DELETE(
   const userId = userIdResult.data;
 
   try {
+    if (database) {
+      if (!(await deleteD1Account(database, userId))) {
+        return NextResponse.json({ error: 'User not found' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, message: 'User deleted successfully' });
+    }
+
     // Delete in order: credit_transactions, subscriptions, profiles, then auth user
     // Using Promise.allSettled to continue even if some tables have no data
 

@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { configuredAccountDatabase } from '@server/cloudflare/account-database';
+import {
+  configuredAccountDatabase,
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 import { stripe } from '@/server/stripe';
@@ -13,8 +17,32 @@ const updateSubscriptionSchema = z.object({
   targetPriceId: z.string().optional(), // Required when action is 'change'
 });
 
+type SubscriptionWrite = Record<string, string | null>;
+
+// Column names come from the literals below, never from the request.
+async function updateRow(
+  database: IAccountDatabase | undefined,
+  table: 'subscriptions' | 'profiles',
+  id: string,
+  values: SubscriptionWrite
+) {
+  if (!database) {
+    await supabaseAdmin.from(table).update(values).eq('id', id);
+    return;
+  }
+  const columns = Object.keys(values);
+  await database.batch([
+    database
+      .prepare(
+        `UPDATE ${table} SET ${columns.map(column => `${column} = ?`).join(', ')} WHERE id = ?`
+      )
+      .bind(...columns.map(column => values[column]), id),
+  ]);
+}
+
 export async function POST(req: NextRequest) {
-  const { isAdmin, error } = await requireAdmin(req);
+  const database = configuredApplicationDatabase('SUBSCRIPTION_MANAGEMENT_ON_D1');
+  const { isAdmin, error } = await requireAdmin(req, database);
   if (!isAdmin) return error;
 
   try {
@@ -31,25 +59,34 @@ export async function POST(req: NextRequest) {
     const { userId, action, targetPriceId } = validation.data;
 
     // Get user's subscription from DB (if exists)
-    const { data: subscription } = await supabaseAdmin
-      .from('subscriptions')
-      .select('id, status, price_id')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+    const subscription: { id: string; status: string; price_id: string } | null = database
+      ? (((
+          await database.batch([
+            database
+              .prepare(
+                'SELECT id, status, price_id FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
+              )
+              .bind(userId),
+          ])
+        )[0].results[0] as { id: string; status: string; price_id: string } | undefined) ?? null)
+      : (
+          await supabaseAdmin
+            .from('subscriptions')
+            .select('id, status, price_id')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single()
+        ).data;
 
     if (action === 'cancel') {
       if (!subscription) {
         // No subscription - just clear profile
-        await supabaseAdmin
-          .from('profiles')
-          .update({
-            subscription_status: null,
-            subscription_tier: null,
-            updated_at: dayjs().toISOString(),
-          })
-          .eq('id', userId);
+        await updateRow(database, 'profiles', userId, {
+          subscription_status: null,
+          subscription_tier: null,
+          updated_at: dayjs().toISOString(),
+        });
 
         return NextResponse.json({
           success: true,
@@ -65,24 +102,18 @@ export async function POST(req: NextRequest) {
       }
 
       // Update our database
-      await supabaseAdmin
-        .from('subscriptions')
-        .update({
-          status: 'canceled',
-          canceled_at: dayjs().toISOString(),
-          updated_at: dayjs().toISOString(),
-        })
-        .eq('id', subscription.id);
+      await updateRow(database, 'subscriptions', subscription.id, {
+        status: 'canceled',
+        canceled_at: dayjs().toISOString(),
+        updated_at: dayjs().toISOString(),
+      });
 
       // Update profile
-      await supabaseAdmin
-        .from('profiles')
-        .update({
-          subscription_status: null,
-          subscription_tier: null,
-          updated_at: dayjs().toISOString(),
-        })
-        .eq('id', userId);
+      await updateRow(database, 'profiles', userId, {
+        subscription_status: null,
+        subscription_tier: null,
+        updated_at: dayjs().toISOString(),
+      });
 
       return NextResponse.json({
         success: true,
@@ -122,24 +153,18 @@ export async function POST(req: NextRequest) {
             : null;
 
           // Update database
-          await supabaseAdmin
-            .from('subscriptions')
-            .update({
-              price_id: targetPriceId,
-              status: updatedSub.status,
-              updated_at: dayjs().toISOString(),
-            })
-            .eq('id', subscription.id);
+          await updateRow(database, 'subscriptions', subscription.id, {
+            price_id: targetPriceId,
+            status: updatedSub.status,
+            updated_at: dayjs().toISOString(),
+          });
 
           // IMPORTANT: Use plan.key (e.g., 'pro') not plan.name (e.g., 'Professional')
-          await supabaseAdmin
-            .from('profiles')
-            .update({
-              subscription_status: updatedSub.status,
-              subscription_tier: targetPlan.key,
-              updated_at: dayjs().toISOString(),
-            })
-            .eq('id', userId);
+          await updateRow(database, 'profiles', userId, {
+            subscription_status: updatedSub.status,
+            subscription_tier: targetPlan.key,
+            updated_at: dayjs().toISOString(),
+          });
 
           return NextResponse.json({
             success: true,
@@ -160,14 +185,11 @@ export async function POST(req: NextRequest) {
       // No active Stripe subscription or Stripe update failed
       // Just update the profile directly (admin override)
       // IMPORTANT: Use plan.key (e.g., 'pro') not plan.name (e.g., 'Professional')
-      await supabaseAdmin
-        .from('profiles')
-        .update({
-          subscription_status: 'active',
-          subscription_tier: targetPlan.key,
-          updated_at: dayjs().toISOString(),
-        })
-        .eq('id', userId);
+      await updateRow(database, 'profiles', userId, {
+        subscription_status: 'active',
+        subscription_tier: targetPlan.key,
+        updated_at: dayjs().toISOString(),
+      });
 
       return NextResponse.json({
         success: true,
