@@ -115,7 +115,7 @@ João approved a matched staging comparison for the missing production measureme
 
 The PostgreSQL control restores only the public schema from a verified archive into a network-disabled disposable container. It verifies the Auth, profiles, ledger and reservation tables are empty before seeding synthetic accounts. Admission, purchased-credit grants and refund observation use the restored routines. The adapter models Stripe duplicate receipts with a transaction-scoped reference claim. For clawback, it pins the original synthetic grant and wraps the restored purchased-first routine with the trusted-credit flag scoped to that transaction. The restored routine failed the profile guard without that flag, and the production catalog lacks the transaction-derived RPC. Loopback HTTP measures the synthetic finance handlers, including their database requests. The deployed measurements above cover the hosted Worker and production gateway.
 
-Reproduce with `node --import tsx scripts/cloudflare-exit/qualification/staging-comparison.mjs <verified-dump.gz>` from the repository root with the pinned PostgreSQL image already available locally.
+Reproduce the current three-way comparison with `node --import tsx scripts/cloudflare-exit/qualification/staging-comparison.mjs <verified-dump.gz>` from the repository root with the pinned PostgreSQL image already available locally.
 
 The two rounds completed 2,048 measured requests across both lanes, with 128 samples per operation, lane and round, and a maximum cycle launch delay under 3.2 ms. The DO SQLite ledger and its D1 projection matched exactly. PostgreSQL counts confirmed 80 grants, admissions, refunds and clawbacks per round including warm-up, with 80 distinct refunded reservations. Every synthetic account finished at its initial balance and no batch slots were left in use.
 
@@ -133,3 +133,16 @@ A local candidate used direct Durable Object RPC to avoid duplicate HTTP body pa
 ### Hosted D1-only rollback check
 
 An isolated D1 database containing the 31,333-user synthetic Auth fixture ran the D1-only finance adapter with a trigger that aborted batch allocation for one test user. Eight concurrent admissions for that user failed and left the balance, batch count and ledger unchanged. Eight competing admissions for a second user produced one accepted job and seven insufficient-credit responses. Eight refund requests produced one credit refund and seven replays, restoring the original balance and clearing the batch counter. An independent D1 query confirmed exactly two seeds, one admission and one settlement, with both users at their starting balances.
+
+### Three-way staging comparison
+
+The comparison on commit `256c2373` ran DO+D1, D1-only and restored PostgreSQL in rotating order. All 4,608 measured requests, plus warm-up, passed the exact ledger, replay, final balance and batch slot assertions. Each operation had 128 measured calls per lane and round. The largest launch delay was 8.447 ms. Values below are candidate p95 divided by matched PostgreSQL p95. The gate allows up to 1.20×.
+
+| Operation | DO+D1 round 1 / 2 / 3 | D1-only round 1 / 2 / 3 |
+| --------- | --------------------: | ----------------------: |
+| Admit     | 0.392 / 1.240 / 1.038 |   2.227 / 1.305 / 1.118 |
+| Grant     | 0.324 / 1.002 / 0.875 |   1.951 / 1.114 / 0.953 |
+| Refund    | 0.436 / 1.404 / 0.901 |   2.150 / 1.484 / 1.078 |
+| Clawback  | 0.419 / 1.198 / 0.826 |   2.046 / 1.321 / 1.164 |
+
+DO+D1 missed admission and refund p95 in round 2. D1-only missed every operation in round 1 and three operations in round 2. Both passed round 3. The run verified financial behavior for the workload and did not clear the architecture gate.
