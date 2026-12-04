@@ -117,6 +117,7 @@
     "DATABASE_RETENTION_ON_D1": "1",
     "THREE_KINGS_ON_D1": "1",
     "BLOG_POSTS_ON_D1": "1",
+    "BLOG_IMAGES_ON_D1": "1",
     "BANDITS_ON_D1": "1",
     "GSC_SERVICE_ACCOUNT_EMAIL": "preview-gsc@example.test",
     "GSC_SITE_URL": "sc-domain:example.test",

@@ -480,6 +480,24 @@ const tables = {
       policy_version: text.nullable(),
     },
   },
+  blog_images: {
+    cursorType: 'uuid',
+    partialUpdates: true,
+    shape: {
+      id: uuid,
+      url: text.min(1),
+      storage_path: text.min(1),
+      alt_text: text,
+      tags: z.array(text).transform(value => JSON.stringify(value)),
+      description: text,
+      image_type: z.enum(['featured', 'inline']),
+      width: integer.positive(),
+      height: integer.positive(),
+      prompt: text.nullable(),
+      used_in_posts: z.array(text).transform(value => JSON.stringify(value)),
+      created_at: timestamp,
+    },
+  },
   blog_posts: {
     cursorType: 'uuid',
     partialUpdates: true,
@@ -780,7 +798,11 @@ export function decodeAccountTransaction(transaction) {
           value = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
         }
         if (typeof value === 'string' && type === 'jsonb') value = JSON.parse(value);
-        if (table === 'blog_posts' && column === 'tags' && typeof value === 'string') {
+        if (
+          typeof value === 'string' &&
+          ((table === 'blog_posts' && column === 'tags') ||
+            (table === 'blog_images' && ['tags', 'used_in_posts'].includes(column)))
+        ) {
           value = decodeBlogTags(value);
         }
         return [[column, value]];

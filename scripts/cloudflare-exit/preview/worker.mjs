@@ -900,6 +900,39 @@ globalThis.fetch = async (input, init) => {
     }
     return new Response(null, { status: 405 });
   }
+  if (url.hostname === fixtureR2) {
+    const staged = /^\/miu-private\/(dev\/blog-transform\/[a-f0-9-]{36})$/.exec(url.pathname)?.[1];
+    const published = /^\/miu-public\/(\d{4}\/\d{2}\/\d+-preview-blog-[a-f0-9-]{36}\.webp)$/.exec(
+      url.pathname
+    )?.[1];
+    const key = staged ?? (published && 'preview-blog-public/' + published);
+    if (key) {
+      const request = new Request(input, init);
+      if (request.method === 'PUT') {
+        if (request.headers.get('if-none-match') !== '*')
+          return new Response(null, { status: 400 });
+        const object = await env.PREVIEW_R2.put(key, await request.arrayBuffer(), {
+          onlyIf: { etagDoesNotMatch: '*' },
+          httpMetadata: {
+            contentType: request.headers.get('content-type') ?? 'application/octet-stream',
+          },
+        });
+        return new Response(null, { status: object ? 200 : 412 });
+      }
+      if (request.method === 'DELETE') {
+        await env.PREVIEW_R2.delete(key);
+        return new Response(null, { status: 204 });
+      }
+      if (request.method === 'GET' && staged) {
+        const object = await env.PREVIEW_R2.get(key);
+        if (!object) return new Response(null, { status: 404 });
+        const headers = new Headers();
+        object.writeHttpMetadata(headers);
+        return new Response(object.body, { headers });
+      }
+      return new Response(null, { status: 405 });
+    }
+  }
   if (url.hostname === fixtureR2 || url.hostname === fixtureDelivery) {
     const key =
       url.hostname === fixtureR2
@@ -1285,6 +1318,8 @@ export default {
           body?.userId === previewAdminCreditTarget
             ? await application.fetch(request, env, ctx)
             : new Response(null, { status: 400 });
+      } else if (path === '/api/blog/images/upload' && request.method === 'POST') {
+        response = await application.fetch(request, env, ctx);
       } else if (path === '/api/blog/posts' && request.method === 'POST') {
         const draft = await request
           .clone()

@@ -42,6 +42,7 @@ type ApplicationDatabaseFlag =
   | 'DATABASE_RETENTION_ON_D1'
   | 'THREE_KINGS_ON_D1'
   | 'BLOG_POSTS_ON_D1'
+  | 'BLOG_IMAGES_ON_D1'
   | 'BANDITS_ON_D1'
   | 'GALLERY_READS_ON_D1'
   | 'GALLERY_WRITES_ON_D1';

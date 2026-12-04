@@ -1,3 +1,4 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import {
   buildDevKey,
   deleteObject,
@@ -395,6 +396,19 @@ function buildPublicUrl(objectKey: string): string {
 // BLOG IMAGE METADATA FUNCTIONS
 // =============================================================================
 
+type BlogImageRow = Omit<IBlogImageMetadataWithDb, 'tags' | 'used_in_posts'> & {
+  tags: string;
+  used_in_posts: string;
+};
+
+function decodeBlogImage(row: BlogImageRow): IBlogImageMetadataWithDb {
+  return {
+    ...row,
+    tags: JSON.parse(row.tags),
+    used_in_posts: JSON.parse(row.used_in_posts),
+  };
+}
+
 /**
  * Save blog image metadata to the database
  *
@@ -404,6 +418,31 @@ function buildPublicUrl(objectKey: string): string {
 export async function saveBlogImageMetadata(
   metadata: ISaveBlogImageMetadataInput
 ): Promise<IBlogImageMetadataWithDb> {
+  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
+  if (db) {
+    const [saved] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO blog_images
+         (id,url,storage_path,alt_text,tags,description,image_type,width,height,prompt,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *`
+        )
+        .bind(
+          crypto.randomUUID(),
+          metadata.url,
+          metadata.storage_path,
+          metadata.alt_text,
+          JSON.stringify(metadata.tags),
+          metadata.description,
+          metadata.image_type,
+          metadata.width,
+          metadata.height,
+          metadata.prompt ?? null,
+          new Date().toISOString().replace('Z', '000Z')
+        ),
+    ]);
+    return decodeBlogImage(saved.results[0] as BlogImageRow);
+  }
   const { data, error } = await supabaseAdmin
     .from('blog_images')
     .insert({
@@ -445,6 +484,27 @@ export interface ISearchBlogImagesResult {
 export async function searchBlogImages(
   query: ISearchBlogImagesQuery
 ): Promise<ISearchBlogImagesResult> {
+  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
+  if (db) {
+    const filter = `FROM blog_images
+      WHERE (?1 IS NULL OR image_type = ?1)
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?2) requested
+          WHERE NOT EXISTS (SELECT 1 FROM json_each(blog_images.tags) tag WHERE tag.value = requested.value)
+        )`;
+    const type = query.image_type ?? null;
+    const tags = JSON.stringify(query.tags ?? []);
+    const [images, count] = await db.batch([
+      db
+        .prepare(`SELECT * ${filter} ORDER BY created_at DESC, id LIMIT ?3 OFFSET ?4`)
+        .bind(type, tags, query.limit, query.offset),
+      db.prepare(`SELECT count(*) AS total ${filter}`).bind(type, tags),
+    ]);
+    return {
+      data: (images.results as BlogImageRow[]).map(decodeBlogImage),
+      total: (count.results[0] as { total: number }).total,
+    };
+  }
   let dbQuery = supabaseAdmin
     .from('blog_images')
     .select('*', { count: 'exact' })
@@ -480,6 +540,14 @@ export async function searchBlogImages(
  * @returns The blog image metadata or null if not found
  */
 export async function getBlogImageByUrl(url: string): Promise<IBlogImageMetadataWithDb | null> {
+  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
+  if (db) {
+    const [images] = await db.batch([
+      db.prepare('SELECT * FROM blog_images WHERE url = ?').bind(url),
+    ]);
+    const row = images.results[0] as BlogImageRow | undefined;
+    return row ? decodeBlogImage(row) : null;
+  }
   const { data, error } = await supabaseAdmin
     .from('blog_images')
     .select('*')
@@ -503,6 +571,15 @@ export async function updateBlogImageUsedInPosts(
   imageId: string,
   postSlugs: string[]
 ): Promise<void> {
+  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
+  if (db) {
+    await db.batch([
+      db
+        .prepare('UPDATE blog_images SET used_in_posts = ? WHERE id = ?')
+        .bind(JSON.stringify(postSlugs), imageId),
+    ]);
+    return;
+  }
   const { error } = await supabaseAdmin
     .from('blog_images')
     .update({ used_in_posts: postSlugs })

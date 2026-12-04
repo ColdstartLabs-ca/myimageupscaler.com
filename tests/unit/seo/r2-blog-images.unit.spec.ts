@@ -32,9 +32,13 @@ vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));
 
+const configuredApplicationDatabase = vi.hoisted(() => vi.fn());
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
+
 import {
   deleteBlogImage,
   getImageDimensions,
+  searchBlogImages,
   uploadBlogImage,
 } from '@server/services/blogImageStorage.service';
 import { decodeImageDimensions } from '@shared/validation/upscale.schema';
@@ -654,5 +658,32 @@ describe('R2 blog domain is wired into next/image and the layout', () => {
     expect(layout).toContain(
       '<link rel="preconnect" href="https://xqysaylskffsfwunczbd.supabase.co"'
     );
+  });
+});
+
+it('reads blog image metadata and its unpaginated count from D1', async () => {
+  const row = {
+    id: 'image-id',
+    url: 'https://assets.example.test/image.webp',
+    tags: '["cloudflare","r2"]',
+    used_in_posts: '["guide"]',
+  };
+  const bind = vi.fn((...values: unknown[]) => values);
+  const prepare = vi.fn(() => ({ bind }));
+  const batch = vi.fn().mockResolvedValue([{ results: [row] }, { results: [{ total: 4 }] }]);
+  configuredApplicationDatabase.mockReturnValueOnce({ prepare, batch });
+  const result = await searchBlogImages({
+    tags: ['cloudflare', 'r2'],
+    image_type: 'inline',
+    limit: 1,
+    offset: 2,
+  });
+  expect(configuredApplicationDatabase).toHaveBeenCalledWith('BLOG_IMAGES_ON_D1');
+  expect(prepare.mock.calls).toHaveLength(2);
+  expect(bind).toHaveBeenCalledWith('inline', '["cloudflare","r2"]', 1, 2);
+  expect(bind).toHaveBeenCalledWith('inline', '["cloudflare","r2"]');
+  expect(result).toEqual({
+    data: [{ ...row, tags: ['cloudflare', 'r2'], used_in_posts: ['guide'] }],
+    total: 4,
   });
 });

@@ -672,6 +672,7 @@ test('editorial WAL updates preserve omitted TOAST values and require a prior ro
       '0036_database_retention',
       '0037_three_kings_sitemap',
       '0038_blog_posts',
+      '0052_blog_images',
     ]) {
       const schema = await readFile(
         new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
@@ -752,6 +753,23 @@ test('editorial WAL updates preserve omitted TOAST values and require a prior ro
       },
     ]);
 
+    const image = {
+      id: randomUUID(),
+      url: 'https://assets.example.test/legacy-image.webp',
+      storage_path: '2026/11/legacy-image.webp',
+      alt_text: 'Original caption',
+      tags: ['legacy', 'comma,inside'],
+      description: 'Imported image',
+      image_type: 'inline',
+      width: 100,
+      height: 80,
+      prompt: null,
+      used_in_posts: [post.slug],
+      created_at: at,
+    };
+    await importAccountSnapshotPage(db, 'blog_images', [image]);
+    await importAccountSnapshotPage(db, 'blog_images', [image]);
+
     const update = (table, id, columns, types, values) => ({
       schema: 'public',
       table,
@@ -776,12 +794,21 @@ test('editorial WAL updates preserve omitted TOAST values and require a prior ro
       ['real'],
       [7.5]
     );
+    const updatedImage = update(
+      'blog_images',
+      image.id,
+      ['alt_text', 'used_in_posts'],
+      ['text', 'text[]'],
+      ['Updated caption', '{fixture-article,second-article}']
+    );
     const missing = {
       ...updatedPost,
       columnvalues: [randomUUID(), ...updatedPost.columnvalues.slice(1)],
       oldkeys: undefined,
     };
-    const changes = decodeAccountTransaction({ change: [updatedPost, updatedRun, updatedEntry] });
+    const changes = decodeAccountTransaction({
+      change: [updatedPost, updatedRun, updatedEntry, updatedImage],
+    });
     const batch = { previousPosition: '0/0', position: '0/21', changes };
     await assert.rejects(
       applyAccountBatch(db, {
@@ -809,6 +836,12 @@ test('editorial WAL updates preserve omitted TOAST values and require a prior ro
       await db.prepare('SELECT position FROM three_kings_sitemap_entries').first('position'),
       7.5
     );
+    assert.deepEqual(await db.prepare('SELECT * FROM blog_images').first(), {
+      ...image,
+      alt_text: 'Updated caption',
+      tags: JSON.stringify(image.tags),
+      used_in_posts: '["fixture-article","second-article"]',
+    });
     assert.throws(() =>
       decodeAccountTransaction({
         change: [
