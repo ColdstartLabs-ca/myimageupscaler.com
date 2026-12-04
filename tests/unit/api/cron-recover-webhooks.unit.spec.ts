@@ -189,6 +189,17 @@ describe('POST /api/cron/recover-webhooks', () => {
     expect(stripe.events.retrieve).not.toHaveBeenCalled();
   });
 
+  it('rejects an inbox replay without D1 before it takes a write lease', async () => {
+    const response = await POST(
+      new NextRequest('https://example.test/api/cron/recover-webhooks?inboxEventId=evt_queued', {
+        method: 'POST',
+        headers: { 'x-cron-secret': serverEnv.CRON_SECRET },
+      })
+    );
+    expect(response.status).toBe(409);
+    expect(beginWebhookRecovery).not.toHaveBeenCalled();
+  });
+
   it('acknowledges the original inbox event only after a terminal D1 receipt', async () => {
     const event = { id: 'evt_queued', type: 'checkout.session.completed', data: { object: {} } };
     const built = vi

@@ -1580,8 +1580,14 @@ export class CreditAuthority extends DurableObject {
       balance_seq !== 0 ||
       debit !== -reservation.amount ||
       !validUserId(reservation.attempt_id) ||
-      !['processing', 'succeeded'].includes(reservation.provider_phase) ||
-      !reservation.provider_prediction_id ||
+      // A job still submitting (admitted, or queued for GPU-contention recovery) has no
+      // prediction yet. The DO resumes it or refunds it at the execution deadline.
+      !(reservation.provider_phase === 'submitting'
+        ? !reservation.provider_prediction_id &&
+          [null, 'queued', 'submitting'].includes(reservation.recovery_state) &&
+          Number.isFinite(Date.parse(reservation.execution_deadline_at))
+        : ['processing', 'succeeded'].includes(reservation.provider_phase) &&
+          reservation.provider_prediction_id) ||
       !/^[a-f0-9]{64}$/.test(reservation.request_fingerprint ?? '') ||
       typeof reservation.async_delivery_token !== 'string' ||
       (await sha256Hex(reservation.async_delivery_token)) !== reservation.delivery_token_hash ||
@@ -1635,7 +1641,10 @@ export class CreditAuthority extends DurableObject {
         account.purchased !== source_purchased
       )
         throw new Error('Legacy async job import conflicts with the credit authority');
+      // The source prunes batch_usage after 24 hours, so an older window has no quota to carry
+      // over and the refund path already tolerates a missing row.
       if (
+        batchStart > Date.now() - 24 * hourMs &&
         !sql
           .exec(
             'SELECT count FROM batch_usage WHERE user_id=? AND window_start=?',

@@ -17,9 +17,18 @@ function getWebhookBindings(): IWebhookCutoverBindings {
   }
 }
 
+// These routes are exempt from the request gate, so a fenced deployment without the inbox must
+// fail closed (Stripe retries) instead of writing through an active fence.
+function requireInboxWhenFenced({ CUTOVER_INBOX, CUTOVER_WRITE_LEASES }: IWebhookCutoverBindings) {
+  if (CUTOVER_INBOX) return true;
+  if (CUTOVER_WRITE_LEASES === '1') throw new Error('Webhook cutover inbox is unavailable');
+  return false;
+}
+
 export async function beginWebhookDelivery(event: Stripe.Event) {
-  const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = getWebhookBindings();
-  if (!CUTOVER_INBOX) return;
+  const bindings = getWebhookBindings();
+  const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = bindings;
+  if (!requireInboxWhenFenced(bindings)) return;
   if (!CUTOVER_CONTROL) throw new Error('Webhook cutover control is unavailable');
 
   const authority = STRIPE_RECEIPTS_ON_D1 === '1' ? 'cloudflare' : 'supabase';
@@ -50,8 +59,9 @@ export async function beginWebhookDelivery(event: Stripe.Event) {
 }
 
 export async function beginWebhookRecovery(authority: WriteAuthority) {
-  const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = getWebhookBindings();
-  if (!CUTOVER_INBOX) return;
+  const bindings = getWebhookBindings();
+  const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = bindings;
+  if (!requireInboxWhenFenced(bindings)) return;
   if (!CUTOVER_CONTROL) throw new Error('Webhook cutover control is unavailable');
 
   const processingAuthority = STRIPE_RECEIPTS_ON_D1 === '1' ? 'cloudflare' : 'supabase';

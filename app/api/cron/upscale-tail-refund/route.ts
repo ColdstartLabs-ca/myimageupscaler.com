@@ -50,11 +50,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         rayBinding: string
       ): Promise<'legacy' | 'handled'>;
     }>();
-    if (
-      cloudflare &&
-      (await cloudflare.authority.observeTail(jobId, outcome, rayBinding)) === 'handled'
-    ) {
-      return NextResponse.json({ success: true, refunded: false });
+    if (cloudflare) {
+      const observed = await cloudflare.authority.observeTail(jobId, outcome, rayBinding);
+      // After promotion Supabase holds no reservation to refund, so 'legacy' (for example a
+      // Worker that died before admission) must not read or write Supabase.
+      if (observed === 'handled' || cloudflare.env.WRITE_AUTHORITY === 'cloudflare') {
+        return NextResponse.json({ success: true, refunded: false });
+      }
     }
   } catch (error) {
     console.error('Tail observation credit authority unavailable', { jobId, outcome, error });

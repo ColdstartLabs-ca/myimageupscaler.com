@@ -58,10 +58,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     // Create sync run record
     database = configuredApplicationDatabase('WEBHOOK_RECOVERY_ON_D1');
+    // Reject before taking a write lease: nothing is written, and a lease settled as
+    // uncertain would block promotion.
+    if (inboxEventId && !database)
+      return NextResponse.json({ error: 'Cutover inbox replay is unavailable' }, { status: 409 });
     const started = await beginWebhookRecovery(database ? 'cloudflare' : 'supabase');
     if (started === 'deferred') return NextResponse.json({ success: true, deferred: true });
     recovery = started;
-    if (inboxEventId && (!database || !recovery))
+    if (inboxEventId && !recovery)
       return NextResponse.json({ error: 'Cutover inbox replay is unavailable' }, { status: 409 });
 
     if (database) {

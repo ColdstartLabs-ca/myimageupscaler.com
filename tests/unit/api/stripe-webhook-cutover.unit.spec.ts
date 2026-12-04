@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { POST } from '../../../app/api/webhooks/stripe/route';
+import { beginWebhookRecovery } from '../../../app/api/webhooks/stripe/services/webhook-cutover.service';
 
 const mocks = vi.hoisted(() => ({
   bindings: vi.fn(),
@@ -182,4 +183,15 @@ test('leaves a Cloudflare writer uncertain when the durable receipt cannot be co
 
   expect((await post()).status).toBe(500);
   expect(mocks.finish).toHaveBeenCalledWith(mocks.acquire.mock.calls[0][0], 'uncertain');
+});
+
+test('fails closed when write leases are on but the inbox is not bound', async () => {
+  mocks.bindings.mockReturnValue({ env: { CUTOVER_WRITE_LEASES: '1' } });
+  expect((await post()).status).toBe(500);
+  expect(mocks.process).not.toHaveBeenCalled();
+  await expect(beginWebhookRecovery('supabase')).rejects.toThrow('inbox is unavailable');
+
+  mocks.bindings.mockReturnValue({ env: {} });
+  expect((await post()).status).toBe(200);
+  expect(mocks.process).toHaveBeenCalledTimes(1);
 });

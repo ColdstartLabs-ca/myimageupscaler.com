@@ -48,6 +48,13 @@ export async function runPreviewRollback(
     return { decision, state: resumed };
   } else if (decision.action === 'recover_forward' && state.fenced) {
     return { decision, state };
+  } else if (
+    decision.action === 'recover_forward' &&
+    state.authority === 'cloudflare' &&
+    state.epoch === decision.epoch + 1
+  ) {
+    // A rerun after --resume-cloudflare finds Cloudflare already reopened: report it.
+    return { decision, state };
   } else {
     throw new Error('Rollback is fenced pending reconciliation');
   }

@@ -48,7 +48,7 @@ describe('POST /api/cron/upscale-tail-refund', () => {
   });
 
   it('routes an async Tail observation to the credit authority without refunding it', async () => {
-    mocks.configured.mockReturnValue({ authority: { observeTail: mocks.observeTail } });
+    mocks.configured.mockReturnValue({ authority: { observeTail: mocks.observeTail }, env: {} });
     mocks.observeTail.mockResolvedValue('handled');
     const response = await POST(request({ jobId, outcome: 'exception', rayId: 'abc-123' }));
     expect(response.status).toBe(200);
@@ -58,7 +58,7 @@ describe('POST /api/cron/upscale-tail-refund', () => {
   });
 
   it('falls back to source for a legacy reservation and fails closed if DO lookup fails', async () => {
-    mocks.configured.mockReturnValue({ authority: { observeTail: mocks.observeTail } });
+    mocks.configured.mockReturnValue({ authority: { observeTail: mocks.observeTail }, env: {} });
     mocks.observeTail
       .mockResolvedValueOnce('legacy')
       .mockRejectedValueOnce(new Error('unavailable'));
@@ -68,6 +68,19 @@ describe('POST /api/cron/upscale-tail-refund', () => {
     const failed = await POST(request(body));
     expect(failed.status).toBe(503);
     expect(mocks.from).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not touch Supabase for an unknown job once Cloudflare holds write authority', async () => {
+    mocks.configured.mockReturnValue({
+      authority: { observeTail: mocks.observeTail },
+      env: { WRITE_AUTHORITY: 'cloudflare' },
+    });
+    mocks.observeTail.mockResolvedValue('legacy');
+    const response = await POST(request({ jobId, outcome: 'exception', rayId: 'abc-123' }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, refunded: false });
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
   it('refunds the exact processing reservation after a verified hard Worker failure', async () => {
