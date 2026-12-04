@@ -175,6 +175,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `a635842e-01f6-4e8a-a0de-c4339ef4eb36` received two real `wal2json` session-delete transactions from an isolated PostgreSQL restore populated with synthetic sessions. Each checkpoint committed before the source slot advanced. Exact replays succeeded and a modified replay returned 409 without revoking the second account. Each committed transaction blocked the corresponding preview browser cookie, legacy bearer and repeat exchange. A read from preview D1 confirmed two revocation records, zero linked sessions and the same final checkpoint. Operator access was required. Production slot setup and continuous delivery remain open.
 
+- Preview version `228c2367-7cf7-497b-b1a7-cc378e81f171` silently exchanged the browser's verified legacy session during ordinary email sign-in. Chromium saw a Secure, HttpOnly cookie, loaded the same account with the cookie alone, signed out through the dashboard, and confirmed the saved cookie returned 401. The same test timed out waiting for an exchange on the previous Worker version. Chromium account isolation and R2 byte comparison, the signed Stripe inbox smoke, 29 focused tests, `yarn verify` and both builds passed. Browser bridging is opt-in via `NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE`, enabled on the synthetic preview build. Wider cookie-based routes, real OAuth and production coverage sampling remain open.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** NOT STARTED

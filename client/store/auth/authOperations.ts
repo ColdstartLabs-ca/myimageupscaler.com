@@ -5,6 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { clearAuthCache, loadAuthCache, saveAuthCache } from './authCache';
 import type { IAuthState, IAuthUser, ISignUpResult } from './types';
 import { completeAccountSetup } from '@client/utils/account-setup';
+import { signOutOfBrowserSession } from '@client/utils/native-session-bridge';
 
 const AUTH_INIT_TIMEOUT = 5000; // Increased to prevent premature timeouts
 
@@ -115,7 +116,7 @@ export function createSignOut(
   return async () => {
     try {
       loadingStore.getState().setLoading(true);
-      const { error } = await supabase.auth.signOut();
+      const { error } = await signOutOfBrowserSession(() => supabase.auth.signOut());
 
       // Ignore "Auth session missing" error as it's expected in some cases
       if (error && !error.message?.includes('Auth session missing')) {
@@ -178,7 +179,7 @@ export function createInitializeAuth(
 
         // Handle refresh token errors
         if (sessionError?.message?.includes('refresh_token_not_found')) {
-          await supabase.auth.signOut();
+          await signOutOfBrowserSession(() => supabase.auth.signOut());
           setState({ user: null, isAuthenticated: false, isLoading: false });
           clearAuthCache();
           return;

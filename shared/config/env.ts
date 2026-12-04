@@ -35,6 +35,7 @@ const clientEnvSchema = z.object({
   // OAuth Provider Toggles
   ENABLE_GOOGLE_OAUTH: z.string().default('true'),
   ENABLE_AZURE_OAUTH: z.string().default('false'),
+  ENABLE_NATIVE_SESSION_BRIDGE: z.string().default('false'),
   // Contact
   ADMIN_EMAIL: z.string().email().default('admin@myimageupscaler.com'),
   SUPPORT_EMAIL: z.string().email().default('support@myimageupscaler.com'),
@@ -92,6 +93,7 @@ function loadClientEnv(): IClientEnv {
     // OAuth Provider Toggles
     ENABLE_GOOGLE_OAUTH: process.env.NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH || 'true',
     ENABLE_AZURE_OAUTH: process.env.NEXT_PUBLIC_ENABLE_AZURE_OAUTH || 'false',
+    ENABLE_NATIVE_SESSION_BRIDGE: process.env.NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE || 'false',
     // Contact
     ADMIN_EMAIL: process.env.NEXT_PUBLIC_ADMIN_EMAIL || 'admin@myimageupscaler.com',
     SUPPORT_EMAIL: process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@myimageupscaler.com',

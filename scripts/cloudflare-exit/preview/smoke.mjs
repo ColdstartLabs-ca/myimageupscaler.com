@@ -79,8 +79,14 @@ try {
   const accountRead = page.waitForResponse(
     response => new URL(response.url()).pathname === '/api/me' && response.status() === 200
   );
+  const nativeBridge = page.waitForResponse(
+    response =>
+      new URL(response.url()).pathname === '/api/auth/bridge' && response.status() === 204,
+    { timeout: 15000 }
+  );
   await dialog.getByRole('button', { name: /^sign in$/i }).click();
   await accountRead;
+  await nativeBridge;
   await page.waitForURL('**/dashboard');
   await page.waitForFunction(() =>
     [...document.images].some(
@@ -96,7 +102,21 @@ try {
     .waitFor({ state: 'visible' });
   assert.deepEqual(directReads, []);
   assert.deepEqual(errors, []);
-  console.log('Preview browser sign-in, account isolation and R2 object bytes passed.');
+  const nativeSession = (await page.context().cookies()).find(cookie =>
+    cookie.name.endsWith('better-auth.session_token')
+  );
+  assert.ok(nativeSession?.secure && nativeSession.httpOnly);
+  assert.equal((await page.request.get(origin + '/api/me')).status(), 200);
+  const recoverCookie = nativeSession.name + '=' + nativeSession.value;
+  await page
+    .getByRole('button', { name: /^sign out$/i })
+    .filter({ visible: true })
+    .first()
+    .click();
+  await page.waitForURL(origin + '/');
+  assert.equal((await page.request.get(origin + '/api/me')).status(), 401);
+  assert.equal((await fetchPreview('/api/me', { headers: { cookie: recoverCookie } })).status, 401);
+  console.log('Preview browser bridge, sign-out, account isolation and R2 object bytes passed.');
 } finally {
   await browser.close();
 }

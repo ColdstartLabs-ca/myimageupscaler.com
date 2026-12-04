@@ -8,6 +8,7 @@ import { handlePostAuthRedirect } from './auth/postAuthRedirect';
 import { completeAccountSetup } from '@client/utils/account-setup';
 import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
+import { bridgeBrowserSession, signOutOfBrowserSession } from '@client/utils/native-session-bridge';
 
 // Cache keys
 const USER_CACHE_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_user_cache`;
@@ -307,7 +308,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
 
   signOut: async () => {
     const supabase = await getSupabase();
-    await supabase.auth.signOut();
+    await signOutOfBrowserSession(() => supabase.auth.signOut());
     // Auth state change listener will call reset()
   },
 
@@ -397,6 +398,7 @@ function registerAuthListener(client: SupabaseClient): void {
       return;
     }
 
+    bridgeBrowserSession(session.access_token);
     const userId = session.user.id;
     const isNewSession = activeSession?.userId !== userId;
     if (!activeSession || isNewSession)

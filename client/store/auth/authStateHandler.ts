@@ -6,6 +6,7 @@ import { useProfileStore } from '@client/store/profileStore';
 import type { IAuthState } from './types';
 import { completeAccountSetup } from '@client/utils/account-setup';
 import { fetchCurrentUser } from '@client/utils/current-user';
+import { bridgeBrowserSession } from '@client/utils/native-session-bridge';
 
 const PROFILE_FETCH_TIMEOUT = 1500;
 
@@ -30,6 +31,7 @@ export function createAuthStateHandler(
       return;
     }
 
+    bridgeBrowserSession(session.access_token);
     const wasAuthenticated = getState().isAuthenticated;
     if (!activeSession || activeSession.session.user.id !== session.user.id) {
       activeSession = { session, role: 'user', isFetchingRole: false };
