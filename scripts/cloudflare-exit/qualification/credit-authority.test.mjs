@@ -169,6 +169,52 @@ test('credit grants preserve source references, pool balances and durable projec
         .first(),
       { subscription: 105, purchased: 64 }
     );
+    const jobId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const admissions = await Promise.allSettled(
+      Array.from({ length: 20 }, () => call('consumeCredits', id, 110, jobId))
+    );
+    const accepted = admissions.filter(result => result.status === 'fulfilled');
+    assert.equal(accepted.length, 1);
+    const { usage_transaction_id: usageId, ...debit } = accepted[0].value;
+    assert.deepEqual(debit, {
+      new_subscription_balance: 0,
+      new_purchased_balance: 59,
+      new_total_balance: 59,
+      consumed_subscription: 105,
+      consumed_purchased: 5,
+    });
+    assert.ok(
+      admissions
+        .filter(result => result.status === 'rejected')
+        .every(result => /reservation already exists/i.test(result.reason.message))
+    );
+    await assert.rejects(
+      call('consumeCredits', id, 60, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
+      /Insufficient credits/
+    );
+    await assert.rejects(call('refundReservation', other, jobId), /not found/i);
+    const refunds = await Promise.all(
+      Array.from({ length: 20 }, () => call('refundReservation', id, jobId))
+    );
+    assert.ok(refunds.every(Boolean));
+    await call('flush');
+    const settlement = await sink
+      .prepare(
+        'SELECT type, amount FROM credit_transactions WHERE id = ? OR reference_id = ? ORDER BY amount'
+      )
+      .bind(usageId, 'reservation_refund_' + jobId)
+      .all();
+    assert.deepEqual(settlement.results, [
+      { type: 'usage', amount: -110 },
+      { type: 'refund', amount: 110 },
+    ]);
+    assert.deepEqual(
+      await sink
+        .prepare('SELECT subscription, purchased FROM credit_balance_projection WHERE user_id = ?')
+        .bind(id)
+        .first(),
+      { subscription: 105, purchased: 64 }
+    );
   } finally {
     await runtime.dispose();
   }

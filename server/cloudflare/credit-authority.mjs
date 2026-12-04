@@ -36,6 +36,14 @@ const schema = `
   CREATE INDEX IF NOT EXISTS purchase_grant_reference
     ON credit_ledger(reference_id) WHERE type = 'purchase' AND reference_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pending_credit_ledger ON credit_ledger(seq) WHERE projected = 0;
+  CREATE TABLE IF NOT EXISTS credit_reservations (
+    job_id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES credit_accounts(user_id),
+    usage_transaction_id TEXT NOT NULL UNIQUE REFERENCES credit_ledger(transaction_id),
+    consumed_subscription INTEGER NOT NULL CHECK (consumed_subscription >= 0),
+    consumed_purchased INTEGER NOT NULL CHECK (consumed_purchased >= 0),
+    refund_transaction_id TEXT UNIQUE REFERENCES credit_ledger(transaction_id)
+  ) WITHOUT ROWID;
 `;
 
 export class CreditAuthority extends DurableObject {
@@ -163,14 +171,9 @@ export class CreditAuthority extends DurableObject {
     ) {
       throw new Error('Invalid credit grant');
     }
-    if ((await this.storage.getAlarm()) === null) {
-      await this.storage.setAlarm(Date.now() + projectionDelay);
-    }
+    await this.#scheduleProjection();
     return this.storage.transactionSync(() => {
-      const [account] = this.storage.sql
-        .exec('SELECT subscription, purchased FROM credit_accounts WHERE user_id = ?', userId)
-        .toArray();
-      if (!account) throw new Error('Credit account not found');
+      const account = this.#account(userId);
       if (
         type === 'subscription' &&
         reference !== null &&
@@ -193,28 +196,140 @@ export class CreditAuthority extends DurableObject {
 
       const pool = type === 'subscription' ? 'subscription' : 'purchased';
       account[pool] += amount;
-      this.storage.sql.exec(
-        'UPDATE credit_accounts SET subscription = ?, purchased = ? WHERE user_id = ?',
-        account.subscription,
-        account.purchased,
-        userId
-      );
-      this.storage.sql.exec(
-        `INSERT INTO credit_ledger
-          (transaction_id, user_id, amount, type, reference_id, description, created_at, subscription, purchased)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        crypto.randomUUID(),
-        userId,
-        amount,
-        type,
-        reference,
-        description,
-        new Date().toISOString(),
-        account.subscription,
-        account.purchased
-      );
+      this.#recordCreditChange(account, userId, amount, type, reference, description);
       return account[pool];
     });
+  }
+
+  async consumeCredits(userId, amount, jobId, description = null) {
+    if (
+      !validUserId(userId) ||
+      !validUserId(jobId) ||
+      !Number.isInteger(amount) ||
+      amount <= 0 ||
+      amount > maxCredits ||
+      (description !== null && typeof description !== 'string')
+    ) {
+      throw new Error('Invalid credit reservation');
+    }
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      if (sql.exec('SELECT 1 FROM credit_reservations WHERE job_id = ?', jobId).toArray().length) {
+        throw new Error('Reservation already exists');
+      }
+      const account = this.#account(userId);
+      const total = account.subscription + account.purchased;
+      if (total > maxCredits) throw new Error('Credit total is out of integer range');
+      if (total < amount) {
+        throw new Error(`Insufficient credits. Required: ${amount}, Available: ${total}`);
+      }
+      const subscription = Math.min(account.subscription, amount);
+      const purchased = amount - subscription;
+      account.subscription -= subscription;
+      account.purchased -= purchased;
+      const usageId = this.#recordCreditChange(
+        account,
+        userId,
+        -amount,
+        'usage',
+        jobId,
+        `${description ?? 'Image processing'} (sub: ${subscription}, purchased: ${purchased})`
+      );
+      sql.exec(
+        `INSERT INTO credit_reservations (job_id, user_id, usage_transaction_id, consumed_subscription, consumed_purchased)
+         VALUES (?, ?, ?, ?, ?)`,
+        jobId,
+        userId,
+        usageId,
+        subscription,
+        purchased
+      );
+      return {
+        new_subscription_balance: account.subscription,
+        new_purchased_balance: account.purchased,
+        new_total_balance: total - amount,
+        consumed_subscription: subscription,
+        consumed_purchased: purchased,
+        usage_transaction_id: usageId,
+      };
+    });
+  }
+
+  async refundReservation(userId, jobId, reason = 'processing_failed') {
+    if (
+      !validUserId(userId) ||
+      !validUserId(jobId) ||
+      (reason !== null && typeof reason !== 'string')
+    ) {
+      throw new Error('Invalid reservation refund');
+    }
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [reservation] = sql
+        .exec('SELECT * FROM credit_reservations WHERE job_id = ? AND user_id = ?', jobId, userId)
+        .toArray();
+      if (!reservation) throw new Error('Reservation not found');
+      if (reservation.refund_transaction_id) return true;
+      const account = this.#account(userId);
+      const { consumed_subscription: subscription, consumed_purchased: purchased } = reservation;
+      account.subscription += subscription;
+      account.purchased += purchased;
+      const refundId = this.#recordCreditChange(
+        account,
+        userId,
+        subscription + purchased,
+        'refund',
+        'reservation_refund_' + jobId,
+        `Automatic processing refund: ${reason ?? 'processing_failed'} (sub: ${subscription}, purchased: ${purchased})`
+      );
+      sql.exec(
+        'UPDATE credit_reservations SET refund_transaction_id = ? WHERE job_id = ?',
+        refundId,
+        jobId
+      );
+      return true;
+    });
+  }
+
+  #account(userId) {
+    const [account] = this.storage.sql
+      .exec('SELECT subscription, purchased FROM credit_accounts WHERE user_id = ?', userId)
+      .toArray();
+    if (!account) throw new Error('Credit account not found');
+    return account;
+  }
+
+  #recordCreditChange(account, userId, amount, type, reference, description) {
+    const id = crypto.randomUUID();
+    this.storage.sql.exec(
+      'UPDATE credit_accounts SET subscription = ?, purchased = ? WHERE user_id = ?',
+      account.subscription,
+      account.purchased,
+      userId
+    );
+    this.storage.sql.exec(
+      `INSERT INTO credit_ledger
+        (transaction_id, user_id, amount, type, reference_id, description, created_at, subscription, purchased)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      userId,
+      amount,
+      type,
+      reference,
+      description,
+      new Date().toISOString(),
+      account.subscription,
+      account.purchased
+    );
+    return id;
+  }
+
+  async #scheduleProjection() {
+    if ((await this.storage.getAlarm()) === null) {
+      await this.storage.setAlarm(Date.now() + projectionDelay);
+    }
   }
 
   async alarm() {

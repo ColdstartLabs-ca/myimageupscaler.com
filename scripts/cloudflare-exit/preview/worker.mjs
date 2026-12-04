@@ -101,6 +101,8 @@ async function creditAuthorityProbe(request, env) {
       'importPurchaseReferences',
       'addSubscriptionCredits',
       'addPurchasedCredits',
+      'consumeCredits',
+      'refundReservation',
       'flush',
     ].includes(body.method) ||
     !Array.isArray(body.args)
