@@ -60,12 +60,13 @@ export class UpscalerMockHelper {
       });
     });
 
-    // Mock get_user_data RPC with configurable credits
-    await this.page.route('**/rest/v1/rpc/get_user_data', async (route: Route) => {
+    // Mock current account endpoint with configurable credits
+    await this.page.route('**/api/me', async (route: Route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
+          userId: 'test-user-id',
           profile: {
             id: 'test-user-id',
             email: 'test@example.com',

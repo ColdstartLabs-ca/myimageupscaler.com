@@ -375,52 +375,24 @@ describe('GET /api/gallery/thumb/[id]', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test('signs a legacy Supabase image from Supabase Storage and proxies it', async () => {
-    setSupabase({
-      id: VALID_ID,
-      user_id: 'user-1',
-      storage_path: STORAGE_PATH,
-      storage_backend: 'supabase',
-    });
+  test.each(['supabase', 'gcs', undefined])(
+    'returns 502 for an unsupported backend without signing or fetching (%s)',
+    async backend => {
+      setSupabase({
+        id: VALID_ID,
+        user_id: 'user-1',
+        storage_path: STORAGE_PATH,
+        storage_backend: backend,
+      });
 
-    const res = await GET(request('user-1'), ctx());
+      const res = await GET(request('user-1'), ctx());
 
-    expect(h.storageFrom).toHaveBeenCalledWith('saved-images');
-    expect(h.createSignedUrl).toHaveBeenCalledWith(STORAGE_PATH, 3600);
-    expect(h.supabaseFrom).not.toHaveBeenCalledWith('gallery_expiry_backups');
-    expect(h.buildSavedKey).not.toHaveBeenCalled();
-    expect(h.presignGet).not.toHaveBeenCalled();
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe('https://supabase.example/signed-thumb');
-    expect(res.status).toBe(200);
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
-  });
-
-  test('returns 502 when the legacy Supabase signing fails', async () => {
-    setSupabase({
-      id: VALID_ID,
-      user_id: 'user-1',
-      storage_path: STORAGE_PATH,
-      storage_backend: 'supabase',
-    });
-    h.createSignedUrl.mockResolvedValue({ data: null, error: { message: 'signing down' } });
-
-    const res = await GET(request('user-1'), ctx());
-
-    expect(res.status).toBe(502);
-    expect(h.presignGet).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  test('fails closed for an unknown or absent backend without signing or fetching', async () => {
-    setSupabase({ id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH });
-
-    const res = await GET(request('user-1'), ctx());
-
-    expect(res.status).toBe(502);
-    expect(h.presignGet).not.toHaveBeenCalled();
-    expect(h.createSignedUrl).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
+      expect(res.status).toBe(502);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(h.supabaseFrom).not.toHaveBeenCalledWith('gallery_expiry_backups');
+      expect(h.storageFrom).not.toHaveBeenCalled();
+      expect(h.presignGet).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
 });

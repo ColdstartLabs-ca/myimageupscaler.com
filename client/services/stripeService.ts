@@ -1,3 +1,5 @@
+import { fetchCurrentUser } from '@/client/utils/current-user';
+import type { ICurrentUserResponse } from '@shared/types/current-user';
 import type {
   ICheckoutSessionRequest,
   ICheckoutSessionResponse,
@@ -13,6 +15,30 @@ import type {
 // Load the Supabase client on first use so anonymous visitors skip the SDK.
 async function getSupabase() {
   return (await import('@server/supabase/supabaseClient')).supabase;
+}
+
+async function getCurrentBillingAccount(): Promise<ICurrentUserResponse | null> {
+  try {
+    const supabase = await getSupabase();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const userId = session?.user?.id;
+    if (!session?.access_token || !userId) return null;
+
+    const account = await fetchCurrentUser(session.access_token);
+    if (
+      account.userId !== userId ||
+      (account.profile && account.profile.id !== userId) ||
+      (account.subscription && account.subscription.user_id !== userId)
+    ) {
+      return null;
+    }
+    return account;
+  } catch (error) {
+    console.error('Error fetching billing account:', error);
+    return null;
+  }
 }
 
 interface ICreditTransaction {
@@ -451,27 +477,7 @@ export class StripeService {
    * @returns The user's profile with credits and subscription info
    */
   static async getUserProfile(): Promise<IUserProfile | null> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return null;
-    }
-
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (error) {
-      console.error('Error fetching profile:', error);
-      return null;
-    }
-
-    return data;
+    return (await getCurrentBillingAccount())?.profile ?? null;
   }
 
   /**
@@ -479,85 +485,7 @@ export class StripeService {
    * @returns The user's active subscription or null
    */
   static async getActiveSubscription(): Promise<ISubscription | null> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return null;
-    }
-
-    const { data, error } = await supabase
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id)
-      .in('status', ['active', 'trialing'])
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      console.error('Error fetching subscription:', error);
-      return null;
-    }
-
-    return data;
-  }
-
-  /**
-   * Check if the user has sufficient credits
-   * @param requiredAmount - The number of credits required
-   * @returns True if the user has sufficient credits
-   */
-  static async hasSufficientCredits(requiredAmount: number): Promise<boolean> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return false;
-    }
-
-    const { data, error } = await supabase.rpc('has_sufficient_credits', {
-      target_user_id: user.id,
-      required_amount: requiredAmount,
-    });
-
-    if (error) {
-      console.error('Error checking credits:', error);
-      return false;
-    }
-
-    return data || false;
-  }
-
-  /**
-   * Decrement user credits (for usage tracking)
-   * @param amount - The number of credits to deduct
-   * @returns The new credits balance
-   */
-  static async decrementCredits(amount: number): Promise<number> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      throw new Error('User not authenticated');
-    }
-
-    const { data, error } = await supabase.rpc('decrement_credits', {
-      target_user_id: user.id,
-      amount,
-    });
-
-    if (error) {
-      throw new Error(error.message || 'Failed to decrement credits');
-    }
-
-    return data;
+    return (await getCurrentBillingAccount())?.subscription ?? null;
   }
 
   /**

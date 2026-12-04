@@ -1,11 +1,4 @@
-/**
- * Supabase mocking helpers for E2E tests
- *
- * These helpers mock Supabase REST API calls that the frontend makes:
- * - supabase.from('profiles').select('*') → /rest/v1/profiles?id=eq.{userId}
- * - supabase.from('subscriptions').select('*') → /rest/v1/subscriptions?user_id=eq.{userId}...
- * - supabase.rpc('get_user_data', ...) → /rest/v1/rpc/get_user_data
- */
+/** Browser auth and account API fixtures for E2E tests. */
 
 import type { ISubscription, IUserProfile } from '@/shared/types/stripe.types';
 import type { ITestUserData } from './auth-helpers';
@@ -35,8 +28,7 @@ function normalizeProfile(
     email,
     role: userData.role || userData.profile.role || 'user',
     stripe_customer_id:
-      userData.profile.stripe_customer_id ??
-      (userData.subscription ? `cus_test_${userId}` : null),
+      userData.profile.stripe_customer_id ?? (userData.subscription ? `cus_test_${userId}` : null),
     subscription_credits_balance: userData.profile.subscription_credits_balance ?? 0,
     purchased_credits_balance: userData.profile.purchased_credits_balance ?? 0,
     subscription_status:
@@ -70,11 +62,7 @@ function normalizeSubscription(
   } as ISubscription;
 }
 
-/**
- * Mock Supabase REST calls for profiles and subscriptions
- * This handles the billing page's direct Supabase calls
- */
-export async function mockSupabaseBillingData(
+export async function mockCurrentUser(
   page: import('@playwright/test').Page,
   userData: Partial<ITestUserData>
 ): Promise<void> {
@@ -84,87 +72,12 @@ export async function mockSupabaseBillingData(
   const tier = userData.profile?.subscription_tier ?? inferTierFromPriceId(subscription?.price_id);
   const profile = normalizeProfile(userData, userId, email, tier);
 
-  // Mock profiles REST call - handle various URL patterns that Supabase generates
-  await page.route(`**/rest/v1/profiles**`, async route => {
-    const url = route.request().url();
-    // Only handle requests for this specific user
-    if (url.includes(`id=eq.${userId}`) || url.includes(`id=eq."${userId}"`) || url.includes(`id=eq.'${userId}'`)) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(profile ? [profile] : []),
-      });
-    } else if (!url.includes('id=eq.')) {
-      // If no id filter is present, return empty array (avoid hitting real API)
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([]),
-      });
-    } else {
-      await route.continue();
+  await page.route('**/api/me', async route => {
+    if (route.request().headers().authorization !== 'Bearer fake-test-token') {
+      await route.fulfill({ status: 401, json: { error: 'Unauthorized' } });
+      return;
     }
-  });
-
-  // Mock subscriptions REST call - handle various URL patterns
-  await page.route(`**/rest/v1/subscriptions**`, async route => {
-    const url = route.request().url();
-    // Only handle requests for this specific user
-    if (url.includes(`user_id=eq.${userId}`) || url.includes(`user_id=eq."${userId}"`) || url.includes(`user_id=eq.'${userId}'`)) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(subscription ? [subscription] : []),
-      });
-    } else if (!url.includes('user_id=eq.')) {
-      // If no user_id filter is present, return empty array
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify([]),
-      });
-    } else {
-      await route.continue();
-    }
-  });
-}
-
-/**
- * Mock Supabase RPC call for get_user_data
- * This handles the userStore's fetchUserData call
- */
-export async function mockSupabaseRpc(
-  page: import('@playwright/test').Page,
-  userData: Partial<ITestUserData>
-): Promise<void> {
-  const userId = userData.id || 'test-user-id';
-  const email = userData.email || userData.profile?.email || 'test@example.com';
-  const subscription = normalizeSubscription(userData, userId);
-  const tier = userData.profile?.subscription_tier ?? inferTierFromPriceId(subscription?.price_id);
-  const profile = normalizeProfile(userData, userId, email, tier);
-
-  // Mock RPC call: /rest/v1/rpc/get_user_data with various parameter formats
-  await page.route(`**/rest/v1/rpc/get_user_data**`, async route => {
-    const url = route.request().url();
-    // Only handle requests for this specific user - try various parameter formats
-    if (
-      url.includes(`target_user_id=${userId}`) ||
-      url.includes(`target_user_id="${userId}"`) ||
-      url.includes(`target_user_id='%22${userId}%22'`) ||
-      url.includes(`target_user_id='%7B${userId}`)
-    ) {
-      const rpcResponse = {
-        profile: profile || null,
-        subscription: subscription || null,
-      };
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(rpcResponse),
-      });
-    } else {
-      await route.continue();
-    }
+    await route.fulfill({ json: { userId, profile, subscription } });
   });
 }
 
@@ -238,8 +151,7 @@ export async function mockSupabaseForUser(
   userData: Partial<ITestUserData>
 ): Promise<void> {
   await mockSupabaseAuth(page, userData);
-  await mockSupabaseBillingData(page, userData);
-  await mockSupabaseRpc(page, userData);
+  await mockCurrentUser(page, userData);
   await mockCreditHistory(page, []);
 }
 
@@ -310,9 +222,7 @@ export async function mockStripeSubscriptionEndpoints(
   });
 }
 
-export async function mockCheckoutEndpoint(
-  page: import('@playwright/test').Page
-): Promise<void> {
+export async function mockCheckoutEndpoint(page: import('@playwright/test').Page): Promise<void> {
   await page.route('**/api/checkout', async route => {
     await route.fulfill({
       status: 200,

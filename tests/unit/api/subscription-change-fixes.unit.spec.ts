@@ -249,9 +249,8 @@ describe('Subscription Change Fixes', () => {
      * where users can upgrade, receive credits immediately, and cancel before paying the difference.
      */
     it('should use always_invoice for upgrades to charge immediately', () => {
-       
       const fs = require('fs');
-      const routeSource = fs.readFileSync('app/api/subscription/change/route.ts', 'utf-8');
+      const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
 
       // Verify the upgrade path uses 'always_invoice', NOT 'create_prorations'
       // The upgrade section follows the comment "// UPGRADE: Apply immediately with proration"
@@ -262,9 +261,8 @@ describe('Subscription Change Fixes', () => {
     });
 
     it('should use error_if_incomplete to fail on payment failure', () => {
-       
       const fs = require('fs');
-      const routeSource = fs.readFileSync('app/api/subscription/change/route.ts', 'utf-8');
+      const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
 
       const upgradeSection = routeSource.split('// UPGRADE: Apply immediately with proration')[1];
       expect(upgradeSection).toBeDefined();

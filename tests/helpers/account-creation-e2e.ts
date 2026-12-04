@@ -478,14 +478,12 @@ export class AccountCreationHarness {
   }
 
   /**
-   * The dedicated Supabase test project does not allow the randomly allocated
-   * Playwright localhost origin to call its browser RPC endpoint. Setup itself
-   * remains live; only dashboard hydration is served from the just-verified
-   * service-role state so browser assertions retain their production UI path.
+   * Account setup uses the dedicated test project. Serve dashboard reads from
+   * its verified service-role state for browser assertions.
    */
   private async stubDashboardUserData(page: Page, userId: string): Promise<void> {
     this.dashboardRoutePages.add(page);
-    await page.route('**/rest/v1/rpc/get_user_data', async route => {
+    await page.route('**/api/me', async route => {
       const request = this.fulfillDashboardUserData(route, userId);
       this.activeDashboardReads.add(request);
       try {
@@ -501,8 +499,8 @@ export class AccountCreationHarness {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      headers: { 'access-control-allow-origin': '*' },
       body: JSON.stringify({
+        userId,
         profile: {
           id: state.profile.id,
           stripe_customer_id: null,
@@ -524,9 +522,7 @@ export class AccountCreationHarness {
     this.dashboardRoutePages.clear();
     await Promise.all([...this.activeDashboardReads]);
     await Promise.all(
-      pages.map(page =>
-        page.isClosed() ? Promise.resolve() : page.unroute('**/rest/v1/rpc/get_user_data')
-      )
+      pages.map(page => (page.isClosed() ? Promise.resolve() : page.unroute('**/api/me')))
     );
   }
 

@@ -65,7 +65,6 @@ export const useAuthStore = create<IAuthState>((set, get) => {
 // This prevents a race condition where getSession returns a session
 // but onAuthStateChange isn't registered yet to handle it
 const authStateHandler = createAuthStateHandler(
-  getSupabase(),
   () => useAuthStore.getState(),
   state => useAuthStore.setState(state)
 );

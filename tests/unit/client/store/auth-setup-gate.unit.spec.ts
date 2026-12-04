@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session, SupabaseClient } from '@supabase/supabase-js';
+import type { IAuthState } from '@client/store/auth/types';
 
 const mocks = vi.hoisted(() => ({
   completeAccountSetup: vi.fn(),
   handlePostAuthRedirect: vi.fn(),
   analyticsTrack: vi.fn(),
+  fetchCurrentUser: vi.fn(),
 }));
+
+vi.mock('@client/utils/current-user', () => ({ fetchCurrentUser: mocks.fetchCurrentUser }));
 
 vi.mock('@client/utils/account-setup', () => ({
   completeAccountSetup: mocks.completeAccountSetup,
@@ -49,13 +53,6 @@ function supabaseClient(authResult?: unknown): SupabaseClient {
     auth: {
       signInWithPassword: vi.fn().mockResolvedValue(authResult),
     },
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          maybeSingle: vi.fn().mockResolvedValue({ data: { role: 'user' }, error: null }),
-        })),
-      })),
-    })),
   } as unknown as SupabaseClient;
 }
 
@@ -64,16 +61,13 @@ describe('auth account setup gate', () => {
     vi.clearAllMocks();
     mocks.completeAccountSetup.mockResolvedValue({ success: true, setupStatus: 'complete' });
     mocks.handlePostAuthRedirect.mockResolvedValue(undefined);
+    mocks.fetchCurrentUser.mockReset().mockResolvedValue({ userId: 'user-1', profile: null });
   });
 
   it('does not redirect a SIGNED_IN event when account setup fails', async () => {
     mocks.completeAccountSetup.mockRejectedValue(new Error('setup failed'));
     const setState = vi.fn();
-    const handler = createAuthStateHandler(
-      supabaseClient(),
-      () => ({ isAuthenticated: false }) as never,
-      setState
-    );
+    const handler = createAuthStateHandler(() => ({ isAuthenticated: false }) as never, setState);
 
     await handler('SIGNED_IN', session());
 
@@ -82,17 +76,72 @@ describe('auth account setup gate', () => {
   });
 
   it('redirects a SIGNED_IN event only after terminal account setup', async () => {
-    const handler = createAuthStateHandler(
-      supabaseClient(),
-      () => ({ isAuthenticated: false }) as never,
-      vi.fn()
-    );
+    const handler = createAuthStateHandler(() => ({ isAuthenticated: false }) as never, vi.fn());
 
     await handler('SIGNED_IN', session());
 
     expect(mocks.completeAccountSetup.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.handlePostAuthRedirect.mock.invocationCallOrder[0]
     );
+  });
+
+  it('applies the authenticated role for the matching session', async () => {
+    let state = { user: null, isAuthenticated: false, isLoading: false } as IAuthState;
+    mocks.fetchCurrentUser.mockResolvedValue({ userId: 'user-1', profile: { role: 'admin' } });
+    const handler = createAuthStateHandler(
+      () => state,
+      updates => {
+        state = { ...state, ...updates };
+      }
+    );
+
+    await handler('INITIAL_SESSION', session());
+
+    expect(mocks.fetchCurrentUser).toHaveBeenCalledWith('access-token', expect.any(AbortSignal));
+    expect(state.user).toMatchObject({ email: 'user@example.com', role: 'admin' });
+  });
+
+  it('does not apply a role from a prior account or after logout', async () => {
+    let state = { user: null, isAuthenticated: false, isLoading: false } as IAuthState;
+    const handler = createAuthStateHandler(
+      () => state,
+      updates => {
+        state = { ...state, ...updates };
+      }
+    );
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    mocks.fetchCurrentUser
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveFirst = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveSecond = resolve;
+        })
+      );
+    const first = session();
+    const second = {
+      ...first,
+      access_token: 'second-token',
+      user: { ...first.user, id: 'user-2', email: 'second@example.com' },
+    };
+    await handler('INITIAL_SESSION', first);
+    await handler('TOKEN_REFRESHED', first);
+    await handler('SIGNED_IN', second);
+    expect(mocks.fetchCurrentUser.mock.calls.map(([token]) => token)).toEqual([
+      'access-token',
+      'second-token',
+    ]);
+    resolveFirst({ userId: 'user-1', profile: { role: 'admin' } });
+    await Promise.resolve();
+    expect(state.user).toMatchObject({ email: second.user.email, role: 'user' });
+    await handler('SIGNED_OUT', null);
+    resolveSecond({ userId: 'user-2', profile: { role: 'admin' } });
+    await Promise.resolve();
+    expect(state.user).toBeNull();
   });
 
   it('rejects password sign-in when terminal account setup cannot be reached', async () => {

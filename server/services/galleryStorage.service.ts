@@ -37,12 +37,6 @@ import type { ProcessingMode } from '@shared/config/subscription.types';
  */
 const SIGNED_URL_EXPIRES_IN = 3600;
 
-/**
- * Legacy Supabase Storage bucket. Gallery rows with `storage_backend = 'supabase'`
- * still read their original object here until the operator marks them migrated.
- */
-const LEGACY_GALLERY_BUCKET = 'saved-images';
-
 type GalleryImageMimeType = (typeof GALLERY_STORAGE_CONFIG.allowedMimeTypes)[number];
 
 interface IPreparedGalleryImage {
@@ -352,10 +346,7 @@ export async function listImages(
   // not make the whole gallery unavailable, so each row is signed independently
   // and dropped on failure.
   //
-  // Only R2 rows use the expiry registry archive map: an image whose registry row
-  // is currently `deleting` is served from its immutable archive, so a crash
-  // mid-expiry never yields an unreadable DB reference. Legacy Supabase rows sign
-  // directly and never trigger a registry query.
+  // A deleting R2 image is served from its verified archive until expiry completes.
   const objectKeys = await resolveGalleryObjectKeys(
     userId,
     images
@@ -422,18 +413,7 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
     throw new Error('Image not found or you do not have permission to delete it');
   }
 
-  if (image.storage_backend === 'supabase') {
-    // The SQL delete journals the native row atomically; source bytes remain until gated purge.
-    const { data: deleted, error } = await supabaseAdmin.rpc('delete_legacy_gallery_image', {
-      p_user_id: userId,
-      p_image_id: imageId,
-      p_storage_path: image.storage_path,
-    });
-    if (error) throw new Error(`Failed to delete legacy image record: ${error.message}`);
-    if (deleted !== true) throw new Error('Image changed before deletion; please retry');
-    return true;
-  }
-  if (image.storage_backend !== 'r2') throw new Error('Unknown gallery storage backend');
+  if (image.storage_backend !== 'r2') throw new Error('Unsupported gallery storage backend');
 
   const key = buildSavedKey(image.storage_path);
   await deleteObject(R2_PRIVATE_BUCKET, key);
@@ -522,33 +502,15 @@ async function generateSignedUrl(storagePath: string): Promise<string> {
   return presignGet(R2_PRIVATE_BUCKET, buildSavedKey(storagePath), SIGNED_URL_EXPIRES_IN);
 }
 
-/**
- * Sign a read URL for one owned gallery row using its storage backend.
- *
- * R2 rows use the recovery archive map. Legacy rows sign their original Supabase
- * object. An absent or unknown backend fails closed: the caller never guesses a
- * source and never serves a possibly deleted object.
- */
 async function signGalleryReadUrl(
   image: IGalleryImage,
   objectKeys: Map<string, string>
 ): Promise<string> {
-  if (image.storage_backend === 'r2') {
-    const objectKey = objectKeys.get(image.id) ?? buildSavedKey(image.storage_path);
-    return presignGet(R2_PRIVATE_BUCKET, objectKey, SIGNED_URL_EXPIRES_IN);
+  if (image.storage_backend !== 'r2') {
+    throw new Error(`Unsupported gallery storage backend: ${String(image.storage_backend)}`);
   }
-
-  if (image.storage_backend === 'supabase') {
-    const { data, error } = await supabaseAdmin.storage
-      .from(LEGACY_GALLERY_BUCKET)
-      .createSignedUrl(image.storage_path, SIGNED_URL_EXPIRES_IN);
-    if (error || !data?.signedUrl) {
-      throw new Error(`Failed to sign legacy gallery image: ${error?.message ?? 'no signed URL'}`);
-    }
-    return data.signedUrl;
-  }
-
-  throw new Error(`Unknown gallery storage backend: ${String(image.storage_backend)}`);
+  const objectKey = objectKeys.get(image.id) ?? buildSavedKey(image.storage_path);
+  return presignGet(R2_PRIVATE_BUCKET, objectKey, SIGNED_URL_EXPIRES_IN);
 }
 
 function generateThumbnailUrl(imageId: string): string {

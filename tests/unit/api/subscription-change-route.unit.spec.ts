@@ -70,10 +70,8 @@ vi.mock('@shared/config/stripe', () => ({
   }),
 }));
 
-import {
-  POST,
-  postRetentionSubscriptionChange,
-} from '../../../app/api/subscription/change/route';
+import { POST } from '../../../app/api/subscription/change/route';
+import { postRetentionSubscriptionChange } from '../../../app/api/subscription/change/handler';
 import { stripe } from '@server/stripe';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
