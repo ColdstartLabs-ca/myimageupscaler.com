@@ -1,4 +1,5 @@
 import { fetchCurrentUser } from '@/client/utils/current-user';
+import { clientEnv } from '@shared/config/env';
 import type { ICurrentUserResponse } from '@shared/types/current-user';
 import type {
   ICheckoutSessionRequest,
@@ -24,7 +25,10 @@ async function getCurrentBillingAccount(): Promise<ICurrentUserResponse | null> 
       data: { session },
     } = await supabase.auth.getSession();
     const userId = session?.user?.id;
-    if (!session?.access_token || !userId) return null;
+    if (!session?.access_token || !userId) {
+      if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') return null;
+      return await fetchCurrentUser();
+    }
 
     const account = await fetchCurrentUser(session.access_token);
     if (
@@ -542,16 +546,14 @@ export class StripeService {
       data: { session },
     } = await supabase.auth.getSession();
 
-    if (!session?.access_token) {
+    const accessToken = session?.access_token;
+    if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
       throw new Error('User not authenticated');
     }
 
     const response = await fetch(`/api/credits/history?limit=${limit}&offset=${offset}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      cache: 'no-store',
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     });
 
     if (!response.ok) {

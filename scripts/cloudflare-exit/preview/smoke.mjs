@@ -170,6 +170,66 @@ try {
   assert.equal((await page.request.get(origin + '/api/me')).status(), 401);
   assert.equal((await fetchPreview('/api/me', { headers: { cookie: recoverCookie } })).status, 401);
   assert.equal((await fetchPreview(image, nativeOnly)).status, 401);
+  const billingOwner = await signIn('preview-output@example.test');
+  const billingContext = await browser.newContext();
+  try {
+    const bridge = await billingContext.request.post(origin + '/api/auth/bridge', {
+      headers: { ...auth(billingOwner), origin },
+      data: {},
+    });
+    assert.equal(bridge.status(), 204);
+    assert.ok(
+      !(await billingContext.cookies()).some(cookie => /sb-.*-auth-token/.test(cookie.name))
+    );
+    const history = '/api/credits/history';
+    assert.equal(
+      (await fetchPreview(history, { headers: { 'X-User-Id': billingOwner.user.id } })).status,
+      401
+    );
+    const bearerHistory = await fetchPreview(history, { headers: auth(billingOwner) });
+    assert.equal(bearerHistory.status, 200);
+    const expected = (await bearerHistory.json()).data;
+    assert.ok(expected.pagination.total >= 2);
+    assert.ok(expected.transactions.every(row => row.user_id === billingOwner.user.id));
+    for (const offset of [0, 1]) {
+      const response = await billingContext.request.get(
+        origin + history + '?limit=1&offset=' + offset,
+        {
+          headers: { 'X-User-Id': other.user.id },
+        }
+      );
+      assert.equal(response.status(), 200);
+      assert.equal(response.headers()['cache-control'], 'private, no-store');
+      const { data } = await response.json();
+      assert.deepEqual(data, {
+        transactions: expected.transactions.slice(offset, offset + 1),
+        pagination: { limit: 1, offset, total: expected.pagination.total },
+      });
+    }
+    const otherHistory = await fetchPreview(history, {
+      headers: { ...auth(other), 'X-User-Id': billingOwner.user.id },
+    });
+    assert.equal(otherHistory.status, 200);
+    assert.ok(
+      (await otherHistory.json()).data.transactions.every(row => row.user_id === other.user.id)
+    );
+
+    const billingPage = await billingContext.newPage();
+    const historyResponse = billingPage.waitForResponse(
+      response => new URL(response.url()).pathname === history && response.status() === 200
+    );
+    await billingPage.goto(origin + '/dashboard/billing');
+    assert.equal((await (await historyResponse).request().allHeaders()).authorization, undefined);
+    await billingPage
+      .getByText('Preview fixture', { exact: true })
+      .first()
+      .waitFor({ state: 'visible' });
+    console.log(
+      JSON.stringify({ billingOwner: billingOwner.user.id, historyRows: expected.pagination.total })
+    );
+  } finally {
+    await billingContext.close();
+  }
   console.log('Preview browser bridge, sign-out, account isolation and R2 object bytes passed.');
 } finally {
   await browser.close();

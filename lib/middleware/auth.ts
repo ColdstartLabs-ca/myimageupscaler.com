@@ -58,7 +58,8 @@ export async function verifyApiAuth(
 ): Promise<{ user: { id: string; email?: string } } | { error: NextResponse }> {
   const authHeader = req.headers.get('Authorization');
   const pathname = req.nextUrl.pathname;
-  const nativeRead = req.method === 'GET' && ['/api/me', '/api/upscale'].includes(pathname);
+  const nativeRead =
+    req.method === 'GET' && ['/api/me', '/api/upscale', '/api/credits/history'].includes(pathname);
   const nativeMutation =
     req.method === 'POST' &&
     ['/api/upscale', '/api/upscale/output', '/api/upscale/upload'].includes(pathname);

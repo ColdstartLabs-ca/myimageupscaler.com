@@ -1,7 +1,7 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 interface IAccountStatement {
-  bind(userId: string): IAccountStatement;
+  bind(...values: (string | number)[]): IAccountStatement;
 }
 
 export interface IAccountDatabase {
