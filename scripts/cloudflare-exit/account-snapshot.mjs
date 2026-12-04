@@ -111,6 +111,18 @@ const tables = {
       created_at: timestamp,
     },
   },
+  gallery_expiry_notices: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      user_id: uuid,
+      activity_anchor: timestamp,
+      queue_id: uuid.nullable(),
+      warning_sent_at: timestamp.nullable(),
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  },
   gallery_expiry_backups: {
     cursorType: 'uuid',
     key: 'image_id',
