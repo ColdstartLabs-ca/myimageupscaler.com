@@ -383,6 +383,116 @@ test('native email accounts support recovery and confirmed registration', async 
     });
     assert.equal(oldLegacy.status, 401);
 
+    await testContext.test(
+      'password change upgrades a bridged credential and preserves only its active cookie',
+      async () => {
+        const owner = crypto.randomUUID();
+        const bridgeEmail = 'native-change@example.test';
+        const account = crypto.randomUUID();
+        const legacyHash = await hash(original, 10);
+        await db.batch([
+          db
+            .prepare('INSERT INTO "user" VALUES (?, ?, ?, 1, NULL, ?, ?)')
+            .bind(owner, 'Preview change', bridgeEmail, now, now),
+          db
+            .prepare(
+              "INSERT INTO account (id, userId, accountId, providerId, password, createdAt, updatedAt) VALUES (?, ?, ?, 'credential', ?, ?, ?)"
+            )
+            .bind(account, owner, owner, legacyHash, now, now),
+        ]);
+        const bridge = (legacySessionId: string) =>
+          auth.api.bridgeLegacySession({
+            asResponse: true,
+            body: { userId: owner, email: bridgeEmail, legacySessionId },
+            headers: new Headers(),
+          });
+        const [first, second] = await Promise.all([
+          bridge(crypto.randomUUID()),
+          bridge(crypto.randomUUID()),
+        ]);
+        assert.equal(first.status, 204);
+        assert.equal(second.status, 204);
+        const current = first.headers.getSetCookie()[0]?.split(';')[0];
+        const other = second.headers.getSetCookie()[0]?.split(';')[0];
+        assert.ok(current && other && current !== other);
+        const change = (
+          cookie: string,
+          ip: string,
+          currentPassword: string,
+          newPassword: string,
+          source = origin
+        ) =>
+          auth.handler(
+            new Request(origin + '/api/auth/password/change', {
+              method: 'POST',
+              headers: {
+                origin: source,
+                cookie,
+                'content-type': 'application/json',
+                'cf-connecting-ip': ip,
+              },
+              body: JSON.stringify({ currentPassword, newPassword }),
+            })
+          );
+        assert.equal((await change('', '192.0.2.20', original, replacement)).status, 401);
+        assert.equal(
+          (
+            await change(
+              current,
+              '192.0.2.21',
+              original,
+              replacement,
+              'https://foreign.example.test'
+            )
+          ).status,
+          403
+        );
+        assert.equal(
+          (await change(current, '192.0.2.22', 'bad-password', replacement)).status,
+          401
+        );
+        assert.equal(
+          await db
+            .prepare('SELECT password FROM account WHERE id=?')
+            .bind(account)
+            .first('password'),
+          legacyHash
+        );
+
+        const candidates = [replacement, replacement + '-other'];
+        const changes = await Promise.all(
+          candidates.map((password, index) =>
+            change(current, '192.0.2.' + (23 + index), original, password)
+          )
+        );
+        const winner = changes.findIndex(response => response.ok);
+        assert.notEqual(winner, -1);
+        assert.equal(changes.filter(response => response.ok).length, 1);
+        assert.deepEqual(await changes[winner].json(), { success: true });
+        assert.equal(
+          (await auth.api.getSession({ headers: new Headers({ cookie: current }) }))?.user.id,
+          owner
+        );
+        assert.equal(await auth.api.getSession({ headers: new Headers({ cookie: other }) }), null);
+        assert.equal((await bridge(crypto.randomUUID())).status, 401);
+        assert.equal(
+          (await post('sign-in/email', { email: bridgeEmail, password: original }, '192.0.2.26'))
+            .status,
+          401
+        );
+        assert.equal(
+          (
+            await post(
+              'sign-in/email',
+              { email: bridgeEmail, password: candidates[winner] },
+              '192.0.2.27'
+            )
+          ).status,
+          200
+        );
+      }
+    );
+
     await testContext.test('registration cannot sign in before verified provisioning', async () => {
       const confirmations: string[] = [];
       const provisioned: string[] = [];

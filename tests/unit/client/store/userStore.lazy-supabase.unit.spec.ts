@@ -106,6 +106,40 @@ describe('userStore lazy supabase init', () => {
     expect(createClientMock).not.toHaveBeenCalled();
   });
 
+  it('changes a native password through the application without initializing Supabase', async () => {
+    window.history.pushState({}, '', '/dashboard');
+    vi.doMock('@shared/config/env', async importOriginal => {
+      const actual = await importOriginal<typeof import('@shared/config/env')>();
+      return {
+        ...actual,
+        clientEnv: { ...actual.clientEnv, ENABLE_NATIVE_SESSION_BRIDGE: 'true' },
+      };
+    });
+    mocks.fetchCurrentUser.mockResolvedValue({
+      userId: 'native-user',
+      email: 'native@example.test',
+      profile: { role: 'user' },
+      subscription: null,
+    });
+    const { useUserStore } = await importStore();
+    await flushDynamicImports();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ success: true }));
+    try {
+      await useUserStore.getState().changePassword('old-password', 'new-password');
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/auth/password/change',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(useUserStore.getState().isAuthenticated).toBe(true);
+      expect(createClientMock).not.toHaveBeenCalled();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   describe('shouldInitSupabaseEagerly', () => {
     it('is false for an anonymous visitor with no cookie, cache or auth params', async () => {
       const { shouldInitSupabaseEagerly } = await importStore();

@@ -14,7 +14,11 @@ async function handle(request: Request): Promise<Response> {
   const bridge = request.method === 'POST' && path === '/api/auth/bridge';
   const recoveryRoute =
     request.method === 'POST' &&
-    ['/api/auth/request-password-reset', '/api/auth/reset-password'].includes(path);
+    [
+      '/api/auth/request-password-reset',
+      '/api/auth/reset-password',
+      '/api/auth/password/change',
+    ].includes(path);
   const registrationRoute =
     request.method === 'POST' &&
     ['/api/auth/sign-up/email', '/api/auth/verify-email'].includes(path);

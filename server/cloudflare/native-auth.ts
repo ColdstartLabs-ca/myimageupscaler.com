@@ -20,9 +20,108 @@ const signInEmail = z.string().email().max(254);
 const activeBlock = `SELECT 1 FROM legacy_identity_blocks
   WHERE user_id = ? AND (deleted = 1 OR julianday(banned_until) > julianday('now'))`;
 
-const legacySessionBridge = (database: NativeAuthDatabase, protectNativePasswords: boolean) => ({
-  id: 'legacy-session-bridge',
+const nativeCutoverAuth = (
+  database: NativeAuthDatabase,
+  origin: string,
+  protectNativePasswords: boolean
+) => ({
+  id: 'native-cutover-auth',
   endpoints: {
+    changeNativePassword: createAuthEndpoint(
+      '/password/change',
+      {
+        method: 'POST',
+        body: z.object({ currentPassword: z.string().min(1), newPassword: z.string() }),
+      },
+      async ctx => {
+        if (!protectNativePasswords) throw new APIError('NOT_FOUND');
+        if (ctx.request?.headers.get('origin') !== origin) {
+          throw new APIError('FORBIDDEN', { message: 'Invalid password change origin' });
+        }
+        const active = await getSessionFromCtx(ctx, {
+          disableCookieCache: true,
+          disableRefresh: true,
+        });
+        if (!active?.user.emailVerified) throw new APIError('UNAUTHORIZED');
+        const { currentPassword, newPassword } = ctx.body;
+        const { minPasswordLength, maxPasswordLength } = ctx.context.password.config;
+        if (
+          currentPassword.length > maxPasswordLength ||
+          newPassword.length < minPasswordLength ||
+          newPassword.length > maxPasswordLength
+        ) {
+          throw new APIError('BAD_REQUEST', { message: 'Invalid password length' });
+        }
+        const userId = active.user.id;
+        const {
+          results: [credential],
+        } = await database
+          .prepare(
+            `SELECT id, password FROM account WHERE userId = ? AND providerId = 'credential'
+             AND accountId = ? AND password IS NOT NULL AND NOT EXISTS (${activeBlock})`
+          )
+          .bind(userId, userId, userId)
+          .all<{ id: string; password: string }>();
+        if (
+          !credential ||
+          !(legacyBcrypt.test(credential.password)
+            ? await compare(currentPassword, credential.password)
+            : await ctx.context.password.verify({
+                hash: credential.password,
+                password: currentPassword,
+              }))
+        ) {
+          throw new APIError('UNAUTHORIZED', { message: 'Invalid current password' });
+        }
+        const replacement = await ctx.context.password.hash(newPassword);
+        const timestamp = new Date().toISOString();
+        const fromSameChange = 'EXISTS (SELECT 1 FROM account WHERE id = ? AND password = ?)';
+        const [updated] = await database.batch([
+          database
+            .prepare(
+              `UPDATE account SET password = ?, updatedAt = ? WHERE id = ? AND password = ?
+             AND EXISTS (
+               SELECT 1 FROM session s JOIN "user" u ON u.id = s.userId
+               WHERE s.id = ? AND u.id = ? AND u.emailVerified = 1
+                 AND julianday(s.expiresAt) > julianday(?)
+             ) AND NOT EXISTS (${activeBlock})
+             RETURNING id`
+            )
+            .bind(
+              replacement,
+              timestamp,
+              credential.id,
+              credential.password,
+              active.session.id,
+              userId,
+              timestamp,
+              userId
+            ),
+          database
+            .prepare(
+              `UPDATE session SET legacySessionId = NULL WHERE id = ? AND userId = ? AND ${fromSameChange}`
+            )
+            .bind(active.session.id, userId, credential.id, replacement),
+          database
+            .prepare(
+              `INSERT INTO native_password_authority (user_id, switched_at) SELECT ?, ?
+             WHERE ${fromSameChange} ON CONFLICT(user_id) DO NOTHING`
+            )
+            .bind(userId, timestamp, credential.id, replacement),
+          database
+            .prepare(`DELETE FROM session WHERE userId = ? AND id <> ? AND ${fromSameChange}`)
+            .bind(userId, active.session.id, credential.id, replacement),
+          database
+            .prepare(
+              `DELETE FROM verification WHERE value = ? AND identifier LIKE 'reset-password:%' AND ${fromSameChange}`
+            )
+            .bind(userId, credential.id, replacement),
+        ]);
+        if (!updated.results.length)
+          throw new APIError('CONFLICT', { message: 'Password change interrupted' });
+        return ctx.json({ success: true });
+      }
+    ),
     bridgeLegacySession: createAuthEndpoint.serverOnly(
       {
         method: 'POST',
@@ -89,7 +188,7 @@ const legacySessionBridge = (database: NativeAuthDatabase, protectNativePassword
     ),
   },
 });
-type NativeAuthOptions = BetterAuthOptions & { plugins: [ReturnType<typeof legacySessionBridge>] };
+type NativeAuthOptions = BetterAuthOptions & { plugins: [ReturnType<typeof nativeCutoverAuth>] };
 
 interface IAuthEmailDelivery {
   send(user: { id: string; email: string; name: string }, url: string): Promise<void>;
@@ -112,7 +211,7 @@ export function createNativeAuth(
     database,
     secret,
     baseURL: origin,
-    plugins: [legacySessionBridge(database, Boolean(recovery))],
+    plugins: [nativeCutoverAuth(database, origin, Boolean(recovery))],
     session: {
       additionalFields: {
         legacySessionId: { type: 'string', required: false, input: false, returned: false },
@@ -160,7 +259,11 @@ export function createNativeAuth(
         },
       },
     }),
-    rateLimit: { enabled: true, storage: 'database' },
+    rateLimit: {
+      enabled: true,
+      storage: 'database',
+      customRules: { '/password/change': { window: 60, max: 5 } },
+    },
     advanced: {
       database: { generateId: () => crypto.randomUUID() },
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },

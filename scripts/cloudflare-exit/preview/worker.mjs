@@ -425,6 +425,7 @@ export default {
           '/api/auth/bridge',
           '/api/auth/request-password-reset',
           '/api/auth/reset-password',
+          '/api/auth/password/change',
           '/api/auth/verify-email',
         ].includes(path) &&
         request.method === 'POST'

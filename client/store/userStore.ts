@@ -114,6 +114,7 @@ interface IUserSession {
 }
 
 let activeSession: IUserSession | null = null;
+let retiringLegacyPasswordSession = false;
 let activeFetch: { session: IUserSession; promise: Promise<void> } | null = null;
 let authGeneration = 0;
 
@@ -392,6 +393,29 @@ export const useUserStore = create<IUserState>((set, get) => ({
       throw new Error('No authenticated user found');
     }
 
+    if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true') {
+      const previous = activeSession;
+      const response = await fetch('/api/auth/password/change', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      if (response.ok) {
+        if (previous?.accessToken && activeSession === previous) {
+          const legacy = await getSupabase();
+          retiringLegacyPasswordSession = true;
+          try {
+            await legacy.auth.signOut({ scope: 'local' });
+          } finally {
+            retiringLegacyPasswordSession = false;
+          }
+        }
+        if (activeSession === previous) await restoreDashboardNativeSession(true);
+        return;
+      }
+      if (response.status !== 404) throw new Error('Password change failed');
+    }
+
     const supabase = await getSupabase();
 
     // Verify current password
@@ -467,6 +491,7 @@ function registerAuthListener(client: SupabaseClient): void {
   client.auth.onAuthStateChange(async (event: AuthChangeEvent, session: Session | null) => {
     const store = useUserStore.getState();
 
+    if (event === 'SIGNED_OUT' && retiringLegacyPasswordSession) return;
     if (event === 'SIGNED_OUT' || !session) {
       if (event === 'INITIAL_SESSION' && activeSession && !activeSession.accessToken) return;
       store.reset();
