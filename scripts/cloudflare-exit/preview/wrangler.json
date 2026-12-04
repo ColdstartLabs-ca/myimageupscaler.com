@@ -1,0 +1,63 @@
+{
+  "compatibility_date": "2024-12-30",
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NEXT_CACHE_DO_QUEUE",
+        "class_name": "DOQueueHandler"
+      },
+      {
+        "name": "NEXT_TAG_CACHE_DO_SHARDED",
+        "class_name": "DOShardedTagCache"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DOQueueHandler"]
+    },
+    {
+      "tag": "v2-tag-cache",
+      "new_sqlite_classes": ["DOShardedTagCache"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "name": "miu-supabase-exit-preview",
+  "main": "worker.mjs",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../../../.open-next/assets"
+  },
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "miu-supabase-exit-preview"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "NEXT_INC_CACHE_R2_BUCKET",
+      "bucket_name": "miu-supabase-exit-preview"
+    },
+    {
+      "binding": "PREVIEW_R2",
+      "bucket_name": "miu-supabase-exit-preview"
+    }
+  ],
+  "vars": {
+    "NEXT_PUBLIC_BASE_URL": "https://miu-supabase-exit-preview.jfurtado141.workers.dev",
+    "NEXT_PUBLIC_SUPABASE_URL": "https://miu-supabase-exit-preview.jfurtado141.workers.dev/__preview/supabase",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY": "preview-fixture-public-key",
+    "SUPABASE_SERVICE_ROLE_KEY": "preview-fixture-service-key",
+    "ENV": "production",
+    "CLOUDFLARE_ACCOUNT_ID": "miu-supabase-exit-fixtures",
+    "R2_ACCESS_KEY_ID": "preview-fixture-access-key",
+    "R2_SECRET_ACCESS_KEY": "preview-fixture-secret-key"
+  }
+}

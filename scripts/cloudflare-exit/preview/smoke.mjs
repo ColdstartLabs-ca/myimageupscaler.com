@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+
+const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
+const email = 'preview@example.test';
+const password = 'PreviewOnly2026!';
+const image = '/api/gallery/thumb/aaaabbbb-cccc-4ddd-8eee-ffffffffffff';
+
+const fetchPreview = (path, options = {}) =>
+  fetch(origin + path, { ...options, signal: AbortSignal.timeout(25_000) });
+const auth = session => ({ authorization: 'Bearer ' + session.access_token });
+
+async function signIn(address) {
+  const response = await fetchPreview('/__preview/supabase/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: address, password }),
+  });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+const [owner, other] = await Promise.all([signIn(email), signIn('preview-alt@example.test')]);
+const [homepage, unauthorized, ownAccount, forged, ownImage, foreignImage] = await Promise.all([
+  fetchPreview('/'),
+  fetchPreview('/api/me'),
+  fetchPreview('/api/me', { headers: auth(owner) }),
+  fetchPreview('/api/me', { headers: { ...auth(owner), 'X-User-Id': other.user.id } }),
+  fetchPreview(image, { headers: auth(owner) }),
+  fetchPreview(image, { headers: auth(other) }),
+]);
+assert.equal(homepage.status, 200);
+assert.equal(homepage.headers.get('x-robots-tag'), 'noindex, nofollow');
+assert.equal(unauthorized.status, 401);
+assert.equal(ownAccount.status, 200);
+assert.equal((await ownAccount.json()).userId, owner.user.id);
+assert.equal(forged.status, 200);
+assert.equal((await forged.json()).userId, owner.user.id);
+assert.equal(ownImage.status, 200);
+assert.equal(ownImage.headers.get('content-type'), 'image/webp');
+assert.equal(ownImage.headers.get('cache-control'), 'private, no-store');
+assert.deepEqual(
+  Buffer.from(await ownImage.arrayBuffer()),
+  await readFile(new URL('../../../public/before-after/women-after.webp', import.meta.url))
+);
+assert.equal(foreignImage.status, 403);
+
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage();
+  const directReads = [];
+  const errors = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.includes('/rest/v1/')) directReads.push(request.url());
+  });
+  page.on('pageerror', error => errors.push(error.message));
+
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  await page
+    .getByRole('button', { name: /^sign in$/i })
+    .filter({ visible: true })
+    .first()
+    .click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('input[type=email]').fill(email);
+  await dialog.locator('input[type=password]').fill(password);
+  const accountRead = page.waitForResponse(
+    response => new URL(response.url()).pathname === '/api/me' && response.status() === 200
+  );
+  await dialog.getByRole('button', { name: /^sign in$/i }).click();
+  const { profile } = await (await accountRead).json();
+  assert.equal(profile.subscription_credits_balance + profile.purchased_credits_balance, 65);
+  await page.waitForURL('**/dashboard');
+  assert.deepEqual(directReads, []);
+  assert.deepEqual(errors, []);
+  console.log('Preview browser sign-in, account isolation and R2 object bytes passed.');
+} finally {
+  await browser.close();
+}
