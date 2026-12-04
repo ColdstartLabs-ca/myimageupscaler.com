@@ -438,6 +438,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - **Business plan renewals grant 0 credits (owner decision):** `business` has `maxRollover: 0` and `creditsExpiration.mode: 'never'`, so every renewal adds `min(balance + 5000, 0) - balance = 0`. The live Supabase path does the same today, so the migration keeps it. Checkout now grants the full first month on both paths. Changing renewals (for example `end_of_cycle` expiry) is a pricing decision for João, not a migration fix.
 
+Accepted limit (2026-12-04): `CreditAuthority.importLegacyProviderState` (from `39d5eaf6`) passes its Miniflare test, but no cutover step calls it, so provider circuit state is not imported. A circuit opens for 300 s after 5 failures or one billing failure, so a circuit open at cutover starts closed and reopens after 1 to 5 failed (refunded) upscales. Add a cutover call only if that cost matters.
+
 ## Gemini gate round 1 (2026-12-04)
 
 `agy` Gemini 4 Neon High rejected head `9bea2a3d` with 20 claimed blockers. Each was checked against the code and the legacy Supabase behavior:
