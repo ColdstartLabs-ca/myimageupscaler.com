@@ -1326,6 +1326,7 @@ export default {
           '/api/auth/sign-in/social',
           '/api/auth/sign-out',
           '/api/auth/bridge',
+          '/api/auth/legacy-exchange',
           '/api/auth/request-password-reset',
           '/api/auth/reset-password',
           '/api/auth/password/change',
