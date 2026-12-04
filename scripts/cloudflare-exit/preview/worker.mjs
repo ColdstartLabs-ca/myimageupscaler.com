@@ -26,6 +26,7 @@ const fixtureInput =
 const fixtureOutput = `https://${fixtureDelivery}/synthetic.webp`;
 const resetMailKey = 'preview-mail/password-reset';
 const previewRegistrationEmail = /^preview-native-[a-f0-9-]{36}@example\.test$/;
+const previewAdminCreditTarget = '68333333-3333-4333-8333-333333333333';
 const previewBlogSlug = /^preview-worker-blog-[a-f0-9-]{36}$/;
 
 function replicateFixture(request, url) {
@@ -559,6 +560,15 @@ export default {
         (path === '/api/email/preferences' && request.method === 'PATCH')
       ) {
         response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/admin/credits/adjust' && request.method === 'POST') {
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response =
+          body?.userId === previewAdminCreditTarget
+            ? await application.fetch(request, env, ctx)
+            : new Response(null, { status: 400 });
       } else if (path === '/api/blog/posts' && request.method === 'POST') {
         const draft = await request
           .clone()

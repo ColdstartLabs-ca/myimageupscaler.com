@@ -26,10 +26,12 @@ export async function adminFetch<T = unknown>(
 ): Promise<T> {
   const accessToken = await getAccessToken();
 
-  const nativeRead =
-    (!options.method || options.method === 'GET') &&
-    clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true';
-  if (!accessToken && !nativeRead) {
+  const nativeAccess =
+    clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true' &&
+    (!options.method ||
+      options.method === 'GET' ||
+      (options.method === 'POST' && url === '/api/admin/credits/adjust'));
+  if (!accessToken && !nativeAccess) {
     throw new Error('Authentication required. Please log in again.');
   }
 

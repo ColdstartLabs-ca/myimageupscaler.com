@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 
 const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
@@ -49,14 +50,20 @@ assert.deepEqual(
   stats
 );
 
-const list = await request('/api/admin/users?limit=20&search=preview-signup', {
-  headers: { cookie: admin.cookie },
-});
-assert.equal(list.status, 200);
-const { users, total } = (await list.json()).data;
-assert.equal(total, stats.totalUsers);
+const matchingProfiles = [];
+for (let page = 1; page <= Math.ceil(stats.totalUsers / 100); page++) {
+  const list = await request('/api/admin/users?limit=100&search=preview-signup&page=' + page, {
+    headers: { cookie: admin.cookie },
+  });
+  assert.equal(list.status, 200);
+  const { users, total } = (await list.json()).data;
+  assert.equal(total, stats.totalUsers);
+  matchingProfiles.push(...users);
+}
 assert.ok(
-  users.some(profile => profile.id === standard.user.id && profile.email === standard.user.email)
+  matchingProfiles.some(
+    profile => profile.id === standard.user.id && profile.email === standard.user.email
+  )
 );
 const detail = await request('/api/admin/users/' + standard.user.id, {
   headers: { cookie: admin.cookie },
@@ -92,6 +99,28 @@ const analysis = await paidAnalysis.json();
 assert.equal(analysis.provider, 'fallback');
 assert.ok(analysis.recommendation.model);
 
+const adjustmentPath = '/api/admin/credits/adjust';
+const adjustmentUser = '68333333-3333-4333-8333-333333333333';
+const adjustmentDetail = '/api/admin/users/' + adjustmentUser;
+const reason = 'Preview credit adjustment ' + randomUUID();
+const adjust = (newBalance, expectedBalance, headers = {}, userId = adjustmentUser) =>
+  request(adjustmentPath, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ userId, newBalance, expectedBalance, reason }),
+  });
+const adminCookie = { cookie: admin.cookie };
+assert.equal((await adjust(15, 12)).status, 401);
+assert.equal(
+  (await adjust(15, 12, { cookie: standard.cookie, 'X-User-Id': admin.user.id })).status,
+  403
+);
+assert.equal(
+  (await adjust(15, 12, { ...adminCookie, origin: 'https://foreign.example.test' })).status,
+  403
+);
+assert.equal((await adjust(15, 12, adminCookie, standard.user.id)).status, 400);
+
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage();
@@ -103,14 +132,54 @@ try {
   await page.goto(origin + '/dashboard/admin');
   await dashboardStats;
   await page.getByText('Total Users', { exact: true }).waitFor({ state: 'visible' });
+
+  await page.goto(origin + '/dashboard/admin/users/' + adjustmentUser);
+  await page.getByRole('button', { name: 'Adjust Credits', exact: true }).click();
+  const form = page.locator('form').filter({ has: page.getByRole('spinbutton') });
+  await form.getByRole('spinbutton').fill('3');
+  await form.getByRole('textbox').fill(reason);
+  await form.getByText('Current: 12 → New: 15').waitFor({ state: 'visible' });
+  const browserWrite = page.waitForResponse(
+    response =>
+      new URL(response.url()).pathname === adjustmentPath && response.request().method() === 'POST'
+  );
+  await form.getByRole('button', { name: 'Adjust Credits', exact: true }).click();
+  const write = await browserWrite;
+  assert.equal(write.status(), 200);
+  const afterBrowserWrite = await request(adjustmentDetail, { headers: adminCookie });
+  assert.equal(afterBrowserWrite.status, 200);
+  assert.equal((await afterBrowserWrite.json()).data.profile.purchased_credits_balance, 10);
 } finally {
   await browser.close();
 }
+const competing = await Promise.all([adjust(20, 15, adminCookie), adjust(25, 15, adminCookie)]);
+assert.deepEqual(competing.map(response => response.status).sort(), [200, 409]);
+const updatedTotal = competing[0].ok ? 20 : 25;
+assert.equal((await adjust(updatedTotal, 15, adminCookie)).status, 200);
+assert.equal((await adjust(4, updatedTotal, adminCookie)).status, 409);
+assert.equal((await adjust(12, updatedTotal, { authorization: admin.authorization })).status, 200);
+
+const adjusted = await request(adjustmentDetail, { headers: adminCookie });
+assert.equal(adjusted.status, 200);
+const restored = (await adjusted.json()).data;
+assert.equal(restored.profile.subscription_credits_balance, 5);
+assert.equal(restored.profile.purchased_credits_balance, 7);
+const adjustments = restored.recentTransactions.filter(row => row.description?.includes(reason));
+assert.deepEqual(
+  adjustments.map(row => row.amount).sort((a, b) => a - b),
+  [12 - updatedTotal, 3, updatedTotal - 15]
+);
+assert.equal(adjustments.filter(row => row.type === 'bonus').length, 2);
+assert.equal(adjustments.filter(row => row.type === 'clawback').length, 1);
+assert.ok(adjustments.every(row => row.reference_id?.startsWith('admin_' + admin.user.id + '_')));
+
 console.log(
   JSON.stringify({
     stats,
-    matchingUsers: users.length,
+    matchingUsers: matchingProfiles.length,
     analysisProvider: analysis.provider,
     model: analysis.recommendation.model,
+    adminCreditAdjustments: adjustments.length,
+    restoredPools: [5, 7],
   })
 );

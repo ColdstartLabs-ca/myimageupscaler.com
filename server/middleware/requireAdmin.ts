@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { configuredAccountDatabase } from '@server/cloudflare/account-database';
+import {
+  configuredAccountDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 import { verifyApiAuth } from '@/lib/middleware/auth';
 
@@ -16,7 +19,10 @@ export interface IAdminCheckResult {
  *
  * Verifies the request's session or bearer token independently of forwarded headers.
  */
-export async function requireAdmin(req: NextRequest): Promise<IAdminCheckResult> {
+export async function requireAdmin(
+  req: NextRequest,
+  authorizedDatabase?: IAccountDatabase
+): Promise<IAdminCheckResult> {
   const authResult = await verifyApiAuth(req);
   if ('error' in authResult) {
     return {
@@ -37,7 +43,8 @@ export async function requireAdmin(req: NextRequest): Promise<IAdminCheckResult>
 
   let profile: { role: string } | null = null;
   try {
-    const database = req.method === 'GET' ? configuredAccountDatabase() : undefined;
+    const database =
+      authorizedDatabase ?? (req.method === 'GET' ? configuredAccountDatabase() : undefined);
     if (database) {
       const [profiles] = await database.batch([
         database.prepare('SELECT role FROM profiles WHERE id = ?').bind(userId),

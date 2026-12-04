@@ -842,6 +842,68 @@ test('credit grants preserve source references, pool balances and durable projec
       (await call('claimProviderHealthAlert', alertProvider, policy)).should_alert,
       true
     );
+    {
+      const adjustedUser = '68686868-6868-4868-8868-686868686868';
+      await call('importBalances', adjustedUser, 5, 7);
+      const competing = await Promise.all(
+        [20, 25].map(total => call('setAdminCreditBalance', adjustedUser, id, total, 12, 'Fixture'))
+      );
+      assert.deepEqual(competing.map(result => result.outcome).sort(), ['stale', 'updated']);
+      const updatedTotal = competing[0].outcome === 'updated' ? 20 : 25;
+      const replay = await call(
+        'setAdminCreditBalance',
+        adjustedUser,
+        id,
+        updatedTotal,
+        12,
+        'Fixture'
+      );
+      assert.deepEqual(replay, { outcome: 'updated', purchased: updatedTotal - 5 });
+      assert.deepEqual(
+        await call('setAdminCreditBalance', adjustedUser, id, 4, updatedTotal, null),
+        {
+          outcome: 'pool_limit',
+        }
+      );
+      assert.deepEqual(
+        await call('setAdminCreditBalance', adjustedUser, id, 12, updatedTotal, null),
+        {
+          outcome: 'updated',
+          purchased: 7,
+        }
+      );
+      await call('flush');
+      const { results: adjustments } = await sink
+        .prepare(
+          'SELECT amount, type, reference_id, description FROM credit_transactions WHERE user_id = ? ORDER BY amount DESC'
+        )
+        .bind(adjustedUser)
+        .all();
+      assert.deepEqual(
+        adjustments.map(row => [row.amount, row.type]),
+        [
+          [updatedTotal - 12, 'bonus'],
+          [12 - updatedTotal, 'clawback'],
+        ]
+      );
+      assert.ok(
+        adjustments.every(
+          row =>
+            row.reference_id.startsWith('admin_' + id + '_') &&
+            row.description.includes('[Admin: ' + id + ']')
+        )
+      );
+      assert.match(adjustments[0].description, /Fixture/);
+      assert.deepEqual(
+        await sink
+          .prepare(
+            'SELECT subscription, purchased FROM credit_balance_projection WHERE user_id = ?'
+          )
+          .bind(adjustedUser)
+          .first(),
+        { subscription: 5, purchased: 7 }
+      );
+    }
   } finally {
     await runtime.dispose();
   }

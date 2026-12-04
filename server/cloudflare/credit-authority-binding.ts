@@ -1,7 +1,7 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 export function configuredCreditAuthority<T>(
-  feature?: 'CREDIT_PACK_WRITES_ON_DO' | 'BG_REMOVAL_WRITES_ON_DO'
+  feature?: 'CREDIT_PACK_WRITES_ON_DO' | 'BG_REMOVAL_WRITES_ON_DO' | 'ADMIN_CREDIT_WRITES_ON_DO'
 ): { authority: T; env: Record<string, unknown> } | undefined {
   let env;
   try {

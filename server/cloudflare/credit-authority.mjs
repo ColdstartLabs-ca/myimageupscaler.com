@@ -214,6 +214,44 @@ export class CreditAuthority extends DurableObject {
       .run();
   }
 
+  async setAdminCreditBalance(userId, adminId, total, expected, reason) {
+    const validTotal = value => Number.isInteger(value) && value >= 0 && value <= 2 * maxCredits;
+    if (
+      !validUserId(userId) ||
+      !validUserId(adminId) ||
+      !validTotal(total) ||
+      (expected !== null && !validTotal(expected)) ||
+      (reason !== null && (typeof reason !== 'string' || reason.length > 500))
+    ) {
+      throw new Error('Invalid admin credit adjustment');
+    }
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const [account] = this.storage.sql
+        .exec('SELECT subscription, purchased FROM credit_accounts WHERE user_id = ?', userId)
+        .toArray();
+      if (!account) return { outcome: 'not_found' };
+      const current = account.subscription + account.purchased;
+      if (current === total) return { outcome: 'updated', purchased: account.purchased };
+      if (expected !== null && current !== expected) return { outcome: 'stale' };
+      const purchased = total - account.subscription;
+      if (purchased < 0 || purchased > maxCredits) return { outcome: 'pool_limit' };
+
+      const delta = purchased - account.purchased;
+      account.purchased = purchased;
+      const description = `[Admin: ${adminId}] Set balance to ${total}${reason ? ' - ' + reason : ''} (pool: purchased)`;
+      this.#recordCreditChange(
+        account,
+        userId,
+        delta,
+        delta > 0 ? 'bonus' : 'clawback',
+        'admin_' + adminId + '_' + crypto.randomUUID(),
+        description
+      );
+      return { outcome: 'updated', purchased };
+    });
+  }
+
   importSubscriptionReferences(references) {
     if (
       !Array.isArray(references) ||

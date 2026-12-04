@@ -79,6 +79,7 @@
     "SUPABASE_SERVICE_ROLE_KEY": "preview-fixture-service-key",
     "ACCOUNT_READS_ON_D1": "1",
     "ACCOUNT_SETUP_ON_D1": "1",
+    "ADMIN_CREDIT_WRITES_ON_DO": "1",
     "NATIVE_AUTH_RECOVERY_ON_D1": "1",
     "NATIVE_AUTH_SIGNUP_ON_D1": "1",
     "PAYMENT_RECOVERY_ON_D1": "1",

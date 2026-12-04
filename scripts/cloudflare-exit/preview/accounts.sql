@@ -97,3 +97,13 @@ INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
 VALUES ('65333333-3333-4333-8333-333333333333', 'Preview engagement discount',
         'preview-discount@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
 ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO profiles (id, created_at, updated_at)
+VALUES ('68333333-3333-4333-8333-333333333333', '2026-12-04T04:00:00.000Z',
+        '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+VALUES ('68333333-3333-4333-8333-333333333333', 'Preview credit adjustment',
+        'preview-adjustment@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
