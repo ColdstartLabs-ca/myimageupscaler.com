@@ -27,6 +27,7 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '0044_subscription_retention_measurement',
       '0046_subscription_retention_rollout',
       '0053_billing_analytics_events',
+      '0054_browser_fingerprints',
     ]) {
       const schema = await readFile(
         new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
@@ -126,6 +127,14 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       last_success_at: expected,
       updated_at: expected,
     });
+    const fingerprint = { id: randomUUID(), fingerprint_hash: 'synthetic-hash', user_id: id };
+    await importAccountSnapshotPage(db, 'browser_fingerprints', [{ ...fingerprint, created_at: at }]);
+    await importAccountSnapshotPage(db, 'browser_fingerprints', [{ ...fingerprint, created_at: at }]);
+    assert.deepEqual(await db.prepare('SELECT * FROM browser_fingerprints').first(), {
+      ...fingerprint,
+      created_at: expected,
+    });
+
     const billing = {
       event_key: 'purchase_confirmed:pi_fixture:purchase_initial',
       event_name: 'purchase_confirmed',
@@ -368,6 +377,8 @@ test('account snapshot preserves roles and scheduled subscription changes and re
         .first('source'),
       'postgres'
     );
+    await db.prepare('DELETE FROM profiles WHERE id = ?').bind(id).run();
+    assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM browser_fingerprints').first('count'), 0);
   } finally {
     await runtime.dispose();
   }

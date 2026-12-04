@@ -479,6 +479,15 @@ const tables = {
       created_at: timestamp,
     },
   },
+  browser_fingerprints: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      fingerprint_hash: text,
+      user_id: uuid,
+      created_at: timestamp,
+    },
+  },
   free_credit_grants: {
     cursorType: 'uuid',
     shape: {
