@@ -218,7 +218,7 @@ export class CreditAuthority extends DurableObject {
     return subscription + purchased;
   }
 
-  async reconcileLegacyBalances({ previousPosition, position, changes }) {
+  async reconcileLegacyBalances({ previousPosition, position, changes, chunk = 0, chunks = 1 }) {
     const validCredit = value => Number.isInteger(value) && value >= 0 && value <= maxCredits;
     if (
       !Array.isArray(changes) ||
@@ -239,6 +239,7 @@ export class CreditAuthority extends DurableObject {
       previousPosition,
       position,
       changes,
+      { chunk, chunks },
       (sql, { userId, subscription, purchased }) => {
         const [changed] = sql
           .exec(
@@ -264,7 +265,14 @@ export class CreditAuthority extends DurableObject {
     );
   }
 
-  async #reconcileLegacyChanges(table, previousPosition, position, changes, apply) {
+  async #reconcileLegacyChanges(
+    table,
+    previousPosition,
+    position,
+    changes,
+    { chunk, chunks },
+    apply
+  ) {
     const offset = lsn => {
       if (
         typeof lsn !== 'string' ||
@@ -276,19 +284,46 @@ export class CreditAuthority extends DurableObject {
     };
     if (offset(position) <= offset(previousPosition))
       throw new Error('Replication position must advance');
-    const digest = await sha256Hex(JSON.stringify([previousPosition, position, changes]));
+    if (
+      !Number.isInteger(chunks) ||
+      chunks < 1 ||
+      !Number.isInteger(chunk) ||
+      chunk < 0 ||
+      chunk >= chunks
+    )
+      throw new Error('Invalid replication chunk');
+    // A WAL transaction larger than one batch splits into chunks sharing (previousPosition, position).
+    // The checkpoint inside it reads "<previous>#<chunks applied>" and the digest column holds one
+    // 64-character digest per chunk, so any chunk of the latest transaction replays exactly.
+    const digest = await sha256Hex(
+      JSON.stringify(
+        chunks === 1
+          ? [previousPosition, position, changes]
+          : [previousPosition, position, changes, chunk, chunks]
+      )
+    );
     return this.storage.transactionSync(() => {
       const sql = this.storage.sql;
       const [checkpoint] = sql.exec(`SELECT position,digest FROM ${table}`).toArray();
-      if (checkpoint?.position === position && checkpoint.digest === digest) return 'replayed';
-      if ((checkpoint?.position ?? '0/0') !== previousPosition)
+      const [base, applied = '0'] = (checkpoint?.position ?? '0/0').split('#');
+      const stored = checkpoint?.digest ?? '';
+      const at = stored.slice(chunk * 64, (chunk + 1) * 64);
+      if (
+        at === digest &&
+        ((base === position && applied === '0' && stored.length === chunks * 64) ||
+          (base === previousPosition &&
+            Number(applied) > chunk &&
+            stored.length === Number(applied) * 64))
+      )
+        return 'replayed';
+      if (base !== previousPosition || Number(applied) !== chunk)
         throw new Error('Legacy authority checkpoint mismatch');
       for (const row of changes) apply(sql, row);
       sql.exec(
         `INSERT INTO ${table} VALUES (1,?,?) ON CONFLICT(id) DO UPDATE
          SET position=excluded.position,digest=excluded.digest`,
-        position,
-        digest
+        chunk === chunks - 1 ? position : `${previousPosition}#${chunk + 1}`,
+        chunk === 0 ? digest : stored + digest
       );
       return 'applied';
     });
@@ -674,7 +709,7 @@ export class CreditAuthority extends DurableObject {
     return { allowed: !!accepted, current_count: count, batch_limit: limit, reset_at: reset };
   }
 
-  reconcileLegacyBatchUsage({ previousPosition, position, changes }) {
+  reconcileLegacyBatchUsage({ previousPosition, position, changes, chunk = 0, chunks = 1 }) {
     if (
       !Array.isArray(changes) ||
       changes.length > 64 ||
@@ -696,6 +731,7 @@ export class CreditAuthority extends DurableObject {
       previousPosition,
       position,
       changes,
+      { chunk, chunks },
       (sql, { userId, windowStart, count }) => {
         const [owned] = sql
           .exec(

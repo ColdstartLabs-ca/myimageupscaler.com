@@ -39,7 +39,7 @@ import {
   decodeRefreshTokenTransaction,
 } from '../refresh-token-replication.mjs';
 import { normalizeGalleryAuthActivity } from '../gallery-auth-activity.mjs';
-import { snapshotBatches } from '../replication-checkpoint.mjs';
+import { snapshotBatches, transactionBatches } from '../replication-checkpoint.mjs';
 import * as postgres from './postgres-control.ts';
 
 const started = Date.now();
@@ -456,31 +456,37 @@ try {
   // 3. Drain the slot: route each transaction's changes to the sources that own their tables. Each
   // source applies and verifies its D1 checkpoint, replay-checks, and the slot advances last.
   async function drainAll(upto = null) {
-    const { rows } = await database.query(
-      `SELECT lsn::text, data::jsonb FROM pg_logical_slot_peek_changes(
-        $1, $2::pg_lsn, NULL, 'include-lsn', 'true', 'include-timestamp', 'true', 'add-tables', $3)`,
-      [slotName, upto, tableList]
-    );
-    for (const { lsn, data } of rows) {
-      assert.equal(data.nextlsn, lsn);
-      for (const source of sources) {
-        const owned = source.tables.split(',');
-        const change = data.change.filter(item => owned.includes(`${item.schema}.${item.table}`));
-        if (change.length === 0) continue;
-        const changes = source.decode({ ...data, change });
-        const batch = { previousPosition: source.cursor, position: lsn, changes };
-        assert.equal(await source.apply(batch), 'applied', source.name);
-        assert.equal(await checkpoint(source.name), lsn);
-        source.cursor = source.lastApplied = lsn;
-        source.lastBatch = batch;
-        source.transactions++;
-        source.changes += changes.length;
-      }
-      const advanced = await database.query(
-        'SELECT end_lsn::text FROM pg_replication_slot_advance($1, $2::pg_lsn)',
-        [slotName, lsn]
+    // Each peek is bounded; the slot advances after every transaction, so the loop ends when it is empty.
+    for (;;) {
+      const { rows } = await database.query(
+        `SELECT lsn::text, data::jsonb FROM pg_logical_slot_peek_changes(
+        $1, $2::pg_lsn, 1000, 'include-lsn', 'true', 'include-timestamp', 'true', 'add-tables', $3)`,
+        [slotName, upto, tableList]
       );
-      assert.equal(advanced.rows[0].end_lsn, lsn);
+      if (rows.length === 0) return;
+      for (const { lsn, data } of rows) {
+        assert.equal(data.nextlsn, lsn);
+        for (const source of sources) {
+          const owned = source.tables.split(',');
+          const change = data.change.filter(item => owned.includes(`${item.schema}.${item.table}`));
+          if (change.length === 0) continue;
+          const changes = source.decode({ ...data, change });
+          // A transaction can exceed one batch; its chunks share the commit position.
+          for (const batch of transactionBatches(source.cursor, lsn, changes)) {
+            assert.equal(await source.apply(batch), 'applied', source.name);
+            source.lastBatch = batch;
+          }
+          assert.equal(await checkpoint(source.name), lsn);
+          source.cursor = source.lastApplied = lsn;
+          source.transactions++;
+          source.changes += changes.length;
+        }
+        const advanced = await database.query(
+          'SELECT end_lsn::text FROM pg_replication_slot_advance($1, $2::pg_lsn)',
+          [slotName, lsn]
+        );
+        assert.equal(advanced.rows[0].end_lsn, lsn);
+      }
     }
   }
 

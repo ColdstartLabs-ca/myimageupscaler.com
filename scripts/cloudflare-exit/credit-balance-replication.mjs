@@ -32,7 +32,9 @@ export async function applyCreditBalanceBatch(db, authority, batch) {
     .prepare('SELECT position FROM migration_checkpoints WHERE source=?')
     .bind(source)
     .first('position');
-  if (checkpoint !== batch.previousPosition && checkpoint !== batch.position)
+  // A checkpoint inside a chunked transaction reads "<previous>#<chunks applied>".
+  const base = checkpoint?.split('#')[0];
+  if (base !== batch.previousPosition && base !== batch.position)
     throw new Error('Balance projection checkpoint mismatch');
 
   // An unavailable D1 sink leaves an exact DO replay. PostgreSQL retains the WAL until both are current.
