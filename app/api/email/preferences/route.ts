@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { patchEmailPreferences, readEmailPreferences } from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getAuthenticatedUser } from '@server/middleware/getAuthenticatedUser';
 import { updatePreferencesSchema } from '@shared/validation/email.schema';
@@ -8,19 +10,20 @@ import { serverEnv } from '@shared/config/env';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
-    const user = await getAuthenticatedUser(request);
-    if (!user) {
+    const database = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
+    const userId = database
+      ? request.headers.get('x-user-id')
+      : (await getAuthenticatedUser(request))?.id;
+    if (!userId) {
       return NextResponse.json(
         { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
         { status: 401 }
       );
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('email_preferences')
-      .select('*')
-      .eq('user_id', user.id)
-      .single();
+    const { data, error } = database
+      ? { data: await readEmailPreferences(database, userId), error: null }
+      : await supabaseAdmin.from('email_preferences').select('*').eq('user_id', userId).single();
 
     if (error && error.code !== 'PGRST116') {
       throw error;
@@ -46,8 +49,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
 export async function PATCH(request: NextRequest): Promise<NextResponse> {
   try {
-    const user = await getAuthenticatedUser(request);
-    if (!user) {
+    const database = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
+    const userId = database
+      ? request.headers.get('x-user-id')
+      : (await getAuthenticatedUser(request))?.id;
+    if (!userId) {
       return NextResponse.json(
         { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
         { status: 401 }
@@ -71,15 +77,13 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('email_preferences')
-      .upsert({
-        user_id: user.id,
-        ...validated.data,
-        updated_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
+    const { data, error } = database
+      ? { data: await patchEmailPreferences(database, userId, validated.data), error: null }
+      : await supabaseAdmin
+          .from('email_preferences')
+          .upsert({ user_id: userId, ...validated.data, updated_at: new Date().toISOString() })
+          .select()
+          .single();
 
     if (error) throw error;
 
@@ -88,17 +92,15 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
       validated.data.product_updates === false ||
       validated.data.low_credit_alerts === false
     ) {
-      const lifecycleService = getEmailLifecycleService();
-      await lifecycleService.recordLifecycleEvent({
-        userId: user.id,
-        eventType: 'unsubscribed',
-        metadata: {
-          marketing_emails: validated.data.marketing_emails,
-          product_updates: validated.data.product_updates,
-          low_credit_alerts: validated.data.low_credit_alerts,
-        },
-      });
-      await lifecycleService.cancelPendingForUser(user.id, 'email_preference_opt_out');
+      if (!database) {
+        const lifecycleService = getEmailLifecycleService();
+        await lifecycleService.recordLifecycleEvent({
+          userId,
+          eventType: 'unsubscribed',
+          metadata: validated.data,
+        });
+        await lifecycleService.cancelPendingForUser(userId, 'email_preference_opt_out');
+      }
       await trackServerEvent(
         'email_lifecycle_unsubscribed',
         {
@@ -106,7 +108,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
           product_updates: validated.data.product_updates,
           low_credit_alerts: validated.data.low_credit_alerts,
         },
-        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId: user.id }
+        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
       );
     }
 

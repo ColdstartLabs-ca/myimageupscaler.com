@@ -1,4 +1,6 @@
 import { serverEnv } from '@shared/config/env';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { readEmailPreferences } from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getEmailLifecycleService } from '@server/services/email-lifecycle.service';
 import {
@@ -742,6 +744,9 @@ export class RevenueRecoveryService {
   }
 
   private async hasMarketingConsent(userId: string): Promise<boolean> {
+    const database = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
+    if (database) return (await readEmailPreferences(database, userId))?.marketing_emails === true;
+
     const { data, error } = await supabaseAdmin
       .from('email_preferences')
       .select('marketing_emails')

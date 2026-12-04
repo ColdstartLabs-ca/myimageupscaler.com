@@ -80,6 +80,7 @@ export async function verifyApiAuth(
       '/api/me',
       '/api/upscale',
       '/api/credits/history',
+      '/api/email/preferences',
       '/api/gallery',
       '/api/models',
       '/api/admin/stats',
@@ -101,7 +102,8 @@ export async function verifyApiAuth(
         '/api/bg-removal/deduct',
         '/api/analyze-image',
       ].includes(pathname)) ||
-    (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname));
+    (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
+    (req.method === 'PATCH' && pathname === '/api/email/preferences');
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
     try {
       const user = await getRequestNativeUser(req);

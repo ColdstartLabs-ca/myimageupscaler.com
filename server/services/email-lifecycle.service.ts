@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { readLatestConfiguredProcessingJobs } from '@server/cloudflare/processing-jobs';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { readEmailPreferences } from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
@@ -1659,6 +1661,9 @@ export class EmailLifecycleService {
     userId: string,
     preferenceKey: EmailPreferenceKey
   ): Promise<boolean> {
+    const database = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
+    if (database) return (await readEmailPreferences(database, userId))?.[preferenceKey] !== false;
+
     const { data, error } = await supabaseAdmin
       .from('email_preferences')
       .select(preferenceKey)

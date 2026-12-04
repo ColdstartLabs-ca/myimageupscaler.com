@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getPricingRegion, type PricingRegion } from '@shared/config/pricing-regions';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { readEmailPreferencesForUsers } from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 export const RECIPIENT_VALUE_POLICY_VERSION = 'v1' as const;
@@ -785,6 +787,7 @@ export class EmailRecipientValueService {
     ).toISOString();
     const cutoff14 = new Date(Date.now() - INTENT_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
     const boundedSignalLimit = Math.max(rows.length * MAX_RECENT_SIGNALS_PER_USER, 1);
+    const preferenceDatabase = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
 
     const [
       campaignRows,
@@ -809,14 +812,16 @@ export class EmailRecipientValueService {
               .in('id', userIds)
           )
         : Promise.resolve([]),
-      userIds.length
-        ? getRows<IPreferenceSignal>(
-            supabaseAdmin
-              .from('email_preferences')
-              .select('user_id, marketing_emails, product_updates, low_credit_alerts')
-              .in('user_id', userIds)
-          )
-        : Promise.resolve([]),
+      preferenceDatabase
+        ? readEmailPreferencesForUsers(preferenceDatabase, userIds)
+        : userIds.length
+          ? getRows<IPreferenceSignal>(
+              supabaseAdmin
+                .from('email_preferences')
+                .select('user_id, marketing_emails, product_updates, low_credit_alerts')
+                .in('user_id', userIds)
+            )
+          : Promise.resolve([]),
       userIds.length
         ? getRows<IRecoveryIntentSignalRow>(
             supabaseAdmin

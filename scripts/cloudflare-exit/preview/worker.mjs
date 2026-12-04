@@ -361,7 +361,10 @@ export default {
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);
-      } else if (path === '/api/users/setup' && request.method === 'POST') {
+      } else if (
+        (path === '/api/users/setup' && request.method === 'POST') ||
+        (path === '/api/email/preferences' && request.method === 'PATCH')
+      ) {
         response = await application.fetch(request, env, ctx);
       } else if (path.startsWith('/api/') && !['GET', 'HEAD'].includes(request.method)) {
         response = Response.json(

@@ -5,6 +5,11 @@
  * and usage monitoring.
  */
 
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  readEmailPreferences,
+  readMarketingPreferenceByEmail,
+} from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { isDevelopment, isTest, serverEnv } from '@shared/config/env';
 import type { ReactElement } from 'react';
@@ -418,6 +423,12 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
    * Check if should skip marketing emails based on preferences
    */
   protected async checkShouldSkipMarketing(userId?: string, email?: string): Promise<boolean> {
+    const database = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
+    if (database) {
+      if (userId) return (await readEmailPreferences(database, userId))?.marketing_emails === false;
+      return email ? (await readMarketingPreferenceByEmail(database, email)) === false : false;
+    }
+
     // If we have a userId, check preferences directly
     if (userId) {
       const { data, error } = await supabaseAdmin
