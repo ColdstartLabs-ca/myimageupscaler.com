@@ -15,6 +15,8 @@ import {
 } from '@server/cloudflare/account-database';
 import { D1WebhookEvents } from '@server/cloudflare/webhook-events.mjs';
 import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
+import { beginWebhookRecovery } from '@app/api/webhooks/stripe/services/webhook-cutover.service';
+import { processStripeDelivery } from '@app/api/webhooks/stripe/services/webhook-delivery.service';
 import { serverEnv } from '@shared/config/env';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe/config';
@@ -40,8 +42,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const inboxEventId = request.nextUrl.searchParams.get('inboxEventId') ?? undefined;
+  if (inboxEventId !== undefined && !/^evt_[a-zA-Z0-9_-]{1,128}$/.test(inboxEventId))
+    return NextResponse.json({ error: 'Invalid Stripe event ID' }, { status: 400 });
+
   console.log('[CRON] Starting webhook recovery...');
 
+  let recovery: Exclude<Awaited<ReturnType<typeof beginWebhookRecovery>>, 'deferred'>;
   let syncRunId: string | null = null;
   let database: IAccountDatabase | undefined;
   let processed = 0;
@@ -51,10 +58,39 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     // Create sync run record
     database = configuredApplicationDatabase('WEBHOOK_RECOVERY_ON_D1');
+    const started = await beginWebhookRecovery(database ? 'cloudflare' : 'supabase');
+    if (started === 'deferred') return NextResponse.json({ success: true, deferred: true });
+    recovery = started;
+    if (inboxEventId && (!database || !recovery))
+      return NextResponse.json({ error: 'Cutover inbox replay is unavailable' }, { status: 409 });
+
     if (database) {
       syncRunId = await createSyncRun('webhook_recovery', database);
       const receipts = new D1WebhookEvents(database);
-      for (let index = 0; index < 12; index++) {
+      let replayed = 0;
+      let inboxFailures = 0;
+      if (recovery) {
+        for (let index = 0; index < (inboxEventId ? 1 : 12); index++) {
+          try {
+            const delivered = await recovery.inbox.replayOne(
+              async event => {
+                await processStripeDelivery(event, true, receipts);
+                const proof = await receipts.deliveryProof(event.id, event.type);
+                if (!proof) throw new Error('Stripe delivery receipt is still pending');
+                return proof;
+              },
+              { eventId: inboxEventId }
+            );
+            if (!delivered) break;
+            replayed++;
+          } catch (error) {
+            if (inboxEventId) throw error;
+            inboxFailures++;
+            console.error('[CRON] Cutover inbox replay failed:', error);
+          }
+        }
+      }
+      for (let index = 0; !inboxEventId && index < 12; index++) {
         const claim = await receipts.claimRecovery();
         if (!claim) break;
         processed++;
@@ -88,11 +124,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           status: 'completed',
           recordsProcessed: processed,
           recordsFixed: recovered,
-          metadata: { recovered, unrecoverable },
+          metadata: { recovered, unrecoverable, ...(recovery && { replayed, inboxFailures }) },
         },
         database
       );
-      return NextResponse.json({ success: true, processed, recovered, unrecoverable, syncRunId });
+      return NextResponse.json({
+        success: true,
+        processed,
+        recovered,
+        unrecoverable,
+        syncRunId,
+        ...(recovery && { replayed, inboxFailures }),
+      });
     }
     syncRunId = await createSyncRun('webhook_recovery');
 
@@ -274,5 +317,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       },
       { status: 500 }
     );
+  } finally {
+    await recovery?.finish(syncRunId);
   }
 }

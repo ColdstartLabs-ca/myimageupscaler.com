@@ -49,6 +49,10 @@ export class CutoverWebhookInbox {
     return result.meta.changes === 1;
   }
 
+  /**
+   * @param {(event: import('stripe').Stripe.Event, receivedEpoch: number) => Promise<string>} deliver
+   * @param {{now?: number, eventId?: string}} [options]
+   */
   async replayOne(deliver, { now = Date.now(), eventId } = {}) {
     const lease = await this.claim(now, eventId);
     if (!lease) return null;

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   process: vi.fn(),
   completeReceipt: vi.fn(),
   failReceipt: vi.fn(),
+  deliveryProof: vi.fn(),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.bindings }));
@@ -34,6 +35,15 @@ vi.mock('../../../app/api/webhooks/stripe/services/idempotency.service', () => (
 vi.mock('@server/services/stripe-webhook-event-processor', () => ({
   extractPreviousPriceId: vi.fn(),
   processStripeWebhookEvent: mocks.process,
+}));
+
+vi.mock('@server/cloudflare/webhook-events.mjs', () => ({
+  D1WebhookEvents: class {
+    checkAndClaimEvent = mocks.claimReceipt;
+    markEventCompleted = mocks.completeReceipt;
+    markEventFailed = mocks.failReceipt;
+    deliveryProof = mocks.deliveryProof;
+  },
 }));
 
 const event = {
@@ -61,6 +71,7 @@ beforeEach(() => {
   });
   mocks.status.mockResolvedValue({ authority: 'supabase', epoch: 2, fenced: true });
   mocks.claimReceipt.mockResolvedValue({ isNew: true });
+  mocks.deliveryProof.mockResolvedValue('Stripe receipt d1-row');
   mocks.process.mockResolvedValue({ handled: true });
 });
 
@@ -130,4 +141,45 @@ test('holds events while Cloudflare processing is pending and refuses intake wit
   mocks.bindings.mockReturnValueOnce({ env: { CUTOVER_INBOX: {} } });
   expect((await post()).status).toBe(500);
   expect(mocks.process).not.toHaveBeenCalled();
+});
+
+test('runs the signed webhook through D1 under an active Cloudflare writer lease', async () => {
+  const { env } = mocks.bindings();
+  Object.assign(env, { APP_DB: {}, STRIPE_RECEIPTS_ON_D1: '1' });
+  mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 3, fenced: false });
+
+  expect((await post()).status).toBe(200);
+  expect(mocks.enqueue).not.toHaveBeenCalled();
+  expect(mocks.acquire).toHaveBeenCalledWith(expect.any(String), 'cloudflare', 3);
+  expect(mocks.completeReceipt).toHaveBeenCalledWith(event.id);
+  expect(mocks.finish).toHaveBeenCalledWith(
+    mocks.acquire.mock.calls[0][0],
+    'committed',
+    'Stripe receipt evt_test_cutover'
+  );
+});
+
+test('closes a duplicate write lease without recording a new Cloudflare write', async () => {
+  const { env } = mocks.bindings();
+  Object.assign(env, { APP_DB: {}, STRIPE_RECEIPTS_ON_D1: '1' });
+  mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 3, fenced: false });
+  mocks.claimReceipt.mockResolvedValue({ isNew: false, existingStatus: 'completed' });
+
+  expect((await post()).status).toBe(200);
+  expect(mocks.process).not.toHaveBeenCalled();
+  expect(mocks.finish).toHaveBeenCalledWith(
+    mocks.acquire.mock.calls[0][0],
+    'aborted',
+    expect.stringContaining(event.id)
+  );
+});
+
+test('leaves a Cloudflare writer uncertain when the durable receipt cannot be confirmed', async () => {
+  const { env } = mocks.bindings();
+  Object.assign(env, { APP_DB: {}, STRIPE_RECEIPTS_ON_D1: '1' });
+  mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 3, fenced: false });
+  mocks.deliveryProof.mockResolvedValue(null);
+
+  expect((await post()).status).toBe(500);
+  expect(mocks.finish).toHaveBeenCalledWith(mocks.acquire.mock.calls[0][0], 'uncertain');
 });

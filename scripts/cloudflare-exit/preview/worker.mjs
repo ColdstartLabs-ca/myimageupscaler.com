@@ -18,6 +18,7 @@ import {
   makePreviewInvoice,
 } from './invoice-fixture.mjs';
 import { oauthFixture } from './oauth-fixture.mjs';
+import { stripeWriterEvent } from './stripe-writer-fixture.mjs';
 import { previewDispute, previewDisputeProvider } from './dispute-fixture.mjs';
 import { planChangeFixture } from './subscription-plan-change-fixture.mjs';
 import { lifecycleSubscription, lifecycleInvoice } from './subscription-lifecycle-fixture.mjs';
@@ -1076,11 +1077,22 @@ export default {
         response = isPreviewOperator(request, env)
           ? await replayWebhookFixture(request, env, ctx)
           : new Response(null, { status: 401 });
+      } else if (path === '/__preview/stripe-writer' && request.method === 'POST') {
+        response = isPreviewOperator(request, env)
+          ? await prepareStripeWriter(request, env)
+          : new Response(null, { status: 401 });
       } else if (path === '/api/webhooks/stripe' && request.method === 'POST') {
-        const control = env.CUTOVER_CONTROL.getByName('application');
-        response = (await control.status()).fenced
-          ? await application.fetch(request, env, ctx)
-          : new Response(null, { status: 503 });
+        const rehearsal = request.headers.get('x-miu-preview-stripe-writer');
+        if (rehearsal) {
+          response = isPreviewOperator(request, env)
+            ? await deliverStripeWriterFixture(request, env, ctx, rehearsal)
+            : new Response(null, { status: 401 });
+        } else {
+          const control = env.CUTOVER_CONTROL.getByName('application');
+          response = (await control.status()).fenced
+            ? await application.fetch(request, env, ctx)
+            : new Response(null, { status: 503 });
+        }
       } else if (
         request.method === 'GET' &&
         /^\/api\/auth\/callback\/(google|facebook|microsoft)$/.test(path)
@@ -1133,6 +1145,20 @@ export default {
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/cron/recover-webhooks' && request.method === 'POST') {
+        const rehearsal = request.headers.get('x-miu-preview-stripe-writer');
+        if (!rehearsal) {
+          const { CUTOVER_INBOX, ...recoveryEnv } = env;
+          response = await application.fetch(request, recoveryEnv, ctx);
+        } else if (
+          isPreviewOperator(request, env) &&
+          stripeWriterId.test(rehearsal) &&
+          url.searchParams.get('inboxEventId') === 'evt_preview_writer_' + rehearsal + '_held'
+        ) {
+          response = await application.fetch(request, stripeWriterEnvironment(env, rehearsal), ctx);
+        } else {
+          response = new Response(null, { status: 401 });
+        }
       } else if (
         [
           cronPath,
@@ -1143,7 +1169,6 @@ export default {
           '/api/cron/upscale-completion-health',
           '/api/cron/refresh-3kings-sitemap',
           '/api/cron/check-expirations',
-          '/api/cron/recover-webhooks',
           '/api/cron/reconcile',
           '/api/cron/auto-top-up',
         ].includes(path) &&
@@ -1366,6 +1391,59 @@ async function rollbackDrill(request, env) {
   } catch (error) {
     return Response.json({ error: error.message }, { status: 409 });
   }
+}
+
+const stripeWriterId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+async function prepareStripeWriter(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!stripeWriterId.test(body?.id)) return new Response(null, { status: 400 });
+  const control = env.CUTOVER_CONTROL.getByName('preview-signed-stripe:' + body.id);
+  const state = await control.status();
+  if (body.action === 'state') return Response.json(state);
+  if (body.action === 'fence') return Response.json(await control.fence(state.epoch));
+  if (body.action === 'rollback') return Response.json(await control.beginRollback(state.epoch));
+  if (body.action === 'resume' && state.authority === 'cloudflare' && state.fenced)
+    return Response.json(
+      await control.activate(
+        'cloudflare',
+        state.epoch,
+        'preview verified Stripe destination receipt'
+      )
+    );
+  if (body.action !== 'activate' || state.authority !== 'supabase')
+    return new Response(null, { status: 409 });
+  await env.CREDIT_AUTHORITY.getByName('preview-billing').importBalances(body.id, 0, 0);
+  await control.fence(state.epoch);
+  return Response.json(
+    await control.activate('cloudflare', state.epoch, 'preview signed Stripe checkout baseline')
+  );
+}
+
+async function deliverStripeWriterFixture(request, env, ctx, id) {
+  if (!stripeWriterId.test(id)) return new Response(null, { status: 400 });
+  const event = await request
+    .clone()
+    .json()
+    .catch(() => null);
+  const held = event?.id === 'evt_preview_writer_' + id + '_held';
+  if (
+    !Number.isSafeInteger(event?.created) ||
+    JSON.stringify(event) !== JSON.stringify(stripeWriterEvent(id, event.created, held))
+  )
+    return new Response(null, { status: 400 });
+  return application.fetch(request, stripeWriterEnvironment(env, id), ctx);
+}
+
+function stripeWriterEnvironment(env, id) {
+  return {
+    ...env,
+    CUTOVER_CONTROL: {
+      getByName: () => env.CUTOVER_CONTROL.getByName('preview-signed-stripe:' + id),
+    },
+    STRIPE_RECEIPTS_ON_D1: '1',
+    CREDIT_PACK_WRITES_ON_DO: '1',
+  };
 }
 
 async function replayWebhookFixture(request, env, ctx) {

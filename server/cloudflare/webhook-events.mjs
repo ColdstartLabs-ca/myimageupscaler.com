@@ -24,6 +24,17 @@ export class D1WebhookEvents {
     return { isNew: false, existingStatus: existing.results[0].status };
   }
 
+  async deliveryProof(eventId, eventType) {
+    const row = await this.db
+      .prepare(
+        `SELECT id FROM webhook_events
+       WHERE event_id=? AND event_type=? AND status IN ('completed','unrecoverable')`
+      )
+      .bind(eventId, eventType)
+      .first();
+    return row ? 'Stripe receipt ' + row.id : null;
+  }
+
   markEventCompleted(eventId) {
     return this.#finish(eventId, 'completed', null, 0);
   }

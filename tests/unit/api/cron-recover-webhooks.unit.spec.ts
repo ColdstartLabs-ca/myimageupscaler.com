@@ -16,11 +16,17 @@ import {
 } from '@server/services/subscription-sync.service';
 import { serverEnv } from '@shared/config/env';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { beginWebhookRecovery } from '@app/api/webhooks/stripe/services/webhook-cutover.service';
+import { D1WebhookEvents } from '@server/cloudflare/webhook-events.mjs';
 import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
 
 vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase: vi.fn() }));
 vi.mock('@server/services/stripe-webhook-event-processor', () => ({
+  extractPreviousPriceId: vi.fn(),
   processStripeWebhookEvent: vi.fn(),
+}));
+vi.mock('@app/api/webhooks/stripe/services/webhook-cutover.service', () => ({
+  beginWebhookRecovery: vi.fn(),
 }));
 
 type IWebhookEventRow = {
@@ -109,6 +115,7 @@ describe('POST /api/cron/recover-webhooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(configuredApplicationDatabase).mockReturnValue(undefined);
+    vi.mocked(beginWebhookRecovery).mockResolvedValue(undefined);
     mockFailedEvents = [];
     mockStuckEvents = [];
     webhookEventUpdates.length = 0;
@@ -167,6 +174,59 @@ describe('POST /api/cron/recover-webhooks', () => {
       expect.objectContaining({ status: 'completed', recordsFixed: 1 }),
       database
     );
+  });
+
+  it('defers all receipt operations while the write fence is closed', async () => {
+    vi.mocked(beginWebhookRecovery).mockResolvedValue('deferred');
+    const response = await POST(
+      new NextRequest('https://example.test/api/cron/recover-webhooks', {
+        method: 'POST',
+        headers: { 'x-cron-secret': serverEnv.CRON_SECRET },
+      })
+    );
+    expect(await response.json()).toEqual({ success: true, deferred: true });
+    expect(createSyncRun).not.toHaveBeenCalled();
+    expect(stripe.events.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges the original inbox event only after a terminal D1 receipt', async () => {
+    const event = { id: 'evt_queued', type: 'checkout.session.completed', data: { object: {} } };
+    const built = vi
+      .spyOn(D1WebhookEvents.prototype, 'checkAndClaimEvent')
+      .mockResolvedValue({ isNew: true });
+    const complete = vi
+      .spyOn(D1WebhookEvents.prototype, 'markEventCompleted')
+      .mockResolvedValue(undefined);
+    const proof = vi
+      .spyOn(D1WebhookEvents.prototype, 'deliveryProof')
+      .mockResolvedValue('Stripe receipt receipt-1');
+    const finish = vi.fn();
+    const replayOne = vi.fn(async deliver => {
+      expect(await deliver(event)).toBe('Stripe receipt receipt-1');
+      expect(complete.mock.invocationCallOrder[0]).toBeLessThan(proof.mock.invocationCallOrder[0]);
+      return { eventId: event.id, receivedEpoch: 2 };
+    });
+    vi.mocked(beginWebhookRecovery).mockResolvedValue({ inbox: { replayOne }, finish } as never);
+    vi.mocked(configuredApplicationDatabase).mockReturnValue({} as never);
+    vi.mocked(processStripeWebhookEvent).mockResolvedValue({ handled: true });
+    try {
+      const response = await POST(
+        new NextRequest('https://example.test/api/cron/recover-webhooks?inboxEventId=evt_queued', {
+          method: 'POST',
+          headers: { 'x-cron-secret': serverEnv.CRON_SECRET },
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ replayed: 1, inboxFailures: 0, processed: 0 });
+      expect(replayOne).toHaveBeenCalledWith(expect.any(Function), { eventId: event.id });
+      expect(processStripeWebhookEvent).toHaveBeenCalledWith(event);
+      expect(stripe.events.retrieve).not.toHaveBeenCalled();
+      expect(finish).toHaveBeenCalledWith('sync_test_123');
+    } finally {
+      built.mockRestore();
+      complete.mockRestore();
+      proof.mockRestore();
+    }
   });
 
   describe('Authentication', () => {
