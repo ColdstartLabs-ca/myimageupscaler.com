@@ -26,6 +26,7 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '0021_gallery_reads',
       '0044_subscription_retention_measurement',
       '0046_subscription_retention_rollout',
+      '0053_billing_analytics_events',
     ]) {
       const schema = await readFile(
         new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
@@ -124,6 +125,25 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       counts: JSON.stringify(cron.counts),
       last_success_at: expected,
       updated_at: expected,
+    });
+    const billing = {
+      event_key: 'purchase_confirmed:pi_fixture:purchase_initial',
+      event_name: 'purchase_confirmed',
+      source_object_id: 'pi_fixture',
+      lifecycle_action: 'purchase_initial',
+      user_id: id,
+      created_at: at,
+    };
+    await importAccountSnapshotPage(db, 'billing_analytics_events', [billing]);
+    await importAccountSnapshotPage(db, 'billing_analytics_events', [billing]);
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'billing_analytics_events', [
+        { ...billing, event_key: 'another' },
+      ])
+    );
+    assert.deepEqual(await db.prepare('SELECT * FROM billing_analytics_events').first(), {
+      ...billing,
+      created_at: expected,
     });
     const grant = {
       id: randomUUID(),

@@ -11,6 +11,8 @@ export function stripeWriterEvent(id, created, held = false) {
         id: 'cs_test_preview_writer_' + suffix,
         mode: 'payment',
         payment_status: 'paid',
+        amount_total: 499,
+        currency: 'usd',
         payment_intent: 'pi_preview_writer_' + suffix,
         metadata: { preview_purchase: 'application', user_id: id, credits: '6' },
       },

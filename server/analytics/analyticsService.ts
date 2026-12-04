@@ -26,6 +26,7 @@
  * ```
  */
 
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import type { IAnalyticsEvent } from '@server/analytics/types';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
@@ -86,6 +87,26 @@ async function claimBillingAnalyticsEvent(
   }
 
   try {
+    const db = configuredApplicationDatabase('BILLING_ANALYTICS_ON_D1');
+    if (db) {
+      const [result] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO billing_analytics_events
+             (event_key,event_name,source_object_id,lifecycle_action,user_id)
+           VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING event_key`
+          )
+          .bind(
+            insertId,
+            eventName,
+            options.sourceObjectId,
+            options.lifecycleAction,
+            options.userId ?? null
+          ),
+      ]);
+      const claimed = result.results.length === 1;
+      return { shouldSend: claimed, claimed };
+    }
     const { error } = await supabaseAdmin.from('billing_analytics_events').insert({
       event_key: insertId,
       event_name: eventName,
@@ -128,6 +149,13 @@ async function releaseBillingAnalyticsClaim(
   if (!insertId || !options.sourceObjectId || !options.lifecycleAction) return;
 
   try {
+    const db = configuredApplicationDatabase('BILLING_ANALYTICS_ON_D1');
+    if (db) {
+      await db.batch([
+        db.prepare('DELETE FROM billing_analytics_events WHERE event_key = ?').bind(insertId),
+      ]);
+      return;
+    }
     const { error } = await supabaseAdmin
       .from('billing_analytics_events')
       .delete()

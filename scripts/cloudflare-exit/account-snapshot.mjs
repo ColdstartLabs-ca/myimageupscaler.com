@@ -279,6 +279,18 @@ const tables = {
       completed_at: timestamp.nullable(),
     },
   },
+  billing_analytics_events: {
+    cursorType: 'text',
+    key: 'event_key',
+    shape: {
+      event_key: text.min(1),
+      event_name: text.min(1),
+      source_object_id: text.min(1),
+      lifecycle_action: text.min(1),
+      user_id: uuid.nullable(),
+      created_at: timestamp,
+    },
+  },
   billing_payment_failures: {
     cursorType: 'text',
     key: 'failure_object_id',

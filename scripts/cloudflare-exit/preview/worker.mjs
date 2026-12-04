@@ -680,6 +680,24 @@ globalThis.fetch = async (input, init) => {
     }));
     return Response.json({ rows });
   }
+  if (url.hostname === 'api2.amplitude.com') {
+    const request = new Request(input, init);
+    if (request.method !== 'POST' || url.pathname !== '/2/httpapi')
+      return new Response(null, { status: 404 });
+    const payload = await request.json().catch(() => null);
+    if (payload?.api_key !== env.AMPLITUDE_API_KEY || !Array.isArray(payload?.events))
+      return new Response(null, { status: 400 });
+    for (const event of payload.events) {
+      if (typeof event.insert_id !== 'string' || !event.insert_id.includes(':pi_preview_writer_'))
+        continue;
+      const key = 'preview-billing-analytics/' + encodeURIComponent(event.insert_id);
+      const accepted = await env.PREVIEW_R2.put(key, JSON.stringify(event), {
+        onlyIf: { etagDoesNotMatch: '*' },
+      });
+      if (!accepted) return new Response(null, { status: 409 });
+    }
+    return Response.json({ code: 200, events_ingested: payload.events.length });
+  }
   if (url.hostname === 'amplitude.com') {
     const request = new Request(input, init);
     const expected = 'Basic ' + btoa(env.AMPLITUDE_API_KEY + ':' + env.AMPLITUDE_SECRET_KEY);
