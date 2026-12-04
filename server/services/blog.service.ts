@@ -1,4 +1,15 @@
 import { supabaseAdmin } from '../supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  createD1BlogPost,
+  deleteD1BlogPost,
+  listD1BlogPosts,
+  readD1BlogPost,
+  readD1PublishedBlogMetadata,
+  readD1PublishedBlogSlugs,
+  setD1BlogStatus,
+  updateD1BlogPost,
+} from '@server/cloudflare/blog-posts';
 import { serverEnv } from '@shared/config/env';
 import { BLOCKED_BLOG_SLUGS } from '@shared/constants/blocked-blog-slugs';
 import type {
@@ -89,6 +100,8 @@ function getStaticDataSlugs(): string[] {
  */
 async function getPostsFromDatabase(): Promise<IBlogPostMeta[]> {
   try {
+    const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+    if (database) return await readD1PublishedBlogMetadata(database);
     const { data, error } = await supabaseAdmin
       .from('blog_posts')
       .select(
@@ -126,6 +139,11 @@ async function getPostsFromDatabase(): Promise<IBlogPostMeta[]> {
  */
 async function getPostFromDatabase(slug: string): Promise<IBlogPost | null> {
   try {
+    const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+    if (database) {
+      const post = await readD1BlogPost(database, slug, true);
+      return post ? _addComputedProperties(post) : null;
+    }
     const { data, error } = await supabaseAdmin
       .from('blog_posts')
       .select('*')
@@ -158,6 +176,8 @@ async function getPostFromDatabase(slug: string): Promise<IBlogPost | null> {
  */
 async function getDatabaseSlugs(): Promise<string[]> {
   try {
+    const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+    if (database) return await readD1PublishedBlogSlugs(database);
     if (!serverEnv.SUPABASE_SERVICE_ROLE_KEY) {
       throw new Error(
         'SUPABASE_SERVICE_ROLE_KEY is required to load the published database blog inventory'
@@ -242,6 +262,8 @@ async function assertUniqueFeaturedImage(
  */
 export async function createBlogPost(input: ICreateBlogPostInput): Promise<IBlogPost> {
   const readingTime = calculateReadingTime(input.content);
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return createD1BlogPost(database, input, readingTime);
 
   await assertUniqueFeaturedImage(input.featured_image_url);
 
@@ -282,13 +304,13 @@ export async function updateBlogPost(
   slug: string,
   input: IUpdateBlogPostInput
 ): Promise<IBlogPost> {
+  const updateData = {
+    ...input,
+    ...(input.content && { reading_time: calculateReadingTime(input.content) }),
+  };
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return updateD1BlogPost(database, slug, updateData);
   await assertUniqueFeaturedImage(input.featured_image_url, slug);
-
-  const updateData: Record<string, unknown> = { ...input };
-
-  if (input.content) {
-    updateData.reading_time = calculateReadingTime(input.content);
-  }
 
   const { data, error } = await supabaseAdmin
     .from('blog_posts')
@@ -311,6 +333,8 @@ export async function updateBlogPost(
  * Get a blog post by slug (any status)
  */
 export async function getBlogPostBySlug(slug: string): Promise<IBlogPost | null> {
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return readD1BlogPost(database, slug);
   const { data, error } = await supabaseAdmin
     .from('blog_posts')
     .select('*')
@@ -335,6 +359,8 @@ export async function listBlogPosts(query: IListBlogPostsQuery): Promise<{
   total: number;
   hasMore: boolean;
 }> {
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return listD1BlogPosts(database, query);
   let dbQuery = supabaseAdmin.from('blog_posts').select('*', { count: 'exact' });
 
   if (query.status) {
@@ -365,6 +391,8 @@ export async function listBlogPosts(query: IListBlogPostsQuery): Promise<{
  * Delete a blog post by slug
  */
 export async function deleteBlogPost(slug: string): Promise<void> {
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return deleteD1BlogPost(database, slug);
   const { error } = await supabaseAdmin.from('blog_posts').delete().eq('slug', slug);
 
   if (error) {
@@ -376,6 +404,8 @@ export async function deleteBlogPost(slug: string): Promise<void> {
  * Publish a draft blog post
  */
 export async function publishBlogPost(slug: string): Promise<IBlogPost> {
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return setD1BlogStatus(database, slug, 'published');
   const { data, error } = await supabaseAdmin
     .from('blog_posts')
     .update({
@@ -401,6 +431,8 @@ export async function publishBlogPost(slug: string): Promise<IBlogPost> {
  * Note: published_at is preserved for historical tracking
  */
 export async function unpublishBlogPost(slug: string): Promise<IBlogPost> {
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return setD1BlogStatus(database, slug, 'draft');
   const { data, error } = await supabaseAdmin
     .from('blog_posts')
     .update({
@@ -582,6 +614,8 @@ export async function slugExists(slug: string): Promise<boolean> {
   }
 
   // Check database
+  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
+  if (database) return (await readD1BlogPost(database, slug)) !== null;
   const { data, error } = await supabaseAdmin
     .from('blog_posts')
     .select('slug')

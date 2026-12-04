@@ -14,6 +14,8 @@ Maintenance rules:
 
 - Three Kings refreshes now publish a complete sitemap batch atomically on the Cloudflare migration preview. Four concurrent synthetic GSC refreshes left the latest two entries in score order with the existing XML cache headers. Workerd confirmed a failed write preserves the previous batch, and 44 related tests passed. The preview response has a noindex header. Verify the official sitemap after the authorized rollout. [Supabase exit PRD](../../PRDs/platform/cloudflare-supabase-exit/cloudflare-supabase-exit-prd.md)
 
+- Blog inventory, article rendering and editorial API operations use D1 on the Cloudflare migration preview. Drafts stay private and static MDX keeps precedence for existing slugs. The hosted smoke verified published HTML, canonical blog-sitemap inclusion and public removal after unpublish. Thirty-two related tests passed. Check the official blog index and sitemap after the authorized rollout. [Supabase exit PRD](../../PRDs/platform/cloudflare-supabase-exit/cloudflare-supabase-exit-prd.md)
+
 ## 2026-12-03
 
 - The Supabase exit preview serves original image assets on its `workers.dev` host, where Cloudflare Image Resizing returned 404. The loader keeps edge resizing on canonical site hosts. All 113 affected image, navbar and R2 blog tests passed. [Supabase exit PRD](../../PRDs/platform/cloudflare-supabase-exit/cloudflare-supabase-exit-prd.md)

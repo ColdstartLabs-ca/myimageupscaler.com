@@ -26,6 +26,7 @@ const fixtureInput =
 const fixtureOutput = `https://${fixtureDelivery}/synthetic.webp`;
 const resetMailKey = 'preview-mail/password-reset';
 const previewRegistrationEmail = /^preview-native-[a-f0-9-]{36}@example\.test$/;
+const previewBlogSlug = /^preview-worker-blog-[a-f0-9-]{36}$/;
 
 function replicateFixture(request, url) {
   if (request.headers.get('authorization') !== 'Bearer preview-fixture-replicate-token') {
@@ -556,6 +557,21 @@ export default {
       } else if (
         (path === '/api/users/setup' && request.method === 'POST') ||
         (path === '/api/email/preferences' && request.method === 'PATCH')
+      ) {
+        response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/blog/posts' && request.method === 'POST') {
+        const draft = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response = previewBlogSlug.test(draft?.slug)
+          ? await application.fetch(request, env, ctx)
+          : new Response(null, { status: 400 });
+      } else if (
+        /^\/api\/blog\/posts\/preview-worker-blog-[a-f0-9-]{36}(?:\/(?:publish|unpublish))?$/.test(
+          path
+        ) &&
+        ['POST', 'PATCH', 'DELETE'].includes(request.method)
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (path.startsWith('/api/') && !['GET', 'HEAD'].includes(request.method)) {
