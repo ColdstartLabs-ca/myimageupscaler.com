@@ -73,7 +73,11 @@ try {
   await dialog.getByRole('button', { name: /^sign in$/i }).click();
   await accountRead;
   await page.waitForURL('**/dashboard');
-  await page.getByText('65', { exact: true }).first().waitFor({ state: 'visible' });
+  await page
+    .getByText('65', { exact: true })
+    .filter({ visible: true })
+    .first()
+    .waitFor({ state: 'visible' });
   assert.deepEqual(directReads, []);
   assert.deepEqual(errors, []);
   console.log('Preview browser sign-in, account isolation and R2 object bytes passed.');
