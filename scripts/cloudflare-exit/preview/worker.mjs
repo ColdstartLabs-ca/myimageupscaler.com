@@ -170,6 +170,11 @@ export default {
         response = await application.fetch(request, env, ctx);
       } else if (path === cronPath && request.method === 'POST') {
         response = await application.fetch(request, env, ctx);
+      } else if (
+        ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(path) &&
+        request.method === 'POST'
+      ) {
+        response = await application.fetch(request, env, ctx);
       } else if (path === '/api/users/setup' && request.method === 'POST') {
         const user = await serveFixture(
           new Request(new URL(fixturePrefix + '/auth/v1/user', request.url), {

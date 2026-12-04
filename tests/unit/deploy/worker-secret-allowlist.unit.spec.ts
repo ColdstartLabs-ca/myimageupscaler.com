@@ -32,6 +32,7 @@ const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
   { name: 'GEMINI_API_KEY', consumer: 'server/services/image-generation.service.ts' },
   { name: 'BREVO_API_KEY', consumer: 'server/services/email-providers' },
   { name: 'CRON_SECRET', consumer: 'app/api/cron/*' },
+  { name: 'BETTER_AUTH_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
   { name: 'BLOG_API_KEY', consumer: 'lib/middleware/blogApiAuth.ts' },
   { name: 'GA4_API_SECRET', consumer: 'server/analytics/analyticsService.ts' },
   { name: 'AMPLITUDE_SECRET_KEY', consumer: 'server/services/amplitude-cohort.service.ts' },

@@ -146,6 +146,8 @@
     "@typescript-eslint/eslint-plugin": "^8.12.2",
     "@typescript-eslint/parser": "^8.12.2",
     "@upstash/redis": "^1.36.1",
+    "bcryptjs": "3.0.3",
+    "better-auth": "1.7.29",
     "country-flag-icons": "^1.6.4",
     "date-fns": "^4.1.0",
     "dayjs": "^1.11.19",

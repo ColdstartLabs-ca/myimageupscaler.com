@@ -121,6 +121,9 @@ export const SECURITY_HEADERS = {
  */
 export const PUBLIC_API_ROUTES = [
   '/api/health',
+  '/api/auth/sign-in/email',
+  '/api/auth/get-session',
+  '/api/auth/sign-out',
   '/api/webhooks/*', // All webhook routes are public (they use their own auth mechanisms)
   '/api/analytics/*', // Analytics events support both anonymous and authenticated tracking
   '/api/experiments/*', // Experiment assignments are server-mediated and safe for anonymous sessions

@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { hash } from 'bcryptjs';
+import { Miniflare } from 'miniflare';
+import { createNativeAuth } from '../../../server/cloudflare/native-auth';
+
+test('Better Auth upgrades a migrated credential and preserves the UUID in its D1 session', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default { fetch() { return new Response(null); } }',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    const schema = await readFile(
+      new URL('../../../d1/migrations/0012_native_auth.sql', import.meta.url),
+      'utf8'
+    );
+    await db.batch(
+      schema
+        .split(';')
+        .map(sql => sql.trim())
+        .filter(Boolean)
+        .map(sql => db.prepare(sql))
+    );
+
+    const userId = crypto.randomUUID();
+    const email = 'migrated@example.test';
+    const password = 'fixture-password';
+    const legacy = await hash(password, 10);
+    const now = new Date().toISOString();
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)'
+        )
+        .bind(userId, 'Migrated fixture', email, now, now),
+      db
+        .prepare(
+          "INSERT INTO account (id, userId, accountId, providerId, password, createdAt, updatedAt) VALUES (?, ?, ?, 'credential', ?, ?, ?)"
+        )
+        .bind(crypto.randomUUID(), userId, userId, legacy, now, now),
+    ]);
+    const storedHash = () =>
+      db
+        .prepare('SELECT password FROM account WHERE userId = ?')
+        .bind(userId)
+        .first<string>('password');
+    const origin = 'https://preview.example.test';
+    const auth = createNativeAuth(db, origin, crypto.randomUUID().repeat(2));
+    const login = (value: string, source = origin, ip = '192.0.2.1') =>
+      auth.handler(
+        new Request(origin + '/api/auth/sign-in/email', {
+          method: 'POST',
+          headers: { origin: source, 'content-type': 'application/json', 'cf-connecting-ip': ip },
+          body: JSON.stringify({ email, password: value }),
+        })
+      );
+
+    assert.equal((await login(password, 'https://another.example.test', '192.0.2.2')).status, 403);
+    assert.equal((await login('wrong-password')).status, 401);
+    assert.equal(await storedHash(), legacy);
+    const signedIn = await Promise.all([login(password), login(password)]);
+    for (const response of signedIn) {
+      assert.equal(response.status, 200, await response.clone().text());
+      const cookies = response.headers.getSetCookie();
+      assert.ok(cookies.some(cookie => /HttpOnly/i.test(cookie) && /Secure/i.test(cookie)));
+      const cookie = cookies.map(value => value.split(';')[0]).join('; ');
+      const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
+      assert.equal(session?.user.id, userId);
+    }
+    const upgraded = await storedHash();
+    assert.match(upgraded ?? '', /^[0-9a-f]{32}:[0-9a-f]{128}$/);
+    assert.equal((await login(password, origin, '192.0.2.3')).status, 200);
+    assert.equal(await storedHash(), upgraded);
+  } finally {
+    await runtime.dispose();
+  }
+});

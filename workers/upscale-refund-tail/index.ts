@@ -38,6 +38,7 @@ const KNOWN_API_ROOTS = new Set([
   'admin',
   'analytics',
   'analyze-image',
+  'auth',
   'auto-top-up',
   'blog',
   'bg-removal',
@@ -88,9 +89,7 @@ function boundLogValue(value: unknown, maxLength: number, fallback = 'unknown'):
 
 function classifyMethod(method: string | undefined): string {
   const normalized = typeof method === 'string' ? method.trim().toUpperCase() : '';
-  return /^[A-Z]+$/.test(normalized)
-    ? boundLogValue(normalized, MAX_LOG_METHOD_LENGTH)
-    : 'UNKNOWN';
+  return /^[A-Z]+$/.test(normalized) ? boundLogValue(normalized, MAX_LOG_METHOD_LENGTH) : 'UNKNOWN';
 }
 
 function redactPathname(pathname: string): string {
@@ -110,9 +109,7 @@ function redactPathname(pathname: string): string {
  * Return only safe, bounded route metadata for a hard Worker outcome.
  * The URL is parsed so query strings never enter the observation.
  */
-export function classifyHardWorkerFailure(
-  trace: ITraceItem
-): IHardWorkerFailureObservation | null {
+export function classifyHardWorkerFailure(trace: ITraceItem): IHardWorkerFailureObservation | null {
   if (!HARD_WORKER_FAILURES.has(trace.outcome)) return null;
 
   const request = trace.event?.request;

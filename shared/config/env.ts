@@ -257,6 +257,7 @@ const serverEnvSchema = z.object({
   WORKER_NAME: z.string().default('myimageupscaler'),
   // Cron Job Authentication
   CRON_SECRET: z.string().default(''),
+  BETTER_AUTH_SECRET: z.string().default(''),
   // Test Authentication
   TEST_AUTH_TOKEN: z.string().optional(),
 
@@ -424,6 +425,7 @@ function loadServerEnv(): IServerEnv {
     WORKER_NAME: process.env.WORKER_NAME || 'myimageupscaler',
     // Cron Job Authentication
     CRON_SECRET: process.env.CRON_SECRET || '',
+    BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET || '',
     // Test Authentication
     TEST_AUTH_TOKEN: process.env.TEST_AUTH_TOKEN,
 
