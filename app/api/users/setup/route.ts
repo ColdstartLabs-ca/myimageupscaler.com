@@ -240,7 +240,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const firstSetup = !alreadySetup && !grant?.existingGrant;
   const accountCreatedProperties = normalizeCoreEventProperties('account_created', {
-    method: readAuthProvider(req),
+    method: database && !req.headers.has('Authorization') ? 'email' : readAuthProvider(req),
     pricingRegion: resolvedProfile?.region_tier,
     utmSource: attribution.utmSource,
     utmMedium: attribution.utmMedium,

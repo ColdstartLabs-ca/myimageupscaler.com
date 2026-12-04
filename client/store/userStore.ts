@@ -335,6 +335,7 @@ export const useUserStore = create<IUserState>((set, get) => ({
         await handlePostAuthRedirect();
         return;
       }
+      if (response.status === 403) throw new Error('Check your email to confirm your account');
       if (![401, 404].includes(response.status)) throw new Error('Sign in failed');
     }
     enablePostAuthRedirect();
@@ -348,6 +349,15 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   signUpWithEmail: async (email, password) => {
+    if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true') {
+      const response = await fetch('/api/auth/sign-up/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: email.split('@')[0], email, password }),
+      });
+      if (response.ok) return { emailConfirmationRequired: true };
+      if (response.status !== 404) throw new Error('Account registration failed');
+    }
     enablePostAuthRedirect();
     const supabase = await getSupabase();
     const { data, error } = await supabase.auth.signUp({

@@ -1,4 +1,5 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { readVerifiedLegacySessionId } from '@server/cloudflare/legacy-auth';
 import { createNativeAuth, type NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { getEmailService } from '@server/services/email.service';
@@ -13,7 +14,11 @@ async function handle(request: Request): Promise<Response> {
   const recoveryRoute =
     request.method === 'POST' &&
     ['/api/auth/request-password-reset', '/api/auth/reset-password'].includes(path);
+  const registrationRoute =
+    request.method === 'POST' &&
+    ['/api/auth/sign-up/email', '/api/auth/verify-email'].includes(path);
   const allow =
+    registrationRoute ||
     recoveryRoute ||
     bridge ||
     (request.method === 'GET' && path === '/api/auth/get-session') ||
@@ -24,14 +29,24 @@ async function handle(request: Request): Promise<Response> {
   }
 
   const { env, ctx } = getCloudflareContext();
-  const { APP_DB: database, NATIVE_AUTH_RECOVERY_ON_D1 } = env as {
+  const {
+    APP_DB: database,
+    NATIVE_AUTH_RECOVERY_ON_D1,
+    NATIVE_AUTH_SIGNUP_ON_D1,
+  } = env as {
     APP_DB?: NativeAuthDatabase;
     NATIVE_AUTH_RECOVERY_ON_D1?: string;
+    NATIVE_AUTH_SIGNUP_ON_D1?: string;
   };
   const recoveryEnabled = NATIVE_AUTH_RECOVERY_ON_D1 === '1';
+  const registrationEnabled = NATIVE_AUTH_SIGNUP_ON_D1 === '1';
   const browserRecoverySignIn =
     path === '/api/auth/sign-in/email' && request.headers.get('x-miu-recovery-sign-in') === '1';
-  if ((recoveryRoute || browserRecoverySignIn) && !recoveryEnabled)
+  if (
+    (recoveryRoute && !recoveryEnabled) ||
+    (registrationRoute && !registrationEnabled) ||
+    (browserRecoverySignIn && !recoveryEnabled && !registrationEnabled)
+  )
     return new Response(null, { status: 404, headers: noStore });
   if (!database || secret.length < 32) {
     return Response.json(
@@ -53,6 +68,42 @@ async function handle(request: Request): Promise<Response> {
               data: { userName: user.name, resetUrl },
             });
             if (!result.success) throw new Error('Password recovery delivery failed');
+          },
+          waitUntil: promise => ctx.waitUntil(promise),
+        }
+      : undefined,
+    registrationEnabled
+      ? {
+          async send(user, verificationUrl) {
+            const result = await getEmailService().send({
+              to: user.email,
+              userId: user.id,
+              template: 'email-verification',
+              data: { userName: user.name, verificationUrl },
+            });
+            if (!result.success) throw new Error('Email verification delivery failed');
+          },
+          async provision(user) {
+            const [_, projection] = await database.batch([
+              database
+                .prepare(
+                  'INSERT INTO profiles (id, created_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING'
+                )
+                .bind(user.id, user.createdAt.toISOString(), new Date().toISOString()),
+              database
+                .prepare('SELECT 1 FROM credit_balance_projection WHERE user_id = ?')
+                .bind(user.id),
+            ]);
+            if (projection.results.length) return;
+            const binding = configuredCreditAuthority<{
+              importBalances(
+                userId: string,
+                subscription: number,
+                purchased: number
+              ): Promise<void>;
+            }>();
+            if (!binding) throw new Error('Account setup is unavailable');
+            await binding.authority.importBalances(user.id, 0, 0);
           },
           waitUntil: promise => ctx.waitUntil(promise),
         }
@@ -79,6 +130,24 @@ async function handle(request: Request): Promise<Response> {
       body: { userId, email, legacySessionId },
       headers: request.headers,
     });
+  } else if (path === '/api/auth/verify-email') {
+    const payload = await request.json().catch(() => null);
+    const token = payload?.token;
+    if (
+      typeof token !== 'string' ||
+      token.length > 4096 ||
+      !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)
+    ) {
+      return Response.json(
+        { error: 'Invalid verification link' },
+        { status: 400, headers: noStore }
+      );
+    }
+    response = await auth.api.verifyEmail({
+      query: { token },
+      asResponse: true,
+      headers: request.headers,
+    });
   } else {
     response = await auth.handler(request);
   }
@@ -87,6 +156,9 @@ async function handle(request: Request): Promise<Response> {
   if (bridge || !response.ok || path === '/api/auth/sign-out') {
     return new Response(response.body, { status: response.status, headers });
   }
+
+  if (path === '/api/auth/sign-up/email')
+    return Response.json({ success: true }, { headers: noStore });
 
   const body = await response.json();
   if (body) {

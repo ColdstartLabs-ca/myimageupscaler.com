@@ -25,6 +25,7 @@ const fixtureInput =
   '/miu-private/inputs/dddddddd-dddd-4ddd-8ddd-dddddddddddd/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.webp';
 const fixtureOutput = `https://${fixtureDelivery}/synthetic.webp`;
 const resetMailKey = 'preview-mail/password-reset';
+const previewRegistrationEmail = /^preview-native-[a-f0-9-]{36}@example\.test$/;
 
 function replicateFixture(request, url) {
   if (request.headers.get('authorization') !== 'Bearer preview-fixture-replicate-token') {
@@ -81,6 +82,12 @@ globalThis.fetch = async (input, init) => {
         return new Response(null, { status: 400 });
       }
       await env.PREVIEW_R2.put(resetMailKey, link);
+    } else if (previewRegistrationEmail.test(to)) {
+      const link = html?.match(/href="([^"]+\/auth\/confirm#native=[a-zA-Z0-9_.-]+)"/)?.[1];
+      if (!link || new URL(link).origin !== env.NEXT_PUBLIC_BASE_URL) {
+        return new Response(null, { status: 400 });
+      }
+      await env.PREVIEW_R2.put('preview-mail/' + to, link);
     } else if (to !== 'preview-alerts@example.test') {
       return new Response(null, { status: 400 });
     }
@@ -180,14 +187,24 @@ export default {
         response = await serveFixture(request, env);
       } else if (path.startsWith(uploadPath) && request.method === 'PUT') {
         response = await acceptPreviewUpload(request, env);
-      } else if (path === '/__preview/reset-mail' && ['GET', 'DELETE'].includes(request.method)) {
+      } else if (
+        ['/__preview/reset-mail', '/__preview/verification-mail'].includes(path) &&
+        ['GET', 'DELETE'].includes(request.method)
+      ) {
+        const email = new URL(request.url).searchParams.get('email');
+        const key = path === '/__preview/reset-mail' ? resetMailKey : 'preview-mail/' + email;
         if (!isPreviewOperator(request, env)) {
           response = new Response(null, { status: 401 });
+        } else if (
+          path === '/__preview/verification-mail' &&
+          !previewRegistrationEmail.test(email)
+        ) {
+          response = new Response(null, { status: 400 });
         } else if (request.method === 'DELETE') {
-          await env.PREVIEW_R2.delete(resetMailKey);
+          await env.PREVIEW_R2.delete(key);
           response = new Response(null, { status: 204 });
         } else {
-          const mail = await env.PREVIEW_R2.get(resetMailKey);
+          const mail = await env.PREVIEW_R2.get(key);
           response = new Response(mail?.body, {
             status: mail ? 200 : 404,
             headers: { 'cache-control': 'private, no-store' },
@@ -323,6 +340,14 @@ export default {
         response = await application.fetch(request, env, ctx);
       } else if (path === cronPath && request.method === 'POST') {
         response = await application.fetch(request, env, ctx);
+      } else if (path === '/api/auth/sign-up/email' && request.method === 'POST') {
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => null);
+        response = previewRegistrationEmail.test(body?.email)
+          ? await application.fetch(request, env, ctx)
+          : new Response(null, { status: 400 });
       } else if (
         [
           '/api/auth/sign-in/email',
@@ -330,6 +355,7 @@ export default {
           '/api/auth/bridge',
           '/api/auth/request-password-reset',
           '/api/auth/reset-password',
+          '/api/auth/verify-email',
         ].includes(path) &&
         request.method === 'POST'
       ) {

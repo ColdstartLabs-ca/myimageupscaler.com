@@ -312,6 +312,7 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
       'subscription-update': 'SubscriptionUpdateEmail',
       'low-credits': 'LowCreditsEmail',
       'password-reset': 'PasswordResetEmail',
+      'email-verification': 'PasswordResetEmail',
       'support-request': 'SupportRequestEmail',
       'lifecycle-welcome': 'LifecycleWelcomeEmail',
       'feature-reminder': 'FeatureReminderEmail',
@@ -340,6 +341,7 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
       'subscription-update': () => import('@/emails/templates/SubscriptionUpdateEmail'),
       'low-credits': () => import('@/emails/templates/LowCreditsEmail'),
       'password-reset': () => import('@/emails/templates/PasswordResetEmail'),
+      'email-verification': () => import('@/emails/templates/PasswordResetEmail'),
       'support-request': () => import('@/emails/templates/SupportRequestEmail'),
       'lifecycle-welcome': () => import('@/emails/templates/LifecycleWelcomeEmail'),
       'feature-reminder': () => import('@/emails/templates/FeatureReminderEmail'),
@@ -401,6 +403,7 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
           ? `ALERT: ${d.appName || 'MyImageUpscaler'} quota guard`
           : `URGENT: ${d.appName || 'MyImageUpscaler'} quota at 80% of budget`,
       'password-reset': 'Reset your password',
+      'email-verification': 'Confirm your email address',
       'support-request': d =>
         `[Support] [${String(d.category || 'GENERAL').toUpperCase()}] ${d.subject || 'Support Request'}`,
     };

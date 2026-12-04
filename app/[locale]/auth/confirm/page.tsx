@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
 import { createClient } from '@shared/utils/supabase/client';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { handleAuthRedirect, setAuthIntent } from '@client/utils/authRedirectManager';
@@ -11,12 +11,36 @@ function AuthConfirmContent() {
   const [status, setStatus] = useState<
     'loading' | 'success' | 'verified_please_login' | 'setup_error'
   >('loading');
+  const nativeConfirmation = useRef(false);
   const [message, setMessage] = useState('Confirming your email...');
   const router = useRouter();
   const searchParams = useSearchParams();
   const t = useTranslations('auth.confirm');
 
   useEffect(() => {
+    if (nativeConfirmation.current) return;
+    const token = new URLSearchParams(window.location.hash.slice(1)).get('native');
+    if (token) {
+      nativeConfirmation.current = true;
+      void (async () => {
+        try {
+          const response = await fetch('/api/auth/verify-email', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token }),
+          });
+          if (!response.ok) throw new Error('Verification failed');
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          setStatus('verified_please_login');
+          setMessage(t('verifiedPleaseLogin'));
+        } catch {
+          setStatus('setup_error');
+          setMessage(t('pleaseLogin'));
+        }
+      })();
+      return;
+    }
+
     const supabase = createClient();
 
     const finishAccountSetup = async (accessToken: string): Promise<void> => {
@@ -131,7 +155,11 @@ function AuthConfirmContent() {
   }, [router, searchParams, t]);
 
   const handleLoginClick = () => {
-    // Store the intent to return here after login
+    if (nativeConfirmation.current) {
+      router.push('/?login=1&next=/dashboard');
+      return;
+    }
+
     setAuthIntent({
       action: 'email_confirm_return',
       returnTo: window.location.pathname + window.location.search,

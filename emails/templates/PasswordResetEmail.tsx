@@ -14,6 +14,7 @@ import {
 interface IPasswordResetEmailProps {
   userName?: string;
   resetUrl?: string;
+  verificationUrl?: string;
   baseUrl: string;
   supportEmail: string;
   appName?: string;
@@ -22,6 +23,7 @@ interface IPasswordResetEmailProps {
 export function PasswordResetEmail({
   userName = 'there',
   resetUrl,
+  verificationUrl,
   baseUrl,
   supportEmail,
   appName = 'MyImageUpscaler',
@@ -36,17 +38,26 @@ export function PasswordResetEmail({
           </Section>
 
           <Section style={content}>
-            <Text style={heading}>Reset Your Password</Text>
+            <Text style={heading}>
+              {verificationUrl ? 'Confirm Your Email' : 'Reset Your Password'}
+            </Text>
             <Text style={paragraph}>Hi {userName},</Text>
             <Text style={paragraph}>
-              We received a request to reset your password. Click the button below to create a new
-              password.
+              {verificationUrl
+                ? 'Confirm your email if you created a MyImageUpscaler account.'
+                : 'We received a request to reset your password. Click the button below to create a new password.'}
             </Text>
             <Text style={paragraph}>
-              If you didn&apos;t request this change, you can safely ignore this email.
+              {verificationUrl
+                ? 'If you did not create an account, you can ignore this email.'
+                : 'If you did not request this change, you can safely ignore this email.'}
             </Text>
 
-            {resetUrl ? (
+            {verificationUrl ? (
+              <Button href={verificationUrl} style={button}>
+                Confirm Email
+              </Button>
+            ) : resetUrl ? (
               <Button href={resetUrl} style={button}>
                 Reset Password
               </Button>

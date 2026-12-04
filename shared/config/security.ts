@@ -126,6 +126,8 @@ export const PUBLIC_API_ROUTES = [
   '/api/auth/sign-out',
   '/api/auth/request-password-reset',
   '/api/auth/reset-password',
+  '/api/auth/sign-up/email',
+  '/api/auth/verify-email',
   '/api/webhooks/*', // All webhook routes are public (they use their own auth mechanisms)
   '/api/analytics/*', // Analytics events support both anonymous and authenticated tracking
   '/api/experiments/*', // Experiment assignments are server-mediated and safe for anonymous sessions

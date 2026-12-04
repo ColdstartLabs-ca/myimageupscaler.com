@@ -248,7 +248,7 @@ test('migration requires a source session on the already verified legacy identit
   );
 });
 
-test('native reset delivers one-use recovery and revokes prior sessions', async () => {
+test('native email accounts support recovery and confirmed registration', async testContext => {
   const runtime = new Miniflare({
     modules: true,
     script: 'export default {}',
@@ -382,6 +382,64 @@ test('native reset delivers one-use recovery and revokes prior sessions', async 
       headers: new Headers(),
     });
     assert.equal(oldLegacy.status, 401);
+
+    await testContext.test('registration cannot sign in before verified provisioning', async () => {
+      const confirmations: string[] = [];
+      const provisioned: string[] = [];
+      let provisioningAvailable = false;
+      const authWithRegistration = createNativeAuth(db, origin, secret, undefined, {
+        send: async (_user, link) => {
+          confirmations.push(link);
+        },
+        provision: async user => {
+          if (!provisioningAvailable) throw new Error('Fixture credit projection unavailable');
+          provisioned.push(user.id);
+        },
+      });
+      const newEmail = 'native-registration@example.test';
+      const body = { name: 'Native registration', email: newEmail, password: replacement };
+      const submit = (path: string, payload: object, ip: string) =>
+        authWithRegistration.handler(
+          new Request(origin + '/api/auth/' + path, {
+            method: 'POST',
+            headers: { origin, 'content-type': 'application/json', 'cf-connecting-ip': ip },
+            body: JSON.stringify(payload),
+          })
+        );
+      const signup = await submit('sign-up/email', body, '192.0.2.10');
+      assert.equal(signup.status, 200);
+      assert.equal(signup.headers.get('set-cookie'), null);
+      const { user } = await signup.json();
+      assert.equal(user.emailVerified, false);
+      assert.equal(confirmations.length, 1);
+      assert.equal((await submit('sign-in/email', body, '192.0.2.11')).status, 403);
+      const link = new URL(confirmations[0]);
+      assert.equal(link.pathname, '/auth/confirm');
+      assert.equal(link.search, '');
+      const token = new URLSearchParams(link.hash.slice(1)).get('native');
+      assert.ok(token);
+      assert.deepEqual(provisioned, []);
+      await assert.rejects(
+        authWithRegistration.api.verifyEmail({ query: { token }, asResponse: true }),
+        /Fixture credit projection unavailable/
+      );
+      assert.equal(
+        await db
+          .prepare('SELECT emailVerified FROM "user" WHERE id = ?')
+          .bind(user.id)
+          .first('emailVerified'),
+        0
+      );
+      provisioningAvailable = true;
+      assert.equal(
+        (await authWithRegistration.api.verifyEmail({ query: { token }, asResponse: true })).status,
+        200
+      );
+      assert.deepEqual(provisioned, [user.id]);
+      const signedIn = await submit('sign-in/email', body, '192.0.2.12');
+      assert.equal(signedIn.status, 200);
+      assert.equal((await signedIn.json()).user.id, user.id);
+    });
   } finally {
     await runtime.dispose();
   }

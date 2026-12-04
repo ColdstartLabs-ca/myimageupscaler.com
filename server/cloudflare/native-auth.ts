@@ -91,17 +91,23 @@ const legacySessionBridge = (database: NativeAuthDatabase, protectNativePassword
 });
 type NativeAuthOptions = BetterAuthOptions & { plugins: [ReturnType<typeof legacySessionBridge>] };
 
-interface INativePasswordRecovery {
+interface IAuthEmailDelivery {
   send(user: { id: string; email: string; name: string }, url: string): Promise<void>;
   waitUntil?(promise: Promise<unknown>): void;
+}
+
+interface INativeRegistration extends IAuthEmailDelivery {
+  provision(user: { id: string; createdAt: Date }): Promise<void>;
 }
 
 export function createNativeAuth(
   database: NativeAuthDatabase,
   origin: string,
   secret: string,
-  recovery?: INativePasswordRecovery
+  recovery?: IAuthEmailDelivery,
+  registration?: INativeRegistration
 ): ReturnType<typeof betterAuth<NativeAuthOptions>> {
+  const waitUntil = recovery?.waitUntil ?? registration?.waitUntil;
   return betterAuth<NativeAuthOptions>({
     database,
     secret,
@@ -114,7 +120,7 @@ export function createNativeAuth(
     },
     emailAndPassword: {
       enabled: true,
-      disableSignUp: true,
+      disableSignUp: !registration,
       requireEmailVerification: true,
       ...(recovery && {
         revokeSessionsOnPasswordReset: true,
@@ -129,15 +135,43 @@ export function createNativeAuth(
         },
       }),
     },
+    ...(registration && {
+      emailVerification: {
+        sendOnSignUp: true,
+        sendOnSignIn: true,
+        expiresIn: 24 * 60 * 60,
+        async sendVerificationEmail({ user, token }) {
+          const { results } = await database.prepare(activeBlock).bind(user.id).all();
+          if (results.length) return;
+          await registration.send(
+            user,
+            new URL('/auth/confirm#native=' + encodeURIComponent(token), origin).href
+          );
+        },
+        async beforeEmailVerification(user) {
+          const { results } = await database.prepare(activeBlock).bind(user.id).all();
+          if (results.length) throw new APIError('FORBIDDEN', { message: 'Account unavailable' });
+          const credential = await database
+            .prepare("SELECT 1 FROM account WHERE userId = ? AND providerId = 'credential'")
+            .bind(user.id)
+            .first();
+          if (!credential) throw new APIError('CONFLICT', { message: 'Account unavailable' });
+          await registration.provision(user);
+        },
+      },
+    }),
     rateLimit: { enabled: true, storage: 'database' },
     advanced: {
       database: { generateId: () => crypto.randomUUID() },
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
-      ...(recovery?.waitUntil && { backgroundTasks: { handler: recovery.waitUntil } }),
+      ...(waitUntil && { backgroundTasks: { handler: waitUntil } }),
     },
     hooks: {
       before: createAuthMiddleware(async ctx => {
         const requestOrigin = ctx.request?.headers.get('origin');
+        if (ctx.path === '/sign-up/email' && requestOrigin !== origin) {
+          throw new APIError('FORBIDDEN', { message: 'Invalid registration origin' });
+        }
         if (ctx.path === '/request-password-reset' || ctx.path === '/reset-password') {
           if (requestOrigin !== origin) {
             throw new APIError('FORBIDDEN', { message: 'Invalid password recovery origin' });
