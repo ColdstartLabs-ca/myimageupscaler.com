@@ -21,6 +21,17 @@ assert.equal(fence.status, 200);
 const { fenced, epoch } = await fence.json();
 assert.equal(fenced, true);
 
+const purchase = mode === '--purchase';
+const userId = purchase ? randomUUID() : undefined;
+if (purchase) {
+  const initialized = await request(
+    '/__preview/credit-authority',
+    { authorization: 'Bearer ' + operator, 'content-type': 'application/json' },
+    JSON.stringify({ method: 'importBalances', args: [userId, 0, 0] })
+  );
+  assert.equal(initialized.status, 200);
+  await initialized.body?.cancel();
+}
 const now = Math.floor(Date.now() / 1000);
 const event = {
   id: 'evt_preview_' + randomUUID(),
@@ -28,7 +39,17 @@ const event = {
   type: 'checkout.session.completed',
   created: now,
   livemode: false,
-  data: { object: { id: 'cs_test_preview_' + randomUUID(), payment_status: 'paid' } },
+  data: {
+    object: {
+      id: 'cs_test_preview_' + randomUUID(),
+      payment_status: 'paid',
+      ...(purchase && {
+        mode: 'payment',
+        payment_intent: 'pi_preview_' + randomUUID(),
+        metadata: { preview_purchase: 'true', user_id: userId },
+      }),
+    },
+  },
 };
 const payload = JSON.stringify(event);
 const digest = createHmac('sha256', secret)
@@ -49,7 +70,7 @@ for (const delivery of deliveries) {
   assert.equal(delivery.status, 200, await delivery.clone().text());
   assert.deepEqual(await delivery.json(), { received: true, queued: true });
 }
-if (mode === '--replay') {
+if (mode === '--replay' || purchase) {
   const replay = (interrupt, bearer = operator) =>
     request(
       '/__preview/replay-webhook',
@@ -59,7 +80,17 @@ if (mode === '--replay') {
   assert.equal((await replay(false, '')).status, 401);
   const interrupted = await replay(true);
   assert.equal(interrupted.status, 409);
-  assert.match((await interrupted.json()).error, /after saving preview destination receipt/);
+  assert.match(
+    (await interrupted.json()).error,
+    purchase
+      ? /after preview credit grant before saving receipt/
+      : /after saving preview destination receipt/
+  );
+  if (purchase) {
+    console.log(
+      JSON.stringify({ eventId: event.id, userId, paymentIntent: event.data.object.payment_intent })
+    );
+  }
   assert.equal(await (await replay(false)).json(), null);
 
   await delay(61000);
@@ -74,6 +105,6 @@ console.log(
     epoch,
     deliveries: deliveries.length,
     rejectedAlteredBody: true,
-    ...(mode === '--replay' && { replayedAfterInterruption: true }),
+    ...((mode === '--replay' || purchase) && { replayedAfterInterruption: true }),
   })
 );

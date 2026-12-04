@@ -325,6 +325,25 @@ async function replayWebhookFixture(request, env) {
 
   const deliver = async event => {
     if (event.id !== eventId || event.livemode !== false) throw new Error('Invalid preview event');
+    const session = event.data?.object;
+    if (session?.metadata?.preview_purchase === 'true') {
+      const userId = session.metadata.user_id;
+      const paymentIntent = session.payment_intent;
+      if (
+        event.type !== 'checkout.session.completed' ||
+        session.mode !== 'payment' ||
+        session.payment_status !== 'paid' ||
+        !/^[a-f0-9-]{36}$/.test(userId ?? '') ||
+        !/^pi_preview_[a-f0-9-]{36}$/.test(paymentIntent ?? '')
+      ) {
+        throw new Error('Invalid preview credit pack event');
+      }
+      const credit = env.CREDIT_AUTHORITY.getByName('preview-billing');
+      await credit.addPurchasedCredits(userId, 6, 'pi_' + paymentIntent, 'Preview credit pack');
+      await credit.flush();
+      if (interrupt)
+        throw new Error('Interrupted after preview credit grant before saving receipt');
+    }
     const received = new Date().toISOString();
     const payload = JSON.stringify(event);
     const [, receipt] = await env.APP_DB.batch([
