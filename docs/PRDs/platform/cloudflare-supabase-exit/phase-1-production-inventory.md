@@ -125,3 +125,5 @@ The two rounds completed 2,048 measured requests across both lanes, with 128 sam
 | Clawback  |      5.920 ms |           5.239 ms |      4.466 ms |           4.323 ms |
 
 Admission, grants and clawbacks met the 20% p95 threshold in both rounds. Refund p95 was **32.6% above** PostgreSQL in round 1 and **5.5% above** in round 2. The architecture gate remains open because the first refund round exceeded the limit. The separate hosted qualification remains evidence for load, CPU, data integrity and password migration.
+
+A local candidate used direct Durable Object RPC to avoid duplicate HTTP body parsing. It passed six Workerd tests and all ledger assertions in the same two-round staging workload. Its refund p95 was 4.947 ms against 6.302 ms in round 1, and 28.632 ms against 5.178 ms in round 2. All four operations exceeded their limits in round 2. The result did not establish a repeatable latency improvement. The committed qualification Worker retains the forwarding path used in the hosted run. [Cloudflare Durable Object RPC](https://developers.cloudflare.com/durable-objects/api/stub/)
