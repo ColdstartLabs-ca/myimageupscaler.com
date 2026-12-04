@@ -413,6 +413,7 @@ export default {
           '/api/cron/email-lifecycle',
           '/api/cron/gallery-cleanup',
           '/api/cron/upscale-tail-refund',
+          '/api/cron/database-retention',
         ].includes(path) &&
         request.method === 'POST'
       ) {
