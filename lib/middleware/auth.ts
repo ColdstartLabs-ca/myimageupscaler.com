@@ -57,14 +57,20 @@ export async function verifyApiAuth(
   req: NextRequest
 ): Promise<{ user: { id: string; email?: string } } | { error: NextResponse }> {
   const authHeader = req.headers.get('Authorization');
-  if (
-    !req.headers.has('Authorization') &&
-    req.method === 'GET' &&
-    req.nextUrl.pathname === '/api/me'
-  ) {
+  const pathname = req.nextUrl.pathname;
+  const nativeRead = req.method === 'GET' && ['/api/me', '/api/upscale'].includes(pathname);
+  const nativeDelivery = req.method === 'POST' && pathname === '/api/upscale/output';
+  if (!req.headers.has('Authorization') && (nativeRead || nativeDelivery)) {
     try {
       const user = await getRequestNativeUser(req);
-      if (user) return { user };
+      if (user) {
+        if (nativeDelivery && req.headers.get('Origin') !== new URL(serverEnv.BASE_URL).origin) {
+          return {
+            error: NextResponse.json({ error: 'Invalid request origin' }, { status: 403 }),
+          };
+        }
+        return { user };
+      }
     } catch {
       return {
         error: NextResponse.json({ error: 'Authentication unavailable' }, { status: 503 }),

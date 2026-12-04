@@ -5,12 +5,13 @@ import { readFile } from 'node:fs/promises';
 const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
 const operatorToken = (await readFile(process.argv[2], 'utf8')).trim();
 const password = 'PreviewOnly2026!';
-const request = (path, body, token) =>
+const request = (path, body, token, headers = {}) =>
   fetch(origin + path, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       ...(token && { authorization: 'Bearer ' + token }),
+      ...headers,
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
@@ -36,12 +37,32 @@ const [owner, outsider] = await Promise.all([
   signIn('preview-output@example.test'),
   signIn('preview-alt@example.test'),
 ]);
+async function nativeCookie(session) {
+  const response = await request('/api/auth/bridge', {}, session.access_token, { origin });
+  assert.equal(response.status, 204);
+  return response.headers
+    .getSetCookie()
+    .map(value => value.split(';')[0])
+    .join('; ');
+}
+const [ownerCookie, outsiderCookie] = await Promise.all([
+  nativeCookie(owner),
+  nativeCookie(outsider),
+]);
+const nativeDownload = (cookie, body, requestOrigin = origin) =>
+  request('/api/upscale/output', body, null, { cookie, origin: requestOrigin });
+assert.equal((await nativeDownload(ownerCookie, {}, 'https://another.example.test')).status, 403);
+assert.equal((await nativeDownload(ownerCookie, {})).status, 400);
 const userId = owner.user.id;
 const jobId = randomUUID();
 const deliveryToken = randomUUID() + randomUUID();
 const outputUrl = 'https://miu-supabase-exit-preview.replicate.delivery/synthetic.webp';
 
-await authority('importBalances', userId, 0, 0);
+try {
+  await authority('importBalances', userId, 0, 0);
+} catch (error) {
+  if (error.message !== 'Imported balances differ from the authoritative account') throw error;
+}
 await authority(
   'addPurchasedCredits',
   userId,
@@ -56,7 +77,10 @@ const input = {
   storagePath: userId + '/preview.webp',
   model: 'preview-model',
   tier: 'preview',
-  resultContext: { fixture: true },
+  resultContext: {
+    response: { modelDisplayName: 'Fixture', mimeType: 'image/webp', usedTier: 'preview' },
+    startedAt: Date.now(),
+  },
   amount: 1,
   batchLimit: 30,
   deliveryToken,
@@ -92,6 +116,16 @@ const download = (session, token = deliveryToken) =>
     { reservationJobId: jobId, deliveryToken: token },
     session?.access_token
   );
+const capability = { reservationJobId: jobId, deliveryToken };
+const getNativeJob = cookie =>
+  fetch(origin + '/api/upscale?jobId=' + jobId, {
+    headers: { cookie },
+    signal: AbortSignal.timeout(20_000),
+  });
+const nativeJob = await getNativeJob(ownerCookie);
+assert.equal(nativeJob.status, 200);
+assert.equal((await nativeJob.json()).jobId, jobId);
+assert.equal((await getNativeJob(outsiderCookie)).status, 404);
 const [anonymous, foreign, badCapability] = await Promise.all([
   download(),
   download(outsider),
@@ -100,12 +134,13 @@ const [anonymous, foreign, badCapability] = await Promise.all([
 assert.equal(anonymous.status, 401);
 assert.equal(foreign.status, 404);
 assert.equal(badCapability.status, 404);
+assert.equal((await nativeDownload(outsiderCookie, capability)).status, 404);
 
 const expected = await readFile(
   new URL('../../../public/before-after/women-after.webp', import.meta.url)
 );
-for (let i = 0; i < 2; i += 1) {
-  const response = await download(owner);
+for (const getOutput of [() => download(owner), () => nativeDownload(ownerCookie, capability)]) {
+  const response = await getOutput();
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'image/webp');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
@@ -115,5 +150,5 @@ const completed = await authority('admitAsyncJob', input);
 assert.equal(completed.outcome, 'replay');
 assert.equal(completed.reservation.status, 'completed');
 assert.equal(completed.reservation.refund_transaction_id ?? null, null);
-assert.deepEqual(completed.balance, { subscription: 0, purchased: 0, total: 0 });
+assert.deepEqual(completed.balance, admission.balance);
 console.log(JSON.stringify({ userId, jobId, bytes: expected.byteLength, deliveries: 2 }));

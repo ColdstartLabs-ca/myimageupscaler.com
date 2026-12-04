@@ -7,7 +7,8 @@ ON CONFLICT(id) DO NOTHING;
 INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
 VALUES
   ('66666666-6666-4666-8666-666666666666', 'Preview legacy owner', 'preview@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z'),
-  ('77777777-7777-4777-8777-777777777777', 'Preview legacy alternate', 'preview-alt@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+  ('77777777-7777-4777-8777-777777777777', 'Preview legacy alternate', 'preview-alt@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z'),
+  ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'Preview output owner', 'preview-output@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
 ON CONFLICT(id) DO NOTHING;
 
 INSERT INTO subscriptions (

@@ -1,5 +1,6 @@
 import { IUpscaleConfig, ProcessingStage } from '@/shared/types/coreflow.types';
 import { TIMEOUTS } from '@shared/config/timeouts.config';
+import { clientEnv } from '@shared/config/env';
 import { createClient } from '@shared/utils/supabase/client';
 import { analytics } from '@client/analytics';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
@@ -996,11 +997,13 @@ export async function listActiveAsyncUpscaleJobs(
   options: IProcessImageOptions = {}
 ): Promise<IAsyncUpscaleJobListResponse> {
   const accessToken = await getAccessToken();
-  if (!accessToken) throw new Error('Authentication required to list upscale jobs');
+  if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
+    throw new Error('Authentication required to list upscale jobs');
+  }
 
   const response = await fetch('/api/upscale?active=1', {
     method: 'GET',
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     cache: 'no-store',
     signal: requestSignal(options.signal, 10_000),
   });
@@ -1019,9 +1022,13 @@ export async function resumeAsyncUpscale(
   options: IProcessImageOptions = {}
 ): Promise<IProcessImageResult> {
   const accessToken = await getAccessToken();
-  if (!accessToken) throw new Error('Authentication required to resume upscale job');
+  if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
+    throw new Error('Authentication required to resume upscale job');
+  }
 
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const headers: Record<string, string> = accessToken
+    ? { Authorization: `Bearer ${accessToken}` }
+    : {};
   const statusUrl = `/api/upscale?jobId=${encodeURIComponent(jobId)}`;
   let response: Response;
   try {

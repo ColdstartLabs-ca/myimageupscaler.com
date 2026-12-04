@@ -179,6 +179,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `c695682d-bb73-4b32-8438-c7267f2548fd` restored the dashboard in a fresh Chromium browser context containing only the native cookie. It displayed the original 65 credits without a legacy cookie. The hosted test also verified a protected localized page, trusted account email despite a forged header, R2 thumbnail bytes and denial after dashboard sign-out. The earlier build correctly served the thumbnail and localized HTML but failed to restore the account in the fresh browser. The 46 related unit tests, the additional native restore unit test, `yarn verify` and both builds passed. Native access is verified for account reads, dashboard pages and gallery thumbnails. Other workflows remain open.
 
+- Preview version `3422d404-afb8-4388-b24c-352610ea69ee` accepted the native cookie for saved upscale status and delivery. An unrelated synthetic account received 404, a cross-origin cookie request received 403, and the bearer and cookie deliveries returned the same 83,214 bytes. The DO showed one completed reservation, no refund and no change from its admitted balance. The ordinary upscale workflow used one credit across concurrent submissions. Browser account/R2 smoke, 48 related tests, `yarn verify` and both builds passed. This slice covers recovering already-admitted jobs and downloading their output. Native-only uploads and new admissions remain open.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** IN PROGRESS
