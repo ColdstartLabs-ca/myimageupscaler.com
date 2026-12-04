@@ -172,3 +172,20 @@ The same staggered test with direct Durable Object RPC passed the 1.20× thresho
 | Grant     |      0.838 / 0.854 / 0.943 |   1.086 / 1.138 / 1.281 |
 | Refund    |      0.864 / 0.964 / 0.979 |   1.314 / 1.319 / 1.219 |
 | Clawback  |      0.782 / 0.876 / 1.180 |   1.163 / 1.282 / 1.171 |
+
+### Hosted direct Durable Object RPC qualification
+
+Worker version `9bb23c77-0683-4fe0-8fa9-6111ea260884` completed 14,400 financial calls in 1,800.003 seconds at eight per second, from 03:17:03.274 to 03:47:03.277 UTC on December 4. Every expected operation, ID and balance matched the authoritative ledger and D1 projection. An independent D1 query confirmed 1,800 entries per operation, 64 seeds and final balances of 192 subscription credits and 1,536 purchased credits across the 64 users. The outbox drained with zero pending entries. Twelve bcrypt logins upgraded to scrypt and all twelve follow-up logins preserved their imported UUIDs.
+
+| Operation | Client p95 | CPU log samples | Sampled CPU p95 | Sampled CPU maximum |
+| --------- | ---------: | --------------: | --------------: | ------------------: |
+| Admit     |  66.498 ms |              30 |            3 ms |                4 ms |
+| Grant     |  65.933 ms |              30 |            2 ms |                5 ms |
+| Refund    |   65.91 ms |              18 |            3 ms |                3 ms |
+| Clawback  |  65.385 ms |              28 |            1 ms |                2 ms |
+
+Workers GraphQL Analytics reported zero errors across an estimated 14,423 Worker invocations for the exact window, with 0.703 ms CPU p95 and 0.964 ms p99 across the Worker. Workers Observability also recorded 107 Durable Object RPC samples at 2 ms CPU p95 and 658 alarm samples at 3 ms p95. Both groups peaked at 6 ms. All 24 Auth logins had 191 ms combined CPU p95 and 246 ms maximum, within the default 30-second Workers Paid limit. [Workers Analytics query](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+
+The repeat measured 14,400 D1 projection writes, 2,789,376 bytes of D1 growth, and 3,600,384 bytes of DO SQLite. The 12-month finance-only projection adds 9,980 D1 writes per month and roughly 23 MB to the starting database. The broader 12-month model above uses 15.3% of the target database limit and 30.5% and 33.2% of the account's included reads and writes, respectively. Phase 3 must verify amplification on the converted schema.
+
+**Architecture sign-off (migration engineering): Option A, SQLite Durable Objects with direct RPC for branching financial writes and D1 for relational projections.** The matched local staging runs establish latency parity for the four fixture operations. The hosted run establishes throughput, ordinary CPU headroom and correctness for the qualification slice. The Phase 3 release work still needs production contract parity, full provider circuit behavior, and staged deployment and recovery.
