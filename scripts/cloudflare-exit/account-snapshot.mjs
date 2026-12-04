@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { importCreditReferences } from './credit-snapshot.mjs';
 import { applyPostgresBatch, atCheckpoint } from './replication-checkpoint.mjs';
 
 const serialId = z.number().int().positive().safe();
@@ -849,7 +850,7 @@ export function applyAccountBatch(db, batch) {
   return applySnapshotBatch(db, replicationSource, batch);
 }
 
-export function applyFinanceBatch(db, batch) {
+export async function applyFinanceBatch(db, batch, authority) {
   if (
     !Array.isArray(batch.changes) ||
     batch.changes.some(
@@ -857,7 +858,30 @@ export function applyFinanceBatch(db, batch) {
     )
   )
     throw new Error('Unexpected financial replication table');
-  return applySnapshotBatch(db, 'public.credit_state', batch);
+  const result = await applySnapshotBatch(db, 'public.credit_state', batch);
+  if (!authority) return result;
+
+  const ledgerIds = [
+    ...new Set(
+      batch.changes
+        .filter(change => change.table === 'credit_transactions' && change.kind !== 'delete')
+        .map(change => change.row.id)
+    ),
+  ];
+  // The source advances only after both stores have accepted the batch. A D1 replay still repairs DO references.
+  for (let offset = 0; offset < ledgerIds.length; offset += pageSize) {
+    const page = ledgerIds.slice(offset, offset + pageSize);
+    const { results } = await db
+      .prepare(
+        `SELECT user_id, amount, type, reference_id FROM credit_transactions
+       WHERE id IN (${page.map(() => '?').join(',')}) AND amount > 0
+         AND type IN ('purchase','subscription') AND reference_id IS NOT NULL ORDER BY id`
+      )
+      .bind(...page)
+      .all();
+    await importCreditReferences(authority, results);
+  }
+  return result;
 }
 
 function applySnapshotBatch(db, source, batch) {

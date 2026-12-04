@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { applyFinanceBatch } from '../account-snapshot.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 
 const { outputFiles } = await build({
@@ -426,6 +427,56 @@ test('credit grants preserve source references, pool balances and durable projec
           .all()
       ).results,
       [imported]
+    );
+    await sink
+      .prepare(
+        'CREATE TABLE migration_checkpoints (source TEXT PRIMARY KEY, position TEXT, batch_digest TEXT)'
+      )
+      .run();
+    await sink
+      .prepare("INSERT INTO migration_checkpoints VALUES ('public.credit_state', '0/0', NULL)")
+      .run();
+    const latePurchase = { ...imported, id: randomUUID(), reference_id: 'pi_after_snapshot' };
+    const lateInvoice = {
+      ...imported,
+      id: randomUUID(),
+      type: 'subscription',
+      reference_id: 'invoice_in_after_snapshot',
+    };
+    const late = {
+      previousPosition: '0/0',
+      position: '0/1',
+      changes: [latePurchase, lateInvoice].map(row => ({
+        kind: 'upsert',
+        table: 'credit_transactions',
+        row,
+      })),
+    };
+    await assert.rejects(
+      applyFinanceBatch(sink, late, {
+        ...authority,
+        importPurchaseReferences: () => Promise.reject(new Error('credit authority unavailable')),
+      }),
+      /credit authority unavailable/
+    );
+    assert.equal(await applyFinanceBatch(sink, late, authority), 'replayed');
+    assert.equal(await call('addPurchasedCredits', id, 9, latePurchase.reference_id), 64);
+    const invoiceRetry = await call(
+      'applySubscriptionInvoice',
+      id,
+      lateInvoice.reference_id,
+      9,
+      100,
+      'never',
+      'Fixture'
+    );
+    assert.equal(invoiceRetry.applied, false);
+    assert.equal(
+      await sink
+        .prepare('SELECT count(*) AS count FROM credit_transactions WHERE reference_id IN (?,?)')
+        .bind(latePurchase.reference_id, lateInvoice.reference_id)
+        .first('count'),
+      2
     );
     const asyncUser = '88888888-8888-4888-8888-888888888888';
     const asyncJob = '99999999-9999-4999-8999-999999999999';

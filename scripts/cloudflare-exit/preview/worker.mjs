@@ -1092,9 +1092,15 @@ export default {
           response = new Response(null, { status: 401 });
         } else {
           try {
-            const apply =
-              path === '/__preview/credit-deltas' ? applyFinanceBatch : applyAccountBatch;
-            const result = await apply(env.APP_DB, await request.json());
+            const batch = await request.json();
+            const result =
+              path === '/__preview/credit-deltas'
+                ? await applyFinanceBatch(
+                    env.APP_DB,
+                    batch,
+                    env.CREDIT_AUTHORITY.getByName('preview-billing')
+                  )
+                : await applyAccountBatch(env.APP_DB, batch);
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });

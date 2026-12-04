@@ -57,6 +57,10 @@ export async function importCreditSnapshotPage(db, authority, rows) {
   );
   await db.batch(rows.map(row => insert.bind(...ledgerColumns.map(column => row[column]))));
 
+  await importCreditReferences(authority, rows);
+}
+
+export async function importCreditReferences(authority, rows) {
   const subscriptions = rows
     .filter(row => row.type === 'subscription' && row.amount > 0 && row.reference_id !== null)
     .map(row => row.reference_id);
