@@ -1,5 +1,6 @@
 /* eslint-disable import/no-default-export -- Next.js custom image loaders require a default export. */
 import type { ImageLoaderProps } from 'next/image';
+import { clientEnv } from '@shared/config/env';
 
 const SITE_ORIGIN = 'https://myimageupscaler.com';
 const SITE_HOSTNAMES = new Set(['myimageupscaler.com', 'www.myimageupscaler.com']);
@@ -18,6 +19,10 @@ function isSupabasePublicObject(url: URL): boolean {
   return (
     url.hostname.endsWith('.supabase.co') && url.pathname.startsWith(SUPABASE_PUBLIC_OBJECT_PREFIX)
   );
+}
+
+function hasImageResizing(): boolean {
+  return !new URL(clientEnv.BASE_URL).hostname.endsWith('.workers.dev');
 }
 
 /**
@@ -39,6 +44,8 @@ export function getCdnImageUrl(src: string, width: number, quality = 75): string
   if (!isRelativePath && !isSameOrigin) {
     return src;
   }
+
+  if (!hasImageResizing()) return url.pathname + url.search;
 
   return `/cdn-cgi/image/width=${width},quality=${quality},format=auto${url.pathname}${url.search}`;
 }
@@ -83,6 +90,7 @@ export default function imageLoader({ src, width, quality }: ImageLoaderProps): 
   // R2 blog images are public and on a same-zone custom domain, so the site's
   // Cloudflare image resizing can transform them from the absolute source.
   if (isR2PublicAsset(url.hostname)) {
+    if (!hasImageResizing()) return src;
     return `/cdn-cgi/image/width=${width},quality=${requestedQuality},format=auto/${url.toString()}`;
   }
 

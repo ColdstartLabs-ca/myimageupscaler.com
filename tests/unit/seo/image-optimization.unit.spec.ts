@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import imageLoader, { getCdnImageUrl } from '@client/utils/image-loader';
+import { clientEnv } from '@shared/config/env';
+
+vi.mock('@shared/config/env', () => ({
+  clientEnv: { BASE_URL: 'https://myimageupscaler.com' },
+}));
 
 const ROOT = path.resolve(process.cwd());
 const configSource = fs.readFileSync(path.join(ROOT, 'next.config.js'), 'utf8');
@@ -31,6 +36,21 @@ describe('custom image optimization', () => {
     expect(getCdnImageUrl('/logo/horizontal-logo-compact.png', 100)).toBe(
       '/cdn-cgi/image/width=100,quality=75,format=auto/logo/horizontal-logo-compact.png'
     );
+  });
+
+  it('uses original assets on workers.dev preview hosts', () => {
+    const original = clientEnv.BASE_URL;
+    clientEnv.BASE_URL = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
+    try {
+      expect(getCdnImageUrl('/logo/horizontal-logo-compact.png', 100)).toBe(
+        '/logo/horizontal-logo-compact.png'
+      );
+      expect(
+        imageLoader({ src: 'https://assets.myimageupscaler.com/blog/preview.webp', width: 390 })
+      ).toBe('https://assets.myimageupscaler.com/blog/preview.webp');
+    } finally {
+      clientEnv.BASE_URL = original;
+    }
   });
 
   it('should route the acceptance blog hero through Supabase image transforms', () => {

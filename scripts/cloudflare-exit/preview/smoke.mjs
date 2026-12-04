@@ -82,6 +82,13 @@ try {
   await dialog.getByRole('button', { name: /^sign in$/i }).click();
   await accountRead;
   await page.waitForURL('**/dashboard');
+  await page.waitForFunction(() =>
+    [...document.images].some(
+      image =>
+        new URL(image.currentSrc || image.src, location.origin).pathname ===
+          '/logo/horizontal-logo-compact.png' && image.naturalWidth > 0
+    )
+  );
   await page
     .getByText('65', { exact: true })
     .filter({ visible: true })

@@ -10,6 +10,10 @@ Maintenance rules:
 - Full pre-rollup detail for 2026-05 → 2026-10-19 stays in git: `git show 3bdb8f1e:docs/SEO/maintenance/seo-changes-backlog.md`.
 - Link related reports, PRDs, or follow-up backlog files instead of pasting long analysis.
 
+## 2026-12-03
+
+- The Supabase exit preview serves original image assets on its `workers.dev` host, where Cloudflare Image Resizing returned 404. The loader keeps edge resizing on canonical site hosts. All 113 affected image, navbar and R2 blog tests passed. [Supabase exit PRD](../../PRDs/platform/cloudflare-supabase-exit/cloudflare-supabase-exit-prd.md)
+
 ## 2026-11-28
 
 ### PRD-TR-2026-11-04 — blog cache invalidation, tracked tool upsell, sitemap/test hygiene (deployed 2026-11-28)
