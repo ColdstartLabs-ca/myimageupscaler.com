@@ -115,6 +115,45 @@ try {
   });
   assert.equal(nativeProfile.status, 200);
   assert.equal((await nativeProfile.json()).email, email);
+  const nativeModels = await fetchPreview('/api/models', {
+    headers: { cookie: recoverCookie, 'X-User-Id': other.user.id },
+  });
+  const bearerModels = await fetchPreview('/api/models', { headers: auth(owner) });
+  assert.equal(nativeModels.status, 200);
+  assert.equal(bearerModels.status, 200);
+  const nativeEntitlement = await nativeModels.json();
+  assert.equal(nativeEntitlement.userTier, 'hobby');
+  assert.deepEqual(nativeEntitlement, await bearerModels.json());
+  assert.equal((await fetchPreview('/api/models')).status, 401);
+  const quote = (headers, requestOrigin = origin) =>
+    fetchPreview('/api/credit-estimate', {
+      method: 'POST',
+      headers: { ...headers, origin: requestOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        config: { scale: 2, qualityTier: 'face-restore', inputWidth: 1000, inputHeight: 1000 },
+      }),
+    });
+  assert.equal(
+    (await quote({ cookie: recoverCookie }, 'https://another.example.test')).status,
+    403
+  );
+  const [nativeQuote, bearerQuote] = await Promise.all([
+    quote({ cookie: recoverCookie }),
+    quote(auth(owner)),
+  ]);
+  assert.equal(nativeQuote.status, 200, await nativeQuote.clone().text());
+  assert.equal(bearerQuote.status, 200);
+  const estimate = await nativeQuote.json();
+  assert.ok(estimate.breakdown.totalCredits > 0 && estimate.canAfford);
+  assert.equal(estimate.userCredits, 65);
+  assert.deepEqual(estimate, await bearerQuote.json());
+  console.log(
+    JSON.stringify({
+      modelTier: nativeEntitlement.userTier,
+      quotedCredits: estimate.breakdown.totalCredits,
+    })
+  );
+
   const uploadId = randomUUID();
   const requestUpload = requestOrigin =>
     fetchPreview('/api/upscale/upload', {

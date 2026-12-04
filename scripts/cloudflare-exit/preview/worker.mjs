@@ -287,9 +287,12 @@ export default {
           void original.body?.cancel().catch(() => {});
         }
       } else if (
-        ['/api/upscale', '/api/upscale/output', '/api/upscale/failure-observation'].includes(
-          path
-        ) &&
+        [
+          '/api/upscale',
+          '/api/upscale/output',
+          '/api/upscale/failure-observation',
+          '/api/credit-estimate',
+        ].includes(path) &&
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);

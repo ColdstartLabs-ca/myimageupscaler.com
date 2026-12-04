@@ -60,7 +60,9 @@ export async function verifyApiAuth(
   const pathname = req.nextUrl.pathname;
   const nativeRead =
     req.method === 'GET' &&
-    ['/api/me', '/api/upscale', '/api/credits/history', '/api/gallery'].includes(pathname);
+    ['/api/me', '/api/upscale', '/api/credits/history', '/api/gallery', '/api/models'].includes(
+      pathname
+    );
   const nativeMutation =
     (req.method === 'POST' &&
       [
@@ -69,6 +71,7 @@ export async function verifyApiAuth(
         '/api/upscale/upload',
         '/api/upscale/failure-observation',
         '/api/gallery',
+        '/api/credit-estimate',
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname));
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {

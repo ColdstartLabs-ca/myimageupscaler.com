@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ModelRegistry } from '@server/services/model-registry';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { readModelEntitlementProfile } from '@server/cloudflare/upscale-account';
 import { ErrorCodes, createErrorResponse } from '@shared/utils/errors';
 import { createLogger } from '@server/monitoring/logger';
 import { serverEnv } from '@shared/config/env';
@@ -56,11 +56,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     } else {
       // Get user's subscription tier from database
       // Also check purchased_credits_balance to grant paid model access to credit purchasers
-      const { data: profile, error: profileError } = await supabaseAdmin
-        .from('profiles')
-        .select('subscription_status, subscription_tier, purchased_credits_balance')
-        .eq('id', userId)
-        .single();
+      const { data: profile, error: profileError } = await readModelEntitlementProfile(userId);
 
       if (profileError || !profile) {
         logger.error('Failed to fetch user profile', { userId, error: profileError });
