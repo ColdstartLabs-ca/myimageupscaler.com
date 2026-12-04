@@ -71,6 +71,7 @@
     "NEXT_PUBLIC_SUPABASE_URL": "https://miu-supabase-exit-preview.jfurtado141.workers.dev/__preview/supabase",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY": "preview-fixture-public-key",
     "SUPABASE_SERVICE_ROLE_KEY": "preview-fixture-service-key",
+    "ACCOUNT_READS_ON_D1": "1",
     "ENV": "production",
     "CLOUDFLARE_ACCOUNT_ID": "miu-supabase-exit-fixtures",
     "R2_ACCESS_KEY_ID": "preview-fixture-access-key",

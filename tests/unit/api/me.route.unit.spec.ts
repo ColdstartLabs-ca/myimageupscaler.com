@@ -3,9 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@app/api/me/route';
 import { middleware } from '../../../middleware';
 
-const { from, getUser } = vi.hoisted(() => ({ from: vi.fn(), getUser: vi.fn() }));
+const { from, getUser, cloudflareContext } = vi.hoisted(() => ({
+  from: vi.fn(),
+  getUser: vi.fn(),
+  cloudflareContext: vi.fn(),
+}));
 
 vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from } }));
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
 vi.mock('@supabase/ssr', () => ({ createServerClient: () => ({ auth: { getUser } }) }));
 vi.mock('@shared/config/env', () => ({
   clientEnv: {
@@ -109,6 +114,57 @@ describe('GET /api/me', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ userId: USER_ID, profile: null, subscription: null });
+  });
+
+  it('reads only the verified caller from the bound Cloudflare account database', async () => {
+    const profile = {
+      id: USER_ID,
+      subscription_credits_balance: 13,
+      purchased_credits_balance: 22,
+    };
+    const subscription = { id: 'sub_preview', user_id: USER_ID, cancel_at_period_end: 0 };
+    const bind = vi.fn().mockReturnThis();
+    const prepare = vi.fn().mockReturnValue({ bind });
+    const batch = vi.fn().mockResolvedValue([{ results: [profile] }, { results: [subscription] }]);
+    cloudflareContext.mockReturnValue({
+      env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { prepare, batch } },
+    });
+
+    const response = await GET(
+      new NextRequest(`http://localhost/api/me?userId=${OTHER_USER_ID}`, {
+        headers: { 'X-User-Id': USER_ID },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      userId: USER_ID,
+      profile,
+      subscription: { ...subscription, cancel_at_period_end: false },
+    });
+    expect(bind.mock.calls).toEqual([[USER_ID], [USER_ID]]);
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a Cloudflare profile exists without imported credit balances', async () => {
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+    const prepare = vi.fn().mockReturnValue({ bind: vi.fn().mockReturnThis() });
+    const batch = vi.fn().mockResolvedValue([
+      {
+        results: [
+          { id: USER_ID, subscription_credits_balance: null, purchased_credits_balance: null },
+        ],
+      },
+      { results: [] },
+    ]);
+    cloudflareContext.mockReturnValue({
+      env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { prepare, batch } },
+    });
+    const response = await GET(
+      new NextRequest('http://localhost/api/me', { headers: { 'X-User-Id': USER_ID } })
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(from).not.toHaveBeenCalled();
   });
 
   it('preserves the subscription read on schemas without scheduled change columns', async () => {

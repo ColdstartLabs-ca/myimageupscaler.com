@@ -22,14 +22,16 @@ async function signIn(address) {
 }
 
 const [owner, other] = await Promise.all([signIn(email), signIn('preview-alt@example.test')]);
-const [homepage, unauthorized, ownAccount, forged, ownImage, foreignImage] = await Promise.all([
-  fetchPreview('/'),
-  fetchPreview('/api/me'),
-  fetchPreview('/api/me', { headers: auth(owner) }),
-  fetchPreview('/api/me', { headers: { ...auth(owner), 'X-User-Id': other.user.id } }),
-  fetchPreview(image, { headers: auth(owner) }),
-  fetchPreview(image, { headers: auth(other) }),
-]);
+const [homepage, unauthorized, ownAccount, altAccount, forged, ownImage, foreignImage] =
+  await Promise.all([
+    fetchPreview('/'),
+    fetchPreview('/api/me'),
+    fetchPreview('/api/me', { headers: auth(owner) }),
+    fetchPreview('/api/me', { headers: auth(other) }),
+    fetchPreview('/api/me', { headers: { ...auth(owner), 'X-User-Id': other.user.id } }),
+    fetchPreview(image, { headers: auth(owner) }),
+    fetchPreview(image, { headers: auth(other) }),
+  ]);
 assert.equal(homepage.status, 200);
 assert.equal(homepage.headers.get('x-robots-tag'), 'noindex, nofollow');
 assert.equal(unauthorized.status, 401);
@@ -37,6 +39,13 @@ assert.equal(ownAccount.status, 200);
 const own = await ownAccount.json();
 assert.equal(own.userId, owner.user.id);
 assert.equal(own.profile.subscription_credits_balance + own.profile.purchased_credits_balance, 65);
+assert.equal(own.subscription, null);
+assert.equal(altAccount.status, 200);
+const alternate = await altAccount.json();
+assert.equal(alternate.userId, other.user.id);
+assert.equal(alternate.profile.purchased_credits_balance, 8);
+assert.equal(alternate.subscription.id, 'sub_preview_trial');
+assert.equal(alternate.subscription.cancel_at_period_end, true);
 assert.equal(forged.status, 200);
 assert.equal((await forged.json()).userId, owner.user.id);
 assert.equal(ownImage.status, 200);

@@ -1,0 +1,15 @@
+INSERT INTO profiles (id, subscription_status, subscription_tier, created_at, updated_at)
+VALUES
+  ('66666666-6666-4666-8666-666666666666', NULL, NULL, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z'),
+  ('77777777-7777-4777-8777-777777777777', 'trialing', 'preview', '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO subscriptions (
+  id, user_id, status, price_id, current_period_start, current_period_end, trial_end,
+  cancel_at_period_end, created_at, updated_at
+)
+VALUES (
+  'sub_preview_trial', '77777777-7777-4777-8777-777777777777', 'trialing', 'price_preview_trial',
+  '2026-12-04T04:00:00.000Z', '2027-01-04T04:00:00.000Z', '2027-01-04T04:00:00.000Z', 1,
+  '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z'
+) ON CONFLICT(id) DO NOTHING;
