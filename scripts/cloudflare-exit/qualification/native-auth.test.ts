@@ -493,6 +493,114 @@ test('native email accounts support recovery and confirmed registration', async 
       }
     );
 
+    await testContext.test(
+      'native email change requires both inboxes and consumes the approval',
+      async () => {
+        const mail: { to: string; link: string; stage: string }[] = [];
+        const authWithEmailChange = createNativeAuth(
+          db,
+          origin,
+          secret,
+          { send: async () => {} },
+          {
+            send: async () => {},
+            provision: async () => {},
+            sendEmailChange: async (user, link, stage) => {
+              mail.push({ to: user.email, link, stage });
+            },
+          }
+        );
+        const newEmail = 'native-email-updated@example.test';
+        let request = 50;
+        const send = (path: string, body: Record<string, string>, cookie = '') =>
+          authWithEmailChange.handler(
+            new Request(origin + '/api/auth/' + path, {
+              method: 'POST',
+              headers: {
+                origin,
+                'content-type': 'application/json',
+                cookie,
+                'cf-connecting-ip': '192.0.2.' + ++request,
+              },
+              body: JSON.stringify(body),
+            })
+          );
+        const signIn = await send('sign-in/email', { email, password: replacement });
+        assert.equal(signIn.status, 200);
+        const cookie = signIn.headers.getSetCookie()[0]?.split(';')[0];
+        assert.ok(cookie);
+        const getToken = ({ link }: { link: string }) => {
+          const token = new URLSearchParams(new URL(link).hash.slice(1)).get('change-email');
+          assert.ok(token);
+          return token;
+        };
+        const lookup = () =>
+          db.prepare('SELECT email FROM "user" WHERE id=?').bind(userId).first('email');
+        assert.equal((await send('email/change', { newEmail })).status, 401);
+        assert.equal(
+          (await send('email/confirm-change', { token: 'invalid.token.value' })).status,
+          400
+        );
+        assert.equal(
+          (await send('email/change', { newEmail: 'native-change@example.test' }, cookie)).status,
+          200
+        );
+        assert.deepEqual(mail, []);
+        assert.equal(
+          (await send('email/change', { newEmail: 'stale-address@example.test' }, cookie)).status,
+          200
+        );
+        const stale = getToken(mail.shift()!);
+        assert.equal((await send('email/change', { newEmail }, cookie)).status, 200);
+        assert.equal(mail.length, 1);
+        assert.deepEqual({ to: mail[0].to, stage: mail[0].stage }, { to: email, stage: 'current' });
+        assert.equal(await lookup(), email);
+        const firstToken = getToken(mail[0]);
+        assert.equal((await send('email/confirm-change', { token: stale })).status, 400);
+        assert.equal(mail.length, 1);
+        assert.deepEqual(await (await send('email/confirm-change', { token: firstToken })).json(), {
+          stage: 'new',
+        });
+        assert.equal(mail.length, 2);
+        assert.deepEqual({ to: mail[1].to, stage: mail[1].stage }, { to: newEmail, stage: 'new' });
+        assert.equal(await lookup(), email);
+        const finalToken = getToken(mail[1]);
+        const foreignId = crypto.randomUUID();
+        const foreignEmail = 'foreign-email-change@example.test';
+        await db
+          .prepare('INSERT INTO "user" VALUES (?, ?, ?, 1, NULL, ?, ?)')
+          .bind(foreignId, 'Foreign user', foreignEmail, now, now)
+          .run();
+        const bridge = await authWithEmailChange.api.bridgeLegacySession({
+          asResponse: true,
+          body: { userId: foreignId, email: foreignEmail, legacySessionId: crypto.randomUUID() },
+          headers: new Headers(),
+        });
+        assert.equal(bridge.status, 204);
+        const foreignCookie = bridge.headers.getSetCookie()[0]?.split(';')[0];
+        assert.ok(foreignCookie);
+        assert.equal(
+          (await send('email/confirm-change', { token: finalToken }, foreignCookie)).status,
+          403
+        );
+        const approvals = await Promise.all([
+          send('email/confirm-change', { token: finalToken }, cookie),
+          send('email/confirm-change', { token: finalToken }, cookie),
+        ]);
+        assert.deepEqual(approvals.map(response => response.status).sort(), [200, 400]);
+        assert.equal(await lookup(), newEmail);
+        assert.equal(
+          (await authWithEmailChange.api.getSession({ headers: new Headers({ cookie }) }))?.user
+            .email,
+          newEmail
+        );
+        assert.equal((await send('sign-in/email', { email, password: replacement })).status, 401);
+        const login = await send('sign-in/email', { email: newEmail, password: replacement });
+        assert.equal(login.status, 200);
+        assert.equal((await login.json()).user.id, userId);
+      }
+    );
+
     await testContext.test('registration cannot sign in before verified provisioning', async () => {
       const confirmations: string[] = [];
       const provisioned: string[] = [];

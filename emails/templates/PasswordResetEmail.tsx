@@ -15,6 +15,7 @@ interface IPasswordResetEmailProps {
   userName?: string;
   resetUrl?: string;
   verificationUrl?: string;
+  emailChangeStage?: 'current' | 'new';
   baseUrl: string;
   supportEmail: string;
   appName?: string;
@@ -24,10 +25,24 @@ export function PasswordResetEmail({
   userName = 'there',
   resetUrl,
   verificationUrl,
+  emailChangeStage,
   baseUrl,
   supportEmail,
   appName = 'MyImageUpscaler',
 }: IPasswordResetEmailProps): React.JSX.Element {
+  const emailChange =
+    emailChangeStage === 'current'
+      ? {
+          title: 'Approve Your Email Change',
+          instructions:
+            'Approve the request to change your MyImageUpscaler email address. We will then send a confirmation link to the new address.',
+        }
+      : emailChangeStage === 'new'
+        ? {
+            title: 'Confirm Your New Email',
+            instructions: 'Confirm this address to finish changing your MyImageUpscaler email.',
+          }
+        : null;
   return (
     <Html>
       <Head />
@@ -39,23 +54,25 @@ export function PasswordResetEmail({
 
           <Section style={content}>
             <Text style={heading}>
-              {verificationUrl ? 'Confirm Your Email' : 'Reset Your Password'}
+              {emailChange?.title ??
+                (verificationUrl ? 'Confirm Your Email' : 'Reset Your Password')}
             </Text>
             <Text style={paragraph}>Hi {userName},</Text>
             <Text style={paragraph}>
-              {verificationUrl
-                ? 'Confirm your email if you created a MyImageUpscaler account.'
-                : 'We received a request to reset your password. Click the button below to create a new password.'}
+              {emailChange?.instructions ??
+                (verificationUrl
+                  ? 'Confirm your email if you created a MyImageUpscaler account.'
+                  : 'We received a request to reset your password. Click the button below to create a new password.')}
             </Text>
             <Text style={paragraph}>
-              {verificationUrl
+              {verificationUrl && !emailChange
                 ? 'If you did not create an account, you can ignore this email.'
                 : 'If you did not request this change, you can safely ignore this email.'}
             </Text>
 
             {verificationUrl ? (
               <Button href={verificationUrl} style={button}>
-                Confirm Email
+                {emailChange?.title ?? 'Confirm Email'}
               </Button>
             ) : resetUrl ? (
               <Button href={resetUrl} style={button}>

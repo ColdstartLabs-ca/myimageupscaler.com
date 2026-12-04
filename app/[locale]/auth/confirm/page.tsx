@@ -12,14 +12,41 @@ function AuthConfirmContent() {
     'loading' | 'success' | 'verified_please_login' | 'setup_error'
   >('loading');
   const nativeConfirmation = useRef(false);
+  const [isEmailChange, setIsEmailChange] = useState(false);
   const [message, setMessage] = useState('Confirming your email...');
   const router = useRouter();
   const searchParams = useSearchParams();
   const t = useTranslations('auth.confirm');
+  const changeEmail = useTranslations('auth.emailChange');
 
   useEffect(() => {
     if (nativeConfirmation.current) return;
-    const token = new URLSearchParams(window.location.hash.slice(1)).get('native');
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const approval = fragment.get('change-email');
+    if (approval) {
+      nativeConfirmation.current = true;
+      setIsEmailChange(true);
+      void (async () => {
+        try {
+          const response = await fetch('/api/auth/email/confirm-change', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: approval }),
+          });
+          if (!response.ok) throw new Error('Email change approval failed');
+          const { stage } = await response.json();
+          const awaitingNew = stage === 'new';
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          setStatus(awaitingNew ? 'success' : 'verified_please_login');
+          setMessage(changeEmail(awaitingNew ? 'checkNew' : 'updated'));
+        } catch {
+          setStatus('setup_error');
+          setMessage(changeEmail('error'));
+        }
+      })();
+      return;
+    }
+    const token = fragment.get('native');
     if (token) {
       nativeConfirmation.current = true;
       void (async () => {
@@ -152,9 +179,13 @@ function AuthConfirmContent() {
     return () => {
       subscription.unsubscribe();
     };
-  }, [router, searchParams, t]);
+  }, [router, searchParams, t, changeEmail]);
 
   const handleLoginClick = () => {
+    if (isEmailChange) {
+      router.push('/dashboard/settings');
+      return;
+    }
     if (nativeConfirmation.current) {
       router.push('/?login=1&next=/dashboard');
       return;
@@ -217,13 +248,15 @@ function AuthConfirmContent() {
           </div>
 
           <h1 className="text-2xl font-bold text-foreground mb-2">
-            {status === 'setup_error'
-              ? 'Account Setup Error'
-              : status === 'success'
-                ? t('emailConfirmedTitle')
-                : status === 'verified_please_login'
+            {isEmailChange
+              ? changeEmail('title')
+              : status === 'setup_error'
+                ? 'Account Setup Error'
+                : status === 'success'
                   ? t('emailConfirmedTitle')
-                  : t('confirmingEmailTitle')}
+                  : status === 'verified_please_login'
+                    ? t('emailConfirmedTitle')
+                    : t('confirmingEmailTitle')}
           </h1>
 
           <p className="text-muted-foreground mb-6">{message}</p>
@@ -242,7 +275,7 @@ function AuthConfirmContent() {
                 onClick={handleLoginClick}
                 className="w-full px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-all duration-200 shadow-lg shadow-accent/25 hover:shadow-xl hover:shadow-accent/30 active:scale-[0.98] glow-blue"
               >
-                Log In Now
+                {isEmailChange ? changeEmail('settings') : 'Log In Now'}
               </button>
             </div>
           )}

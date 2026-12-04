@@ -5,6 +5,7 @@ import {
   createAuthMiddleware,
   getSessionFromCtx,
 } from 'better-auth/api';
+import { nativeEmailChangeEndpoints, type SendNativeEmailChange } from './native-email-change';
 import { usesNativePasswordAuthority } from './native-session';
 import { setSessionCookie } from 'better-auth/cookies';
 import { compare } from 'bcryptjs';
@@ -23,10 +24,12 @@ const activeBlock = `SELECT 1 FROM legacy_identity_blocks
 const nativeCutoverAuth = (
   database: NativeAuthDatabase,
   origin: string,
-  protectNativePasswords: boolean
+  protectNativePasswords: boolean,
+  emailChange: ReturnType<typeof nativeEmailChangeEndpoints>
 ) => ({
   id: 'native-cutover-auth',
   endpoints: {
+    ...emailChange,
     changeNativePassword: createAuthEndpoint(
       '/password/change',
       {
@@ -196,6 +199,7 @@ interface IAuthEmailDelivery {
 }
 
 interface INativeRegistration extends IAuthEmailDelivery {
+  sendEmailChange?: SendNativeEmailChange;
   provision(user: { id: string; createdAt: Date }): Promise<void>;
 }
 
@@ -211,7 +215,19 @@ export function createNativeAuth(
     database,
     secret,
     baseURL: origin,
-    plugins: [nativeCutoverAuth(database, origin, Boolean(recovery))],
+    plugins: [
+      nativeCutoverAuth(
+        database,
+        origin,
+        Boolean(recovery),
+        nativeEmailChangeEndpoints(
+          database,
+          origin,
+          secret,
+          recovery ? registration?.sendEmailChange : undefined
+        )
+      ),
+    ],
     session: {
       additionalFields: {
         legacySessionId: { type: 'string', required: false, input: false, returned: false },
@@ -262,7 +278,10 @@ export function createNativeAuth(
     rateLimit: {
       enabled: true,
       storage: 'database',
-      customRules: { '/password/change': { window: 60, max: 5 } },
+      customRules: {
+        '/password/change': { window: 60, max: 5 },
+        '/email/change': { window: 60, max: 5 },
+      },
     },
     advanced: {
       database: { generateId: () => crypto.randomUUID() },

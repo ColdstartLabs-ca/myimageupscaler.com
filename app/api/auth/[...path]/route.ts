@@ -22,7 +22,11 @@ async function handle(request: Request): Promise<Response> {
   const registrationRoute =
     request.method === 'POST' &&
     ['/api/auth/sign-up/email', '/api/auth/verify-email'].includes(path);
+  const emailChangeRoute =
+    request.method === 'POST' &&
+    ['/api/auth/email/change', '/api/auth/email/confirm-change'].includes(path);
   const allow =
+    emailChangeRoute ||
     registrationRoute ||
     recoveryRoute ||
     bridge ||
@@ -45,11 +49,13 @@ async function handle(request: Request): Promise<Response> {
   };
   const recoveryEnabled = NATIVE_AUTH_RECOVERY_ON_D1 === '1';
   const registrationEnabled = NATIVE_AUTH_SIGNUP_ON_D1 === '1';
+  const emailChangeEnabled = recoveryEnabled && registrationEnabled;
   const browserRecoverySignIn =
     path === '/api/auth/sign-in/email' && request.headers.get('x-miu-recovery-sign-in') === '1';
   if (
     (recoveryRoute && !recoveryEnabled) ||
     (registrationRoute && !registrationEnabled) ||
+    (emailChangeRoute && !emailChangeEnabled) ||
     (browserRecoverySignIn && !recoveryEnabled && !registrationEnabled)
   )
     return new Response(null, { status: 404, headers: noStore });
@@ -87,6 +93,15 @@ async function handle(request: Request): Promise<Response> {
               data: { userName: user.name, verificationUrl },
             });
             if (!result.success) throw new Error('Email verification delivery failed');
+          },
+          async sendEmailChange(user, verificationUrl, emailChangeStage) {
+            const result = await getEmailService().send({
+              to: user.email,
+              userId: user.id,
+              template: 'email-change',
+              data: { userName: user.name, verificationUrl, emailChangeStage },
+            });
+            if (!result.success) throw new Error('Email change delivery failed');
           },
           async provision(user) {
             const preferences = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
@@ -180,7 +195,10 @@ async function handle(request: Request): Promise<Response> {
   const body = await response.json();
   if (body) {
     delete body.token;
-    if (body.session) delete body.session.token;
+    if (body.session) {
+      delete body.session.token;
+      if (path === '/api/auth/get-session' && emailChangeEnabled) body.emailChangeEnabled = true;
+    }
   }
   headers.delete('content-length');
   return Response.json(body, { status: response.status, headers });

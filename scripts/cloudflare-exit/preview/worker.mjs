@@ -123,7 +123,9 @@ globalThis.fetch = async (input, init) => {
       await env.PREVIEW_R2.put('preview-mail/lifecycle/latest.html', html);
       return Response.json({ success: true, result: { message_id: messageId } });
     } else if (previewRegistrationEmail.test(to)) {
-      const link = html?.match(/href="([^"]+\/auth\/confirm#native=[a-zA-Z0-9_.-]+)"/)?.[1];
+      const link = html?.match(
+        /href="([^"]+\/auth\/confirm#(?:native|change-email)=[a-zA-Z0-9_.-]+)"/
+      )?.[1];
       if (!link || new URL(link).origin !== env.NEXT_PUBLIC_BASE_URL) {
         return new Response(null, { status: 400 });
       }
@@ -410,12 +412,17 @@ export default {
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);
-      } else if (path === '/api/auth/sign-up/email' && request.method === 'POST') {
+      } else if (
+        ['/api/auth/sign-up/email', '/api/auth/email/change'].includes(path) &&
+        request.method === 'POST'
+      ) {
         const body = await request
           .clone()
           .json()
           .catch(() => null);
-        response = previewRegistrationEmail.test(body?.email)
+        response = previewRegistrationEmail.test(
+          path.endsWith('/email/change') ? body?.newEmail : body?.email
+        )
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 400 });
       } else if (
@@ -427,6 +434,7 @@ export default {
           '/api/auth/reset-password',
           '/api/auth/password/change',
           '/api/auth/verify-email',
+          '/api/auth/email/confirm-change',
         ].includes(path) &&
         request.method === 'POST'
       ) {
