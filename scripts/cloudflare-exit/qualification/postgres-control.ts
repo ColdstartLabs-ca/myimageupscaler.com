@@ -129,7 +129,7 @@ export async function startPostgresControl(schemaArchive: string, logicalReplica
         image,
         '-c',
         'unix_socket_directories=/var/run/postgresql,/qualification-socket',
-        ...(logicalReplication ? ['-c', 'wal_level=logical'] : []),
+        ...(logicalReplication ? ['-c', 'wal_level=logical', '-c', 'max_replication_slots=5'] : []),
       ],
       { timeout: 30_000 }
     );

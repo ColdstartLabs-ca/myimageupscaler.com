@@ -26,7 +26,7 @@ export async function applyPostgresBatch(db, source, batch, prepareChange) {
     ''
   );
   const results = await db.batch([
-    ...changes.map(change => prepareChange(db, change, previous.text)),
+    ...changes.flatMap(change => prepareChange(db, change, previous.text)),
     db
       .prepare(
         'UPDATE migration_checkpoints SET position = ?, batch_digest = ? WHERE source = ? AND position = ?'

@@ -53,6 +53,23 @@ const tables = {
       engagement_discount_expires_at: timestamp.nullable(),
     },
   },
+  dispute_events: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      dispute_id: text,
+      user_id: uuid,
+      charge_id: text.nullable(),
+      invoice_id: text.nullable(),
+      amount_cents: integer.nonnegative(),
+      credits_held: integer.nonnegative(),
+      status: z.enum(['created', 'updated', 'closed', 'won']),
+      reason: text.nullable(),
+      evidence_due_at: timestamp.nullable(),
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+  },
   subscriptions: {
     cursorType: 'text',
     shape: {
@@ -76,7 +93,6 @@ const tables = {
   },
   credit_transactions: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       user_id: uuid,
@@ -101,7 +117,6 @@ const tables = {
   processing_credit_reservations: {
     cursorType: 'uuid',
     key: 'job_id',
-    partialUpdates: true,
     shape: {
       job_id: uuid,
       user_id: uuid,
@@ -156,7 +171,6 @@ const tables = {
   cron_job_health: {
     cursorType: 'text',
     key: 'job_key',
-    partialUpdates: true,
     shape: {
       job_key: text.refine(value => value.trim().length > 0),
       last_success_at: timestamp,
@@ -166,7 +180,6 @@ const tables = {
   },
   subscription_retention_events: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       event_key: text.min(1),
@@ -197,7 +210,6 @@ const tables = {
   },
   subscription_retention_rollout: {
     cursorType: 'boolean',
-    partialUpdates: true,
     shape: {
       id: z.literal(true).transform(Number),
       enabled: flag,
@@ -529,7 +541,6 @@ const tables = {
   },
   blog_images: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       url: text.min(1),
@@ -547,7 +558,6 @@ const tables = {
   },
   blog_posts: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       slug: text,
@@ -571,7 +581,6 @@ const tables = {
   },
   sync_runs: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       job_type: z.enum([
@@ -593,7 +602,6 @@ const tables = {
   },
   three_kings_sitemap_entries: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       refresh_run_id: uuid,
@@ -620,7 +628,6 @@ const tables = {
   },
   repeat_purchase_rollout: {
     cursorType: 'boolean',
-    partialUpdates: true,
     shape: {
       id: z.literal(true).transform(Number),
       auto_top_up_enabled: flag,
@@ -633,7 +640,6 @@ const tables = {
   auto_top_up_checkout_consents: {
     cursorType: 'uuid',
     key: 'consent_version',
-    partialUpdates: true,
     shape: {
       consent_version: uuid,
       user_id: uuid,
@@ -649,7 +655,6 @@ const tables = {
   auto_top_up_settings: {
     cursorType: 'uuid',
     key: 'user_id',
-    partialUpdates: true,
     shape: {
       user_id: uuid,
       enabled: flag,
@@ -673,7 +678,6 @@ const tables = {
   },
   auto_top_up_attempts: {
     cursorType: 'uuid',
-    partialUpdates: true,
     shape: {
       id: uuid,
       user_id: uuid,
@@ -697,7 +701,6 @@ const tables = {
   },
   experiment_arms: {
     cursorType: 'bigint',
-    partialUpdates: true,
     shape: {
       id: serialId,
       experiment_key: text,
@@ -715,7 +718,6 @@ const tables = {
   },
   experiment_assignments: {
     cursorType: 'bigint',
-    partialUpdates: true,
     shape: {
       id: serialId,
       experiment_key: text,
@@ -729,7 +731,6 @@ const tables = {
   },
   experiment_rewards: {
     cursorType: 'bigint',
-    partialUpdates: true,
     shape: {
       id: serialId,
       experiment_key: text,
@@ -747,7 +748,6 @@ const tables = {
   },
   pricing_bandit_arms: {
     cursorType: 'integer',
-    partialUpdates: true,
     shape: {
       id: serialId,
       region: text,
@@ -838,7 +838,7 @@ export function decodeAccountTransaction(transaction) {
     if (change.schema !== 'public' || !Object.hasOwn(tables, table)) {
       throw new Error('Unexpected account replication source');
     }
-    const { shape, key = 'id', partialUpdates } = tables[table];
+    const { shape, key = 'id' } = tables[table];
     const keyIndex = change.oldkeys?.keynames.indexOf(key);
     const previousId = keyIndex >= 0 ? change.oldkeys.keyvalues[keyIndex] : undefined;
     if (change.kind === 'delete') {
@@ -867,8 +867,8 @@ export function decodeAccountTransaction(transaction) {
         return [[column, value]];
       })
     );
-    // wal2json omits unchanged TOAST columns from UPDATE records.
-    const patch = partialUpdates && change.kind === 'update';
+    // wal2json omits unchanged TOAST columns from UPDATE records of every table.
+    const patch = change.kind === 'update';
     (patch
       ? z
           .object(shape)
@@ -895,43 +895,38 @@ export async function applyFinanceBatch(db, batch, authority) {
     )
   )
     throw new Error('Unexpected financial replication table');
-  const result = await applySnapshotBatch(db, 'public.credit_state', batch);
-  if (!authority) return result;
-
-  const ledgerIds = [
-    ...new Set(
-      batch.changes
-        .filter(change => change.table === 'credit_transactions' && change.kind !== 'delete')
-        .map(change => change.row.id)
-    ),
-  ];
-  // The source advances only after both stores have accepted the batch. A D1 replay still repairs DO references.
-  for (let offset = 0; offset < ledgerIds.length; offset += pageSize) {
-    const page = ledgerIds.slice(offset, offset + pageSize);
-    const { results } = await db
-      .prepare(
-        `SELECT user_id, amount, type, reference_id FROM credit_transactions
-       WHERE id IN (${page.map(() => '?').join(',')}) AND amount > 0
-         AND type IN ('purchase','subscription') AND reference_id IS NOT NULL ORDER BY id`
+  if (authority) {
+    // The DO references go in first: they are idempotent, and D1 advances the checkpoint that lets a
+    // resumed import skip this page. A crash between the stores must leave the page replayable.
+    const { shape } = tables.credit_transactions;
+    const references = batch.changes
+      .filter(change => change.table === 'credit_transactions' && change.kind !== 'delete')
+      .map(change =>
+        (change.kind === 'patch' ? z.object(shape).partial() : z.object(shape)).parse(change.row)
       )
-      .bind(...page)
-      .all();
-    await importCreditReferences(authority, results);
+      .filter(
+        row =>
+          row.user_id !== undefined &&
+          row.amount > 0 &&
+          ['purchase', 'subscription'].includes(row.type) &&
+          row.reference_id != null
+      );
+    await importCreditReferences(authority, references);
   }
-  return result;
+  return applySnapshotBatch(db, 'public.credit_state', batch);
 }
 
 function applySnapshotBatch(db, source, batch) {
   return applyPostgresBatch(db, source, batch, (database, change, previous) => {
     const { table } = change;
     if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
-    const { shape, key = 'id', partialUpdates } = tables[table];
+    const { shape, key = 'id' } = tables[table];
     if (change.kind === 'delete') {
       return database
         .prepare(`DELETE FROM ${table} WHERE ${key} = ? AND ${atCheckpoint}`)
         .bind(shape[key].parse(change.id), source, previous);
     }
-    const patch = partialUpdates && change.kind === 'patch';
+    const patch = change.kind === 'patch';
     if (!patch && change.kind !== 'upsert') {
       throw new Error('Unsupported account replication operation');
     }
@@ -949,7 +944,7 @@ function applySnapshotBatch(db, source, batch) {
         ? `COALESCE(${existing}, json_extract('missing source row', '$'))`
         : existing;
     });
-    return database
+    const upsert = database
       .prepare(
         `INSERT INTO ${table} (${columns.join(', ')})
       SELECT ${values.join(', ')} WHERE ${atCheckpoint}
@@ -962,5 +957,14 @@ function applySnapshotBatch(db, source, batch) {
         source,
         previous
       );
+    if (table !== 'subscription_retention_events' || row.event_key === undefined) return upsert;
+    // The D1 subscription trigger may already hold its own copy of this event under the same
+    // unique event_key. The PostgreSQL row is authoritative, so the copy goes first.
+    return [
+      database
+        .prepare(`DELETE FROM ${table} WHERE event_key = ? AND id <> ? AND ${atCheckpoint}`)
+        .bind(row.event_key, row.id, source, previous),
+      upsert,
+    ];
   });
 }

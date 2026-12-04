@@ -97,9 +97,18 @@ test('Auth snapshot preserves the credential and Google subject and fails atomic
     };
     await assert.rejects(importAuthSnapshotPage(db, [other, { ...user, name: 'Drift' }]));
     assert.equal(await db.prepare('SELECT count(*) AS n FROM "user"').first('n'), 1);
-    await assert.rejects(
-      importAuthSnapshotPage(db, [{ ...other, banned_until: '2099-01-01T00:00:00.000Z' }]),
-      /blocked source user/
+    // Banned and deleted users import like any other. The identity-block replication source carries
+    // the ban or deletion, so one such account cannot abort the whole cutover import.
+    await importAuthSnapshotPage(db, [
+      {
+        ...other,
+        banned_until: '2099-01-01T00:00:00.000Z',
+        deleted_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+    assert.equal(
+      await db.prepare('SELECT count(*) AS n FROM "user" WHERE id = ?').bind(other.id).first('n'),
+      1
     );
     await assert.rejects(
       importAuthSnapshotPage(db, [

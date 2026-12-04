@@ -105,9 +105,6 @@ export async function importAuthSnapshotPage(db, rows) {
   for (const row of parsed.data) {
     if (seen.has(row.id)) throw new Error('Repeated source user in auth snapshot page');
     seen.add(row.id);
-    if (row.deleted_at || (row.banned_until && Date.parse(row.banned_until) > Date.now())) {
-      throw new Error('Auth snapshot contains a blocked source user');
-    }
     statements.push(
       db
         .prepare(insertUser)

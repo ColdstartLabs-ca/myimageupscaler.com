@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import {
@@ -1053,6 +1053,278 @@ test('replicates updates and deletions using a boolean rollout key', async () =>
     assert.equal(
       await db.prepare('SELECT COUNT(*) AS count FROM repeat_purchase_rollout').first('count'),
       0
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('WAL updates on any table keep the TOAST columns that wal2json omits', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    for (const migration of [
+      '0002_migration_checkpoints',
+      '0005_account_reads',
+      '0016_account_replication_checkpoint',
+      '0019_processing_jobs',
+    ]) {
+      const schema = await readFile(
+        new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        schema
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
+    const at = '2026-12-04T03:00:00.000000Z';
+    const user_id = randomUUID();
+    const job = {
+      id: randomUUID(),
+      user_id,
+      status: 'processing',
+      input_image_path: 'in.png',
+      output_image_path: null,
+      credits_used: 1,
+      processing_mode: 'standard',
+      settings: { scale: 2, blob: 'x'.repeat(4000) },
+      error_message: null,
+      created_at: at,
+      completed_at: null,
+      updated_at: at,
+      model_id: null,
+      quality_tier: null,
+      scale: null,
+      effective_resolution: null,
+      provider_cost_usd: null,
+      credits_charged: null,
+    };
+    const profile = {
+      id: user_id,
+      stripe_customer_id: null,
+      subscription_status: null,
+      subscription_tier: null,
+      role: 'user',
+      created_at: at,
+      updated_at: at,
+      signup_country: null,
+      region_tier: null,
+      is_flagged_freeloader: false,
+      engagement_discount_offered_at: null,
+      engagement_discount_expires_at: null,
+    };
+    await importAccountSnapshotPage(db, 'profiles', [profile]);
+    await importAccountSnapshotPage(db, 'processing_jobs', [job]);
+    const columns = ['id', 'status', 'updated_at'];
+    const [change] = decodeAccountTransaction({
+      change: [
+        {
+          schema: 'public',
+          table: 'processing_jobs',
+          kind: 'update',
+          columnnames: columns,
+          columnvalues: [job.id, 'completed', '2026-12-04 04:00:00+00'],
+          columntypes: ['uuid', 'text', 'timestamp with time zone'],
+          oldkeys: { keynames: ['id'], keyvalues: [job.id] },
+        },
+      ],
+    });
+    assert.equal(change.kind, 'patch');
+    assert.equal(
+      await applyAccountBatch(db, { previousPosition: '0/0', position: '0/1', changes: [change] }),
+      'applied'
+    );
+    assert.deepEqual(
+      await db
+        .prepare("SELECT status, json_extract(settings, '$.scale') AS scale FROM processing_jobs")
+        .first(),
+      { status: 'completed', scale: 2 }
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('dispute history survives the snapshot and WAL replication', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    for (const migration of [
+      '0002_migration_checkpoints',
+      '0005_account_reads',
+      '0016_account_replication_checkpoint',
+      '0048_dispute_events',
+    ]) {
+      const schema = await readFile(
+        new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        schema
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
+    const at = '2026-12-04T03:00:00.000000Z';
+    const user_id = randomUUID();
+    await importAccountSnapshotPage(db, 'profiles', [
+      {
+        id: user_id,
+        stripe_customer_id: 'cus_dispute',
+        subscription_status: 'active',
+        subscription_tier: 'pro',
+        role: 'user',
+        created_at: at,
+        updated_at: at,
+        signup_country: null,
+        region_tier: null,
+        is_flagged_freeloader: false,
+        engagement_discount_offered_at: null,
+        engagement_discount_expires_at: null,
+      },
+    ]);
+    const dispute = {
+      id: randomUUID(),
+      dispute_id: 'dp_snapshot',
+      user_id,
+      charge_id: 'ch_snapshot',
+      invoice_id: null,
+      amount_cents: 1900,
+      credits_held: 100,
+      status: 'created',
+      reason: 'fraudulent',
+      evidence_due_at: at,
+      created_at: at,
+      updated_at: at,
+    };
+    await importAccountSnapshotPage(db, 'dispute_events', [dispute]);
+    assert.deepEqual(await db.prepare('SELECT * FROM dispute_events').first(), dispute);
+    const [change] = decodeAccountTransaction({
+      change: [
+        {
+          schema: 'public',
+          table: 'dispute_events',
+          kind: 'update',
+          columnnames: ['id', 'status', 'updated_at'],
+          columnvalues: [dispute.id, 'won', '2026-12-04 04:00:00+00'],
+          columntypes: ['uuid', 'text', 'timestamp with time zone'],
+          oldkeys: { keynames: ['id'], keyvalues: [dispute.id] },
+        },
+      ],
+    });
+    await applyAccountBatch(db, { previousPosition: '0/0', position: '0/1', changes: [change] });
+    assert.equal(await db.prepare('SELECT status FROM dispute_events').first('status'), 'won');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('replaying a subscription cancellation keeps the PostgreSQL retention event over the D1 trigger copy', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    const run = async migration => {
+      const sql = await readFile(
+        new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
+        'utf8'
+      );
+      // Keep each CREATE TRIGGER ... END; body whole.
+      const statements = [];
+      let pending = '';
+      for (const part of sql.split(';')) {
+        pending += part + ';';
+        if (/\bCREATE\s+TRIGGER\b/i.test(pending) && !/\bEND\s*;$/i.test(pending.trim())) continue;
+        if (pending.replace(/;/g, '').trim()) statements.push(pending.trim());
+        pending = '';
+      }
+      await db.batch(statements.map(value => db.prepare(value)));
+    };
+    const dir = new URL('../../../d1/migrations/', import.meta.url);
+    for (const file of (await readdir(dir)).filter(name => name.endsWith('.sql')).sort())
+      await run(file.slice(0, -4));
+    const at = '2026-12-04T03:00:00.000000Z';
+    const user_id = randomUUID();
+    const profile = {
+      id: user_id,
+      stripe_customer_id: 'cus_retention',
+      subscription_status: 'active',
+      subscription_tier: 'pro',
+      role: 'user',
+      created_at: at,
+      updated_at: at,
+      signup_country: null,
+      region_tier: null,
+      is_flagged_freeloader: false,
+      engagement_discount_offered_at: null,
+      engagement_discount_expires_at: null,
+    };
+    const subscription = {
+      id: 'sub_retention',
+      user_id,
+      status: 'active',
+      price_id: 'price_a',
+      current_period_start: at,
+      current_period_end: at,
+      cancel_at_period_end: false,
+      canceled_at: null,
+      created_at: at,
+      updated_at: at,
+      trial_end: null,
+      cancellation_reason: null,
+      scheduled_price_id: null,
+      scheduled_change_date: null,
+      retention_claim_id: null,
+      retention_claimed_at: null,
+    };
+    await importAccountSnapshotPage(db, 'profiles', [profile]);
+    await importAccountSnapshotPage(db, 'subscriptions', [subscription]);
+    const event = {
+      id: randomUUID(),
+      event_key: 'cancellation_scheduled:' + subscription.id,
+      subscription_id: subscription.id,
+      user_id,
+      event_type: 'cancellation_scheduled',
+      variant: 'holdout',
+      reason: 'Budget changed',
+      current_price_id: 'price_a',
+      target_price_id: null,
+      current_monthly_cents: 1900,
+      target_monthly_cents: null,
+      amount_cents: null,
+      metadata: { source: 'postgres' },
+      occurred_at: at,
+    };
+    const changes = [
+      {
+        table: 'subscriptions',
+        kind: 'upsert',
+        row: { ...subscription, cancel_at_period_end: true },
+      },
+      { table: 'subscription_retention_events', kind: 'upsert', row: event },
+    ];
+    const batch = { previousPosition: '0/0', position: '0/1', changes };
+    assert.equal(await applyAccountBatch(db, batch), 'applied');
+    assert.deepEqual(
+      (await db.prepare('SELECT id, reason FROM subscription_retention_events').all()).results,
+      [{ id: event.id, reason: event.reason }]
     );
   } finally {
     await runtime.dispose();

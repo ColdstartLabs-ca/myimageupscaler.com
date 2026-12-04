@@ -22,6 +22,7 @@ const { database, container } = fixture;
 const keys = {
   profiles: 'id',
   subscriptions: 'id',
+  dispute_events: 'id',
   auto_top_up_settings: 'user_id',
   saved_images: 'id',
   credit_transactions: 'id',
@@ -118,7 +119,13 @@ try {
     }
   };
   await load(
-    upserts(['profiles', 'subscriptions', 'auto_top_up_settings', 'saved_images']),
+    upserts([
+      'profiles',
+      'subscriptions',
+      'dispute_events',
+      'auto_top_up_settings',
+      'saved_images',
+    ]),
     batch => applyAccountBatch(d1, batch)
   );
   await load(source.balances, batch => applyCreditBalanceBatch(d1, authority, batch));
@@ -178,6 +185,11 @@ try {
     'credit_transactions',
     ['id', 'user_id', 'amount', 'type', 'reference_id'],
     ['created_at']
+  );
+  await same(
+    'dispute_events',
+    ['id', 'dispute_id', 'user_id', 'charge_id', 'amount_cents', 'credits_held', 'status'],
+    ['created_at', 'evidence_due_at']
   );
   await same('auto_top_up_settings', ['user_id', 'enabled']);
   await same('saved_images', ['id', 'user_id']);

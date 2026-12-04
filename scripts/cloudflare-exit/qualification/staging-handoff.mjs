@@ -69,6 +69,7 @@ const migrations = [
   '0017_legacy_identity_blocks',
   '0032_gallery_auth_activity',
   '0035_async_hard_worker_observation',
+  '0048_dispute_events',
   '0050_credit_replication_checkpoint',
   '0051_legacy_balance_checkpoint',
 ];
@@ -221,6 +222,12 @@ try {
   }
   await tx(async client => {
     await subscription(client, subA, A);
+    await q(
+      client,
+      `INSERT INTO public.dispute_events (dispute_id,user_id,charge_id,amount_cents,credits_held,status,created_at,updated_at)
+      VALUES ('dp_handoff',$1,'ch_handoff',1900,100,'created',$2,$2)`,
+      [A, at]
+    );
     await ledger(client, usageId, A, -3, 'usage', 'handoff-usage', longDescription);
     await ledger(client, bonusId, A, 2, 'bonus', null, 'temporary bonus');
     await ledger(client, id(), A, 6, 'purchase', 'pi_test_handoff_base', 'base purchase');
@@ -238,7 +245,7 @@ try {
     await ban(client, X, '2030-01-01T00:00:00.123Z');
   });
 
-  // 2. Six slots, one snapshot each. Each "between" write commits after export and before import.
+  // 2. One slot and one exported snapshot for six sources. Each "between" write commits after the export and before the import.
   const read = (table, connection) => readAccountSnapshot(connection, table);
   const upserts = async (connection, tables) =>
     (
@@ -251,16 +258,14 @@ try {
   const sources = [
     {
       name: 'public.account_state',
-      slot: 'miu_handoff_account',
-      tables: 'public.profiles,public.subscriptions',
-      snapshot: connection => upserts(connection, ['profiles', 'subscriptions']),
+      tables: 'public.profiles,public.subscriptions,public.dispute_events',
+      snapshot: connection => upserts(connection, ['profiles', 'subscriptions', 'dispute_events']),
       decode: decodeAccountTransaction,
       apply: batch => applyAccountBatch(d1, batch),
       between: () => tx(client => subscription(client, 'sub_between_' + A, A)),
     },
     {
       name: 'public.credit_balances',
-      slot: 'miu_handoff_balances',
       tables: 'public.profiles',
       snapshot: async connection =>
         (
@@ -273,7 +278,6 @@ try {
     },
     {
       name: 'public.credit_state',
-      slot: 'miu_handoff_finance',
       tables: 'public.credit_transactions,public.processing_credit_reservations',
       snapshot: connection =>
         upserts(connection, ['credit_transactions', 'processing_credit_reservations']),
@@ -284,7 +288,6 @@ try {
     },
     {
       name: 'public.webhook_events',
-      slot: 'miu_handoff_webhook',
       tables: 'public.webhook_events',
       snapshot: async connection =>
         (
@@ -298,7 +301,6 @@ try {
     },
     {
       name: 'auth.sessions.revocations',
-      slot: 'miu_handoff_sessions',
       tables: 'auth.sessions',
       snapshot: async connection => {
         const { rows } = await connection.query(
@@ -321,7 +323,6 @@ try {
     },
     {
       name: 'auth.users.blocks',
-      slot: 'miu_handoff_blocks',
       tables: 'auth.users',
       snapshot: async connection =>
         (
@@ -339,61 +340,75 @@ try {
     },
   ];
   const blocked = new Set([X, Y, Z]);
-  for (const source of sources) {
-    Object.assign(source, { changes: 0, transactions: 0 });
-    const replication = fixture.replicationConnection();
-    const reader = await database.connect();
-    try {
-      await replication.connect();
-      const {
-        rows: [slot],
-      } = await replication.query(
-        `CREATE_REPLICATION_SLOT ${source.slot} LOGICAL wal2json (SNAPSHOT 'export')`
-      );
-      assert.match(slot.snapshot_name, /^[0-9A-F-]+$/i);
+  // Production allows five replication slots, so ONE slot feeds every source. Its exported snapshot
+  // and consistent point serve all of them, and each transaction is routed by table.
+  const slotName = 'miu_handoff';
+  const tableList = [...new Set(sources.flatMap(source => source.tables.split(',')))].join(',');
+  const replication = fixture.replicationConnection();
+  try {
+    await replication.connect();
+    const {
+      rows: [slot],
+    } = await replication.query(
+      `CREATE_REPLICATION_SLOT ${slotName} LOGICAL wal2json (SNAPSHOT 'export')`
+    );
+    assert.match(slot.snapshot_name, /^[0-9A-F-]+$/i);
+    for (const source of sources) {
+      Object.assign(source, { slot: slotName, changes: 0, transactions: 0 });
       source.cursor = slot.consistent_point;
       await source.between();
-      await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      await reader.query(`SET TRANSACTION SNAPSHOT '${slot.snapshot_name}'`);
-      source.initial = await source.snapshot(reader);
-      await reader.query('COMMIT');
-    } finally {
-      reader.release(true);
-      await replication.end();
     }
+    for (const source of sources) {
+      const reader = await database.connect();
+      try {
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        await reader.query(`SET TRANSACTION SNAPSHOT '${slot.snapshot_name}'`);
+        source.initial = await source.snapshot(reader);
+        await reader.query('COMMIT');
+      } finally {
+        reader.release(true);
+      }
+    }
+  } finally {
+    await replication.end();
+  }
+  for (const source of sources) {
     source.snapshotRows = source.initial.length;
     // The CreditAuthority accepts at most 64 changes per batch, so a real snapshot loads in chained pages.
     for (const batch of snapshotBatches(source.initial, source.cursor))
       assert.equal(await source.apply(batch), 'applied', source.name);
   }
 
-  // 3. Drain one slot through its applier: apply, verify the D1 checkpoint, replay-check, then advance the slot.
-  async function drain(source, upto = null) {
+  // 3. Drain the slot: route each transaction's changes to the sources that own their tables. Each
+  // source applies and verifies its D1 checkpoint, replay-checks, and the slot advances last.
+  async function drainAll(upto = null) {
     const { rows } = await database.query(
       `SELECT lsn::text, data::jsonb FROM pg_logical_slot_peek_changes(
         $1, $2::pg_lsn, NULL, 'include-lsn', 'true', 'include-timestamp', 'true', 'add-tables', $3)`,
-      [source.slot, upto, source.tables]
+      [slotName, upto, tableList]
     );
     for (const { lsn, data } of rows) {
       assert.equal(data.nextlsn, lsn);
-      if (data.change.length === 0) continue;
-      const changes = source.decode(data);
-      const batch = { previousPosition: source.cursor, position: lsn, changes };
-      assert.equal(await source.apply(batch), 'applied', source.name);
-      assert.equal(await checkpoint(source.name), lsn);
+      for (const source of sources) {
+        const owned = source.tables.split(',');
+        const change = data.change.filter(item => owned.includes(`${item.schema}.${item.table}`));
+        if (change.length === 0) continue;
+        const changes = source.decode({ ...data, change });
+        const batch = { previousPosition: source.cursor, position: lsn, changes };
+        assert.equal(await source.apply(batch), 'applied', source.name);
+        assert.equal(await checkpoint(source.name), lsn);
+        source.cursor = source.lastApplied = lsn;
+        source.lastBatch = batch;
+        source.transactions++;
+        source.changes += changes.length;
+      }
       const advanced = await database.query(
         'SELECT end_lsn::text FROM pg_replication_slot_advance($1, $2::pg_lsn)',
-        [source.slot, lsn]
+        [slotName, lsn]
       );
       assert.equal(advanced.rows[0].end_lsn, lsn);
-      source.cursor = source.lastApplied = lsn;
-      source.lastBatch = batch;
-      source.transactions++;
-      source.changes += changes.length;
     }
   }
-  const drainAll = (upto = null) =>
-    sources.reduce((chain, source) => chain.then(() => drain(source, upto)), Promise.resolve());
 
   // 4. Two delta cycles across every source.
   await tx(async client => {
@@ -416,6 +431,11 @@ try {
       client,
       "UPDATE public.subscriptions SET status='past_due', cancel_at_period_end=true, updated_at=$2 WHERE id=$1",
       [subA, at]
+    );
+    await q(
+      client,
+      "UPDATE public.dispute_events SET status='won', updated_at=$1 WHERE dispute_id='dp_handoff'",
+      [at]
     );
     await q(client, 'DELETE FROM public.profiles WHERE id=$1', [B]);
   });
@@ -526,7 +546,8 @@ try {
   const canonical = row =>
     Object.fromEntries(
       Object.entries(row)
-        .filter(([name]) => name !== 'observation_version')
+        // D1-only columns: production profiles never had dispute_status.
+        .filter(([name]) => !['observation_version', 'dispute_status'].includes(name))
         .map(([name, value]) => {
           if (typeof value === 'boolean') return [name, Number(value)];
           if (['attempt_history', 'result_context'].includes(name) && typeof value === 'string')
@@ -566,6 +587,7 @@ try {
   for (const [table, column] of [
     ['profiles', 'id'],
     ['subscriptions', 'id'],
+    ['dispute_events', 'id'],
     ['credit_transactions', 'id'],
     ['processing_credit_reservations', 'job_id'],
   ]) {
