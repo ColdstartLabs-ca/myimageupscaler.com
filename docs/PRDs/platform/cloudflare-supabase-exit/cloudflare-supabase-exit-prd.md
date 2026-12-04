@@ -82,7 +82,7 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 **Status:** IN PROGRESS
 **Inputs:** Read-only production inspection (Supabase Management API / read-only SQL, Cloudflare account/Workers plan & D1 limits, live OAuth/provider console config, Baselime/Worker telemetry).
 
-- Production catalog, OAuth flags, Auth cohorts, storage counts and observed workload are in the [production inventory](phase-1-production-inventory.md). Migration owners and live schema drift are reconciled in the [disposition matrix](phase-1-disposition.md). The management signing-key status, Google OAuth console verification, and Cloudflare billing SKU remain open.
+- Production catalog, OAuth flags, Auth cohorts, storage counts and observed workload are in the [production inventory](phase-1-production-inventory.md). Migration owners and live schema drift are reconciled in the [disposition matrix](phase-1-disposition.md). Cloudflare account billing directly confirms Workers Paid. The management signing-key status and Google OAuth console verification remain open.
 - AC-2 qualification code is in [scripts/cloudflare-exit/qualification](../../../../scripts/cloudflare-exit/qualification). Four local workerd tests and an eight-second deployed smoke run passed on a dedicated synthetic Worker and D1 database. The 30-minute load run and production-to-target performance and capacity checks are pending.
 
 - [ ] **AC-1 [shared, migration engineer]:** Complete read-only production inventory and **Table, RPC, Script & Trigger Disposition Matrix** covering all 48 tables, 68 active RPCs, 30 triggers, live Auth providers (Google/Facebook/Azure) + OAuth console secret provenance, active session/refresh-token cohort age distribution, JWT signing algorithm (HS256 vs JWKS), remaining legacy storage objects, operator/diagnostic scripts (`scripts/fix-subscription.ts`, `scripts/diagnostics/paid-funnel-scorecard.ts`, `scripts/setup/*`, `.agents/skills/credit-admin/`), and live Cloudflare Workers Paid + D1 quota status. Proof: checked-in inventory & disposition matrix in the Phase 1 PR with exact byte counts and owners. Evidence pending.
@@ -90,8 +90,11 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 ### Phase 2: Pre-Cutover Decoupling — Browser Data APIs & Final Storage Cleanup
 
-**Status:** NOT STARTED (can ship to production safely while Supabase remains primary)
+**Status:** IN PROGRESS (browser API changes are local until release authorization)
 **Inputs:** `client/store/userStore.ts`, `client/store/auth/authStateHandler.ts`, `client/services/stripeService.ts`, `server/services/galleryStorage.service.ts`, `scripts/storage/`.
+
+- On December 3 Pacific time, João authorized revoking browser access to the legacy credit-decrement function after a verified backup. `yarn db:backup` created the `backup_2026-12-03_18-36-47` archive set in the protected local backups directory. `yarn db:backups` listed it and `gzip -t` passed on the combined dump, schema and data. An isolated PostgreSQL 17 restore completed and returned 31,333 Auth users and 31,333 profiles. The production change was limited to the permission revoke. An independent production catalog check confirmed browser roles lost access and the service role retained it. The health API returned healthy.
+- The corresponding [migration](../../../../supabase/migrations/20261204013217_revoke_browser_legacy_credit_decrement.sql) has a PostgreSQL role regression test. Production received the SQL directly. The migration version still needs to be recorded by the normal migration workflow.
 
 - [ ] **AC-3 [local+prod, app engineer]:** Zero browser `.from()` or `.rpc()` calls remain in `client/`. User profile/role/subscription/credit reads move behind authenticated first-party `/api/*` routes (`/api/me`, `/api/credits/*`, `/api/subscription/*`), and client-callable `decrement_credits` is retired or blocked from browser context. Proof: `rg "\.from\(|\.rpc\(" client/` returns 0 DB calls, unit/API/E2E tests pass, and production deploy verifies zero regression with Supabase live. Evidence pending.
 - [ ] **AC-4 [shared, migration engineer]:** Remaining Supabase Storage tail (`upscale-inputs`), `storage_backend = 'supabase'` gallery fallback branches, and `gallery_legacy_deletions` journal are reconciled against R2, purged via frozen verified manifests where safe, or explicitly archived; `storage.from(` matches zero active runtime paths while preserving the accepted `blog_posts:b26a2f86-ec30-40d0-8a33-bca21bfb7417` baseline exception. Proof: manifest reconciliation with zero newly missing objects and clean gallery/upload tests. Evidence pending.
@@ -141,7 +144,7 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 ## Blocked on
 
-- **Phase 1 → Phase 2+ architecture sign-off:** Confirm Cloudflare Workers Paid status and lock Option A (DO + D1) vs Option B (D1-only) based on AC-2 measurements.
+- **Phase 1 → Phase 2+ architecture sign-off:** Workers Paid is confirmed. Lock Option A (DO + D1) vs Option B (D1-only) after AC-2 measurements and the production comparable baseline.
 - **Production cutover and irreversible Supabase retirement** require João's separate authorization after Phase 5 staging evidence passes. Before any destructive production DB action, run `yarn db:backup`, confirm the new archives with `yarn db:backups` and `gzip -t`, verify an isolated restore, audit Auth backup coverage separately, and verify R2 manifests. Hold production cutover if any backup check fails. [Supabase backup and restore coverage](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore)
 
 ## Decisions
