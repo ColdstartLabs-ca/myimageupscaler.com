@@ -55,6 +55,7 @@ test('credit grants preserve source references, pool balances and durable projec
       '0004_processing_credit_reservations',
       '0006_async_reservation_context',
       '0007_async_prediction_id',
+      '0008_async_observation_state',
     ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -456,6 +457,112 @@ test('credit grants preserve source references, pool balances and durable projec
         provider_prediction_id: 'preview_prediction',
         provider_phase: 'processing',
       }
+    );
+    const failure = {
+      status: 'failed',
+      failureKind: 'billing',
+      failureMessage: 'Fixture rejection',
+    };
+    const apply = (attempt, lease, observation) =>
+      call('applyAsyncObservation', asyncUser, asyncJob, attempt, lease, observation);
+    assert.equal((await apply(jobId, winner.observation_token, failure)).transitioned, false);
+    assert.equal((await apply(attemptId, jobId, failure)).transitioned, false);
+    assert.equal((await apply(attemptId, null, failure)).transitioned, false);
+    await assert.rejects(
+      apply(attemptId, winner.observation_token, { ...failure, failureKind: 'unknown' }),
+      /invalid provider failure kind/i
+    );
+    await sink
+      .prepare(
+        `CREATE TRIGGER fixture_refund_failure BEFORE UPDATE OF failure_code
+       ON processing_credit_reservations BEGIN SELECT RAISE(ABORT, 'fixture refund unavailable'); END`
+      )
+      .run();
+    const observations = await Promise.all(
+      Array.from({ length: 20 }, () => apply(attemptId, winner.observation_token, failure))
+    );
+    assert.equal(observations.filter(result => result.transitioned).length, 1);
+    for (const result of observations) {
+      assert.deepEqual(result.balance, { subscription: 4, purchased: 3, total: 7 });
+      assert.equal(result.reservation.status, 'refunded');
+      assert.equal(result.reservation.provider_phase, 'failed');
+      assert.equal(result.reservation.failure_code, 'PROCESSING_FAILED');
+      assert.equal(result.reservation.failure_reason, failure.failureMessage);
+    }
+    await assert.rejects(call('flush'), /fixture refund unavailable/);
+    const asyncRefunds = sink
+      .prepare("SELECT amount FROM credit_transactions WHERE user_id = ? AND type = 'refund'")
+      .bind(asyncUser);
+    assert.deepEqual((await asyncRefunds.all()).results, []);
+    await sink.prepare('DROP TRIGGER fixture_refund_failure').run();
+    await call('flush');
+    assert.deepEqual((await asyncRefunds.all()).results, [{ amount: 5 }]);
+    assert.deepEqual(
+      await sink
+        .prepare(
+          'SELECT status, provider_phase, failure_code, failure_reason, next_observation_at FROM processing_credit_reservations WHERE job_id = ?'
+        )
+        .bind(asyncJob)
+        .first(),
+      {
+        status: 'refunded',
+        provider_phase: 'failed',
+        failure_code: 'PROCESSING_FAILED',
+        failure_reason: failure.failureMessage,
+        next_observation_at: null,
+      }
+    );
+    assert.equal(
+      (await call('admitAsyncJob', { ...input, jobId: nextAsyncJob })).outcome,
+      'provider_unavailable'
+    );
+    await call('recordProviderOutcome', 'image-processing', true);
+    const retry = await call('admitAsyncJob', { ...input, jobId: nextAsyncJob });
+    assert.equal(retry.outcome, 'admitted');
+    const prediction = 'preview_next_prediction';
+    assert.equal(
+      await call(
+        'recordAsyncPrediction',
+        asyncUser,
+        nextAsyncJob,
+        retry.reservation.attempt_id,
+        prediction
+      ),
+      true
+    );
+    const lease = await call('claimAsyncObservation', asyncUser, nextAsyncJob);
+    const applyRetry = observation =>
+      call(
+        'applyAsyncObservation',
+        asyncUser,
+        nextAsyncJob,
+        retry.reservation.attempt_id,
+        lease.observation_token,
+        observation
+      );
+    await assert.rejects(
+      applyRetry({ status: 'succeeded', outputUrl: 'https://example.test/image.webp' }),
+      /invalid provider output/i
+    );
+    const staged = await applyRetry({
+      status: 'succeeded',
+      outputUrl: 'https://abc.replicate.delivery/output.webp',
+      outputMimeType: 'image/webp',
+      providerCompletedAt: new Date().toISOString(),
+    });
+    assert.equal(staged.transitioned, true);
+    assert.equal(staged.reservation.provider_phase, 'succeeded');
+    assert.deepEqual(staged.balance, retry.balance);
+    assert.equal((await applyRetry(failure)).transitioned, false);
+    await call('flush');
+    assert.deepEqual(
+      await sink
+        .prepare(
+          'SELECT provider_phase, output_url FROM processing_credit_reservations WHERE job_id = ?'
+        )
+        .bind(nextAsyncJob)
+        .first(),
+      { provider_phase: 'succeeded', output_url: staged.reservation.output_url }
     );
   } finally {
     await runtime.dispose();

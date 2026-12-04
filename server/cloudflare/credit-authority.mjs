@@ -9,6 +9,14 @@ const providerUnavailable = new Error('Provider circuit unavailable');
 const validUserId = value =>
   typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const validProvider = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+const providerFailureKinds = [
+  'authentication',
+  'billing',
+  'internal',
+  'provider_unavailable',
+  'rate_limited',
+  'timeout',
+];
 const asyncContextColumns = [
   'request_fingerprint',
   'input_storage_path',
@@ -24,6 +32,22 @@ const asyncContextColumns = [
   'batch_window_start',
   'async_delivery_token',
   'delivery_token_hash',
+];
+const asyncObservationColumns = [
+  'provider_prediction_id',
+  'provider_phase',
+  'next_observation_at',
+  'provider_completed_at',
+  'delivery_deadline_at',
+  'output_staged_at',
+  'terminal_at',
+  'output_url',
+  'output_mime_type',
+  'output_expires_at',
+  'failure_code',
+  'failure_reason',
+  'batch_slot_released_at',
+  'provider_health_recorded_at',
 ];
 const schema = `
   CREATE TABLE IF NOT EXISTS credit_accounts (
@@ -100,6 +124,14 @@ const schema = `
     projected INTEGER NOT NULL DEFAULT 0
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS pending_async_predictions ON async_predictions(job_id) WHERE projected = 0;
+  CREATE TABLE IF NOT EXISTS async_observations (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES async_upscale_context(job_id),
+    details TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    projected_version INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS pending_async_observations ON async_observations(job_id)
+    WHERE projected_version < version;
 `;
 
 export class CreditAuthority extends DurableObject {
@@ -308,41 +340,50 @@ export class CreditAuthority extends DurableObject {
     ) {
       throw new Error('Invalid provider circuit outcome');
     }
-    const now = Date.now();
-    this.storage.transactionSync(() => {
-      const sql = this.storage.sql;
-      const state = this.#providerState(provider, now);
-      sql.exec(
-        'INSERT INTO provider_health_events (provider, success, failure_kind, created_at) VALUES (?, ?, ?, ?)',
+    this.storage.transactionSync(() =>
+      this.#recordProviderOutcome(
         provider,
-        Number(success),
-        success ? null : failureKind,
-        now
-      );
-      if (success) {
-        sql.exec(
-          `UPDATE provider_health_state SET status = 'closed', consecutive_failures = 0,
-           opened_until = NULL, half_open_since = NULL, last_success_at = ?, updated_at = ? WHERE provider = ?`,
-          now,
-          now,
-          provider
-        );
-        return;
-      }
-      const failures = state.consecutive_failures + 1;
-      const open =
-        state.status === 'half_open' || failureKind === 'billing' || failures >= threshold;
+        success,
+        failureKind,
+        threshold,
+        cooldownSeconds,
+        Date.now()
+      )
+    );
+  }
+
+  #recordProviderOutcome(provider, success, failureKind, threshold, cooldownSeconds, now) {
+    const sql = this.storage.sql;
+    const state = this.#providerState(provider, now);
+    sql.exec(
+      'INSERT INTO provider_health_events (provider, success, failure_kind, created_at) VALUES (?, ?, ?, ?)',
+      provider,
+      Number(success),
+      success ? null : failureKind,
+      now
+    );
+    if (success) {
       sql.exec(
-        `UPDATE provider_health_state SET status = ?, consecutive_failures = ?, opened_until = ?,
-         half_open_since = NULL, last_failure_at = ?, updated_at = ? WHERE provider = ?`,
-        open ? 'open' : state.status,
-        failures,
-        open ? now + cooldownSeconds * 1000 : state.opened_until,
+        `UPDATE provider_health_state SET status = 'closed', consecutive_failures = 0,
+         opened_until = NULL, half_open_since = NULL, last_success_at = ?, updated_at = ? WHERE provider = ?`,
         now,
         now,
         provider
       );
-    });
+      return;
+    }
+    const failures = state.consecutive_failures + 1;
+    const open = state.status === 'half_open' || failureKind === 'billing' || failures >= threshold;
+    sql.exec(
+      `UPDATE provider_health_state SET status = ?, consecutive_failures = ?, opened_until = ?,
+       half_open_since = NULL, last_failure_at = ?, updated_at = ? WHERE provider = ?`,
+      open ? 'open' : state.status,
+      failures,
+      open ? now + cooldownSeconds * 1000 : state.opened_until,
+      now,
+      now,
+      provider
+    );
   }
 
   #providerState(provider, now) {
@@ -637,26 +678,36 @@ export class CreditAuthority extends DurableObject {
       ) {
         throw new Error('Async reservations require async settlement');
       }
-      if (reservation.refund_transaction_id) return true;
-      const account = this.#account(userId);
-      const { consumed_subscription: subscription, consumed_purchased: purchased } = reservation;
-      account.subscription += subscription;
-      account.purchased += purchased;
-      const refundId = this.#recordCreditChange(
-        account,
-        userId,
-        subscription + purchased,
-        'refund',
-        'reservation_refund_' + jobId,
-        `Automatic processing refund: ${reason ?? 'processing_failed'} (sub: ${subscription}, purchased: ${purchased})`
-      );
-      sql.exec(
-        'UPDATE credit_reservations SET refund_transaction_id = ? WHERE job_id = ?',
-        refundId,
-        jobId
-      );
+      if (!reservation.refund_transaction_id)
+        this.#refund(reservation, reason ?? 'processing_failed');
       return true;
     });
+  }
+
+  #refund(reservation, reason) {
+    const {
+      job_id: jobId,
+      user_id: userId,
+      consumed_subscription: subscription,
+      consumed_purchased: purchased,
+    } = reservation;
+    const account = this.#account(userId);
+    account.subscription += subscription;
+    account.purchased += purchased;
+    const refundId = this.#recordCreditChange(
+      account,
+      userId,
+      subscription + purchased,
+      'refund',
+      'reservation_refund_' + jobId,
+      `Automatic processing refund: ${reason} (sub: ${subscription}, purchased: ${purchased})`
+    );
+    this.storage.sql.exec(
+      'UPDATE credit_reservations SET refund_transaction_id = ? WHERE job_id = ?',
+      refundId,
+      jobId
+    );
+    return refundId;
   }
 
   #account(userId) {
@@ -782,6 +833,176 @@ export class CreditAuthority extends DurableObject {
     });
   }
 
+  async applyAsyncObservation(userId, jobId, attemptId, token, observation = {}) {
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation) return { outcome: 'not_found', transitioned: false };
+      const transitioned = this.#applyObservation(reservation, attemptId, token, observation);
+      const account = this.#account(userId);
+      return {
+        outcome: 'found',
+        transitioned,
+        reservation,
+        balance: { ...account, total: account.subscription + account.purchased },
+      };
+    });
+  }
+
+  #applyObservation(reservation, attemptId, token, observation) {
+    if (reservation.status !== 'processing' || reservation.attempt_id !== attemptId) return false;
+
+    const now = Date.now();
+    const timestamp = new Date(now).toISOString();
+    const outputStaged = reservation.provider_phase === 'succeeded';
+    const deadline = outputStaged
+      ? reservation.delivery_deadline_at
+      : reservation.execution_deadline_at;
+    let { status, failureKind = null, failureCode, failureMessage } = observation;
+    let refund = deadline <= timestamp;
+    let success = false;
+
+    if (refund) {
+      failureCode = outputStaged ? 'OUTPUT_EXPIRED' : 'PROCESSING_TIMEOUT';
+      failureMessage = outputStaged
+        ? 'The result expired before it was downloaded.'
+        : 'Processing did not finish before the deadline.';
+      if (!outputStaged) failureKind = 'timeout';
+    } else {
+      const currentLease =
+        token &&
+        reservation.observation_lease_token === token &&
+        reservation.observation_lease_expires_at > timestamp;
+      const rejectedSubmission =
+        token == null &&
+        reservation.provider_prediction_id === null &&
+        reservation.provider_phase === 'submitting' &&
+        ['failed', 'canceled'].includes(status);
+      if (
+        (!currentLease && !rejectedSubmission) ||
+        ['succeeded', 'failed', 'canceled'].includes(reservation.provider_phase)
+      )
+        return false;
+
+      if (status == null || status === 'starting' || status === 'processing') {
+        reservation.next_observation_at = new Date(
+          Math.min(Date.parse(deadline), now + 5_000)
+        ).toISOString();
+        this.#storeObservation(reservation, timestamp);
+        return false;
+      }
+      if (status === 'succeeded') {
+        refund = this.#stageOutput(reservation, observation, now, timestamp);
+        success = true;
+        if (refund) {
+          failureCode = 'OUTPUT_EXPIRED';
+          failureMessage = 'The result expired before it was downloaded.';
+        }
+      } else if (status === 'failed' || status === 'canceled') {
+        refund = true;
+      } else {
+        throw new Error('Invalid provider observation status');
+      }
+    }
+
+    if (refund) {
+      if (reservation.delivery_lease_expires_at > timestamp) return false;
+      this.#refundAsyncObservation(reservation, status, failureCode, failureMessage, timestamp);
+    }
+    if (!reservation.provider_health_recorded_at && (success || failureKind !== null)) {
+      if (failureKind !== null && !providerFailureKinds.includes(failureKind)) {
+        throw new Error('Invalid provider failure kind');
+      }
+      this.#recordProviderOutcome('image-processing', success, failureKind, 5, 300, now);
+      reservation.provider_health_recorded_at = timestamp;
+    }
+    this.#storeObservation(reservation, timestamp);
+    return true;
+  }
+
+  #stageOutput(reservation, observation, now, timestamp) {
+    const { outputUrl, outputMimeType, providerCompletedAt, providerExpiresAt } = observation;
+    const completed =
+      typeof providerCompletedAt === 'string' ? Date.parse(providerCompletedAt) : NaN;
+    const expires = providerExpiresAt == null ? completed + hourMs : Date.parse(providerExpiresAt);
+    if (
+      typeof outputUrl !== 'string' ||
+      outputUrl.length > 8192 ||
+      !/^https:\/\/([a-zA-Z0-9-]+\.)*replicate\.delivery\//.test(outputUrl) ||
+      !['image/png', 'image/jpeg', 'image/webp'].includes(outputMimeType) ||
+      !Number.isFinite(completed) ||
+      completed > now + 60_000 ||
+      !Number.isFinite(expires)
+    )
+      throw new Error('Invalid provider output metadata');
+
+    const deadline = Math.min(expires - 300_000, now + 1_800_000);
+    const deliveryDeadline = new Date(deadline).toISOString();
+    Object.assign(reservation, {
+      provider_phase: 'succeeded',
+      provider_completed_at: new Date(completed).toISOString(),
+      output_url: outputUrl,
+      output_mime_type: outputMimeType,
+      output_expires_at: deliveryDeadline,
+      delivery_deadline_at: deliveryDeadline,
+      output_staged_at: timestamp,
+      terminal_at: timestamp,
+      failure_reason: null,
+      next_observation_at: deliveryDeadline,
+    });
+    return deadline <= now;
+  }
+
+  #refundAsyncObservation(reservation, status, failureCode, failureMessage, timestamp) {
+    const sql = this.storage.sql;
+    const reason = (failureMessage ?? 'Image processing failed.').slice(0, 512);
+    const refundId = this.#refund(reservation, reason);
+    if (!reservation.batch_slot_released_at) {
+      const bindings = [reservation.user_id, Date.parse(reservation.batch_window_start)];
+      sql.exec(
+        'DELETE FROM batch_usage WHERE user_id = ? AND window_start = ? AND count = 1',
+        ...bindings
+      );
+      sql.exec(
+        'UPDATE batch_usage SET count = count - 1 WHERE user_id = ? AND window_start = ?',
+        ...bindings
+      );
+      reservation.batch_slot_released_at = timestamp;
+    }
+    Object.assign(reservation, {
+      status: 'refunded',
+      refund_transaction_id: refundId,
+      refunded_at: timestamp,
+      failure_reason: reason,
+      failure_code: (failureCode ?? 'PROCESSING_FAILED').slice(0, 64),
+      output_url: null,
+      next_observation_at: null,
+      terminal_at: reservation.terminal_at ?? timestamp,
+    });
+    if (reservation.provider_phase !== 'succeeded') {
+      reservation.provider_phase = status === 'canceled' ? 'canceled' : 'failed';
+    }
+  }
+
+  #storeObservation(reservation, timestamp) {
+    reservation.updated_at = timestamp;
+    reservation.observation_lease_token = null;
+    reservation.observation_lease_expires_at = null;
+    const sql = this.storage.sql;
+    const details = JSON.stringify(reservation);
+    sql.exec(
+      'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
+      details,
+      reservation.job_id
+    );
+    sql.exec(
+      `INSERT INTO async_observations (job_id, details) VALUES (?, ?)
+       ON CONFLICT(job_id) DO UPDATE SET details = excluded.details, version = version + 1`,
+      reservation.job_id,
+      details
+    );
+  }
+
   async #scheduleProjection() {
     if ((await this.storage.getAlarm()) === null) {
       await this.storage.setAlarm(Date.now() + projectionDelay);
@@ -792,7 +1013,9 @@ export class CreditAuthority extends DurableObject {
     if (
       !this.storage.sql
         .exec(
-          'SELECT 1 FROM credit_ledger WHERE projected = 0 UNION ALL SELECT 1 FROM async_predictions WHERE projected = 0 LIMIT 1'
+          `SELECT 1 FROM credit_ledger WHERE projected = 0
+           UNION ALL SELECT 1 FROM async_predictions WHERE projected = 0
+           UNION ALL SELECT 1 FROM async_observations WHERE projected_version < version LIMIT 1`
         )
         .toArray().length
     ) {
@@ -822,6 +1045,12 @@ export class CreditAuthority extends DurableObject {
     const [context] = this.storage.sql
       .exec('SELECT details FROM async_upscale_context WHERE job_id = ?', reservation.job_id)
       .toArray();
+    const observation =
+      refund &&
+      context &&
+      this.storage.sql
+        .exec('SELECT * FROM async_observations WHERE job_id = ?', reservation.job_id)
+        .one();
     return [
       db
         .prepare(
@@ -859,6 +1088,7 @@ export class CreditAuthority extends DurableObject {
           reason
         ),
       ...(context ? [this.#asyncContextProjection(db, JSON.parse(context.details))] : []),
+      ...(observation ? [this.#observationProjection(db, observation)] : []),
     ];
   }
 
@@ -870,7 +1100,7 @@ export class CreditAuthority extends DurableObject {
            THEN 'replicate_async_v1' ELSE 'conflict' END,${asyncContextColumns
              .map(column => `${column} = ?`)
              .join(', ')}, failure_reason = ?
-       WHERE job_id = ? AND usage_transaction_id = ? AND provider_prediction_id IS NULL`
+       WHERE job_id = ? AND usage_transaction_id = ? AND provider_prediction_id IS NULL AND observation_version = 0`
       )
       .bind(
         reservation.request_fingerprint,
@@ -883,8 +1113,63 @@ export class CreditAuthority extends DurableObject {
       );
   }
 
+  #observationProjection(db, row) {
+    const reservation = JSON.parse(row.details);
+    return db
+      .prepare(
+        `UPDATE processing_credit_reservations SET
+       status = CASE WHEN attempt_id = ? AND execution_mode = 'replicate_async_v1'
+         AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)
+         THEN status ELSE NULL END,
+       ${asyncObservationColumns.map(column => column + ' = ?').join(', ')},
+       updated_at = MAX(updated_at, ?), observation_version = ?
+       WHERE job_id = ? AND observation_version <= ?`
+      )
+      .bind(
+        reservation.attempt_id,
+        reservation.provider_prediction_id,
+        ...asyncObservationColumns.map(column => reservation[column] ?? null),
+        reservation.updated_at,
+        row.version,
+        row.job_id,
+        row.version
+      );
+  }
+
+  async #flushObservations() {
+    const sql = this.storage.sql;
+    const observations = sql
+      .exec(
+        `SELECT o.* FROM async_observations o
+       JOIN credit_reservations r ON r.job_id = o.job_id
+       JOIN credit_ledger l ON l.transaction_id = COALESCE(r.refund_transaction_id, r.usage_transaction_id)
+       WHERE o.projected_version < o.version AND l.projected = 1 ORDER BY o.job_id LIMIT 32`
+      )
+      .toArray();
+    if (!observations.length) return;
+    const db = this.env.APP_DB;
+    const results = await db.batch(observations.map(row => this.#observationProjection(db, row)));
+    for (const [index, row] of observations.entries()) {
+      if (results[index].meta.changes === 1) {
+        sql.exec(
+          'UPDATE async_observations SET projected_version = MAX(projected_version, ?) WHERE job_id = ?',
+          row.version,
+          row.job_id
+        );
+      }
+    }
+    if (results.some(result => result.meta.changes !== 1)) {
+      throw new Error('Async observation projection is missing the reservation');
+    }
+  }
+
   async flush() {
     await this.#flushLedger();
+    await this.#flushPredictions();
+    await this.#flushObservations();
+  }
+
+  async #flushPredictions() {
     const predictions = this.storage.sql
       .exec(
         `SELECT p.* FROM async_predictions p
@@ -900,8 +1185,8 @@ export class CreditAuthority extends DurableObject {
         db
           .prepare(
             `UPDATE processing_credit_reservations SET
-         provider_phase = CASE WHEN provider_prediction_id IS NULL THEN 'processing' ELSE provider_phase END,
-         next_observation_at = CASE WHEN provider_prediction_id IS NULL THEN ? ELSE next_observation_at END,
+         provider_phase = CASE WHEN provider_prediction_id IS NULL AND observation_version = 0 THEN 'processing' ELSE provider_phase END,
+         next_observation_at = CASE WHEN provider_prediction_id IS NULL AND observation_version = 0 THEN ? ELSE next_observation_at END,
          provider_prediction_id = ?, updated_at = MAX(updated_at, ?)
        WHERE job_id = ? AND execution_mode = 'replicate_async_v1'
          AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)`
