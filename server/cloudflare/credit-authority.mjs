@@ -48,6 +48,9 @@ const asyncObservationColumns = [
   'failure_reason',
   'batch_slot_released_at',
   'provider_health_recorded_at',
+  'delivery_attempted_at',
+  'completed_at',
+  'acknowledged_at',
 ];
 const schema = `
   CREATE TABLE IF NOT EXISTS credit_accounts (
@@ -778,11 +781,7 @@ export class CreditAuthority extends DurableObject {
         reservation.observation_lease_expires_at = new Date(now + 10_000).toISOString();
         reservation.next_observation_at = new Date(now + 5_000).toISOString();
         reservation.updated_at = observedAt;
-        this.storage.sql.exec(
-          'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
-          JSON.stringify(reservation),
-          jobId
-        );
+        this.#writeAsyncContext(jobId, JSON.stringify(reservation));
       }
       const account = this.#account(userId);
       return {
@@ -818,11 +817,7 @@ export class CreditAuthority extends DurableObject {
       reservation.provider_prediction_id = predictionId;
       reservation.provider_phase = 'processing';
       reservation.next_observation_at = now;
-      sql.exec(
-        'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
-        JSON.stringify(reservation),
-        jobId
-      );
+      this.#writeAsyncContext(jobId, JSON.stringify(reservation));
       sql.exec(
         'INSERT INTO async_predictions (job_id, prediction_id, recorded_at) VALUES (?, ?, ?)',
         jobId,
@@ -984,22 +979,140 @@ export class CreditAuthority extends DurableObject {
     }
   }
 
+  claimAsyncDelivery(userId, jobId, deliveryHash) {
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation) {
+        const legacy = this.storage.sql
+          .exec('SELECT 1 FROM credit_reservations WHERE job_id = ? AND user_id = ?', jobId, userId)
+          .toArray().length;
+        return { outcome: legacy ? 'legacy' : 'not_found' };
+      }
+
+      const now = Date.now();
+      const timestamp = new Date(now).toISOString();
+      const deadline = Date.parse(reservation.delivery_deadline_at);
+      if (
+        !deliveryHash ||
+        reservation.delivery_token_hash !== deliveryHash ||
+        !reservation.output_url ||
+        !reservation.output_mime_type ||
+        !['processing', 'completed'].includes(reservation.status) ||
+        reservation.provider_phase !== 'succeeded' ||
+        !Number.isFinite(deadline) ||
+        deadline <= now + 120_000
+      )
+        return { outcome: 'not_found' };
+
+      if (reservation.delivery_lease_expires_at > timestamp) {
+        return { outcome: 'busy', retry_at: reservation.delivery_lease_expires_at };
+      }
+      reservation.delivery_lease_token = crypto.randomUUID();
+      reservation.delivery_lease_expires_at = new Date(
+        Math.min(deadline, now + 180_000)
+      ).toISOString();
+      reservation.delivery_attempted_at = timestamp;
+      reservation.updated_at = timestamp;
+      this.#writeAsyncContext(reservation.job_id, JSON.stringify(reservation));
+      return {
+        outcome: 'available',
+        output_url: reservation.output_url,
+        output_mime_type: reservation.output_mime_type,
+        output_expires_at: reservation.output_expires_at,
+        lease_token: reservation.delivery_lease_token,
+        lease_expires_at: reservation.delivery_lease_expires_at,
+      };
+    });
+  }
+
+  releaseAsyncDelivery(userId, jobId, deliveryHash, leaseToken) {
+    if (!deliveryHash || !leaseToken) return false;
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (
+        !reservation ||
+        reservation.delivery_token_hash !== deliveryHash ||
+        reservation.delivery_lease_token !== leaseToken ||
+        !['processing', 'completed'].includes(reservation.status)
+      )
+        return false;
+      reservation.delivery_lease_token = null;
+      reservation.delivery_lease_expires_at = null;
+      reservation.updated_at = new Date().toISOString();
+      this.#writeAsyncContext(jobId, JSON.stringify(reservation));
+      return true;
+    });
+  }
+
+  async acknowledgeAsyncDelivery(userId, jobId, deliveryHash, leaseToken, output) {
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      const notFound = { outcome: 'not_found' };
+      if (
+        !reservation ||
+        !deliveryHash ||
+        reservation.delivery_token_hash !== deliveryHash ||
+        !reservation.output_url
+      )
+        return notFound;
+      const matchesOutput =
+        output.url === reservation.output_url &&
+        output.mimeType === reservation.output_mime_type &&
+        (output.expiresAt == null
+          ? reservation.output_expires_at == null
+          : Date.parse(output.expiresAt) === Date.parse(reservation.output_expires_at));
+      if (reservation.status === 'completed') {
+        return matchesOutput ? { outcome: 'already_acknowledged' } : notFound;
+      }
+      if (reservation.status !== 'processing' || reservation.provider_phase !== 'succeeded') {
+        return notFound;
+      }
+
+      const timestamp = new Date().toISOString();
+      if (
+        !leaseToken ||
+        reservation.delivery_lease_token !== leaseToken ||
+        !reservation.delivery_lease_expires_at ||
+        reservation.delivery_lease_expires_at <= timestamp
+      ) {
+        return { outcome: 'lease_expired' };
+      }
+      if (!matchesOutput) return notFound;
+
+      reservation.status = 'completed';
+      reservation.completed_at ??= timestamp;
+      reservation.acknowledged_at ??= timestamp;
+      reservation.delivery_lease_token = null;
+      reservation.delivery_lease_expires_at = null;
+      this.#storeAsyncState(reservation, timestamp);
+      return { outcome: 'acknowledged' };
+    });
+  }
+
   #storeObservation(reservation, timestamp) {
-    reservation.updated_at = timestamp;
     reservation.observation_lease_token = null;
     reservation.observation_lease_expires_at = null;
-    const sql = this.storage.sql;
+    this.#storeAsyncState(reservation, timestamp);
+  }
+
+  #storeAsyncState(reservation, timestamp) {
+    reservation.updated_at = timestamp;
     const details = JSON.stringify(reservation);
-    sql.exec(
-      'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
-      details,
-      reservation.job_id
-    );
-    sql.exec(
+    this.#writeAsyncContext(reservation.job_id, details);
+    this.storage.sql.exec(
       `INSERT INTO async_observations (job_id, details) VALUES (?, ?)
        ON CONFLICT(job_id) DO UPDATE SET details = excluded.details, version = version + 1`,
       reservation.job_id,
       details
+    );
+  }
+
+  #writeAsyncContext(jobId, details) {
+    this.storage.sql.exec(
+      'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
+      details,
+      jobId
     );
   }
 
@@ -1120,7 +1233,8 @@ export class CreditAuthority extends DurableObject {
         `UPDATE processing_credit_reservations SET
        status = CASE WHEN attempt_id = ? AND execution_mode = 'replicate_async_v1'
          AND (provider_prediction_id IS NULL OR provider_prediction_id = ?)
-         THEN status ELSE NULL END,
+         AND (status = ? OR (status = 'processing' AND ? = 'completed'))
+         THEN ? ELSE NULL END,
        ${asyncObservationColumns.map(column => column + ' = ?').join(', ')},
        updated_at = MAX(updated_at, ?), observation_version = ?
        WHERE job_id = ? AND observation_version <= ?`
@@ -1128,6 +1242,9 @@ export class CreditAuthority extends DurableObject {
       .bind(
         reservation.attempt_id,
         reservation.provider_prediction_id,
+        reservation.status,
+        reservation.status,
+        reservation.status,
         ...asyncObservationColumns.map(column => reservation[column] ?? null),
         reservation.updated_at,
         row.version,

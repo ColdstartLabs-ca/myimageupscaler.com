@@ -56,6 +56,7 @@ test('credit grants preserve source references, pool balances and durable projec
       '0006_async_reservation_context',
       '0007_async_prediction_id',
       '0008_async_observation_state',
+      '0009_async_delivery_completion',
     ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
@@ -564,6 +565,56 @@ test('credit grants preserve source references, pool balances and durable projec
         .first(),
       { provider_phase: 'succeeded', output_url: staged.reservation.output_url }
     );
+    const claimDelivery = (user = asyncUser, hash = input.deliveryHash) =>
+      call('claimAsyncDelivery', user, nextAsyncJob, hash);
+    assert.deepEqual(await claimDelivery(other), { outcome: 'not_found' });
+    assert.deepEqual(await claimDelivery(asyncUser, '0'.repeat(64)), { outcome: 'not_found' });
+    const deliveries = await Promise.all(Array.from({ length: 20 }, () => claimDelivery()));
+    const [delivery] = deliveries.filter(result => result.outcome === 'available');
+    assert.ok(delivery);
+    assert.equal(deliveries.filter(result => result.outcome === 'busy').length, 19);
+    assert.equal(delivery.output_url, staged.reservation.output_url);
+    const release = token =>
+      call('releaseAsyncDelivery', asyncUser, nextAsyncJob, input.deliveryHash, token);
+    const acknowledge = (token, url = delivery.output_url) =>
+      call('acknowledgeAsyncDelivery', asyncUser, nextAsyncJob, input.deliveryHash, token, {
+        url,
+        mimeType: delivery.output_mime_type,
+        expiresAt: delivery.output_expires_at,
+      });
+    assert.equal(await release(jobId), false);
+    assert.equal(await release(delivery.lease_token), true);
+    assert.equal(await release(delivery.lease_token), false);
+    const replacement = await claimDelivery();
+    assert.equal(replacement.outcome, 'available');
+    assert.notEqual(replacement.lease_token, delivery.lease_token);
+    assert.deepEqual(await acknowledge(delivery.lease_token), { outcome: 'lease_expired' });
+    assert.deepEqual(await acknowledge(replacement.lease_token, 'wrong-url'), {
+      outcome: 'not_found',
+    });
+
+    const acknowledgements = await Promise.all(
+      Array.from({ length: 20 }, () => acknowledge(replacement.lease_token))
+    );
+    assert.equal(acknowledgements.filter(result => result.outcome === 'acknowledged').length, 1);
+    assert.equal(
+      acknowledgements.filter(result => result.outcome === 'already_acknowledged').length,
+      19
+    );
+    assert.equal((await applyRetry(failure)).transitioned, false);
+    assert.equal(await release(replacement.lease_token), false);
+    await call('flush');
+    const completed = await sink
+      .prepare(
+        'SELECT status, completed_at, acknowledged_at, delivery_attempted_at, refund_transaction_id FROM processing_credit_reservations WHERE job_id = ?'
+      )
+      .bind(nextAsyncJob)
+      .first();
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.completed_at, completed.acknowledged_at);
+    assert.ok(completed.acknowledged_at >= completed.delivery_attempted_at);
+    assert.equal(completed.refund_transaction_id, null);
+    assert.deepEqual((await asyncRefunds.all()).results, [{ amount: 5 }]);
   } finally {
     await runtime.dispose();
   }
