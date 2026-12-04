@@ -163,6 +163,10 @@ const schema = `
     fingerprint TEXT NOT NULL,
     details TEXT NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS legacy_async_job_imports (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES credit_reservations(job_id) ON DELETE CASCADE,
+    digest TEXT NOT NULL
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS async_predictions (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES async_upscale_context(job_id),
     prediction_id TEXT NOT NULL,
@@ -1368,6 +1372,143 @@ export class CreditAuthority extends DurableObject {
       account.purchased
     );
     return id;
+  }
+
+  async importLegacyAsyncJob(jobId, { observationToken, deliveryToken, deliveryExpiresAt }) {
+    if (
+      !validUserId(jobId) ||
+      ![observationToken, deliveryToken].every(token => token === null || validUserId(token))
+    )
+      throw new Error('Invalid legacy async job identity or lease');
+
+    const source = await this.env.APP_DB.prepare(
+      `SELECT r.*, t.amount AS debit, t.description AS debit_description,
+              t.reference_id AS debit_reference, t.created_at AS debit_created_at,
+              b.seq AS balance_seq, b.subscription AS source_subscription, b.purchased AS source_purchased
+       FROM processing_credit_reservations r
+       JOIN credit_transactions t ON t.id = r.usage_transaction_id AND t.user_id = r.user_id AND t.type = 'usage'
+       JOIN credit_balance_projection b ON b.user_id = r.user_id
+       WHERE r.job_id=? AND r.status='processing' AND r.refund_transaction_id IS NULL
+         AND r.execution_mode='replicate_async_v1' AND r.observation_version=0`
+    )
+      .bind(jobId)
+      .first();
+    if (!source) throw new Error('Legacy async job is missing or already settled');
+    const {
+      debit,
+      debit_description,
+      debit_reference,
+      debit_created_at,
+      balance_seq,
+      source_subscription,
+      source_purchased,
+      observation_version: _,
+      ...reservation
+    } = source;
+    const context = JSON.parse(reservation.result_context);
+    const batchStart = Date.parse(reservation.batch_window_start);
+    if (
+      balance_seq !== 0 ||
+      debit !== -reservation.amount ||
+      !validUserId(reservation.attempt_id) ||
+      !['processing', 'succeeded'].includes(reservation.provider_phase) ||
+      !reservation.provider_prediction_id ||
+      !/^[a-f0-9]{64}$/.test(reservation.request_fingerprint ?? '') ||
+      typeof reservation.async_delivery_token !== 'string' ||
+      (await sha256Hex(reservation.async_delivery_token)) !== reservation.delivery_token_hash ||
+      !context ||
+      typeof context !== 'object' ||
+      Array.isArray(context) ||
+      !Number.isSafeInteger(batchStart) ||
+      batchStart % hourMs !== 0 ||
+      (observationToken === null) !== (reservation.observation_lease_expires_at === null) ||
+      (deliveryToken === null) !== (deliveryExpiresAt === null) ||
+      (deliveryToken !== null &&
+        !(
+          Date.parse(deliveryExpiresAt) > Date.parse(reservation.delivery_attempted_at) &&
+          Date.parse(deliveryExpiresAt) <= Date.parse(reservation.delivery_deadline_at)
+        ))
+    )
+      throw new Error('Legacy async context or balance is inconsistent');
+
+    Object.assign(reservation, {
+      result_context: context,
+      attempt_history: JSON.parse(reservation.attempt_history),
+      observation_lease_token: observationToken,
+      delivery_lease_token: deliveryToken,
+      delivery_lease_expires_at: deliveryExpiresAt,
+    });
+    const details = JSON.stringify(reservation);
+    const digest = await sha256Hex(details);
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [prior] = sql
+        .exec('SELECT digest FROM legacy_async_job_imports WHERE job_id=?', jobId)
+        .toArray();
+      if (prior?.digest === digest) return 'replayed';
+      const userId = reservation.user_id;
+      const account = this.#account(userId);
+      const [native] = sql
+        .exec(
+          `SELECT 1 FROM credit_ledger l WHERE l.user_id=?
+         AND NOT EXISTS (
+           SELECT 1 FROM credit_reservations r
+           JOIN legacy_async_job_imports i ON i.job_id=r.job_id
+           WHERE r.usage_transaction_id=l.transaction_id
+         ) LIMIT 1`,
+          userId
+        )
+        .toArray();
+      if (
+        prior ||
+        native ||
+        account.subscription !== source_subscription ||
+        account.purchased !== source_purchased
+      )
+        throw new Error('Legacy async job import conflicts with the credit authority');
+      if (
+        !sql
+          .exec(
+            'SELECT count FROM batch_usage WHERE user_id=? AND window_start=?',
+            userId,
+            batchStart
+          )
+          .toArray().length
+      )
+        throw new Error('Legacy async quota is missing');
+
+      sql.exec(
+        `INSERT INTO credit_ledger(
+          transaction_id, user_id, amount, type, reference_id, description, created_at,
+          subscription, purchased, projected
+         ) VALUES (?,?,?,'usage',?,?,?,?,?,1)`,
+        reservation.usage_transaction_id,
+        userId,
+        debit,
+        debit_reference,
+        debit_description,
+        debit_created_at,
+        source_subscription,
+        source_purchased
+      );
+      sql.exec(
+        `INSERT INTO credit_reservations(job_id,user_id,usage_transaction_id,consumed_subscription,consumed_purchased)
+         VALUES (?,?,?,?,?)`,
+        jobId,
+        userId,
+        reservation.usage_transaction_id,
+        reservation.consumed_subscription,
+        reservation.consumed_purchased
+      );
+      sql.exec(
+        'INSERT INTO async_upscale_context VALUES (?,?,?)',
+        jobId,
+        reservation.request_fingerprint,
+        details
+      );
+      sql.exec('INSERT INTO legacy_async_job_imports VALUES (?,?)', jobId, digest);
+      return 'imported';
+    });
   }
 
   #ownedAsyncReservation(userId, jobId) {

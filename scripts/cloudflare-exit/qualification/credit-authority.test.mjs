@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build } from 'esbuild';
@@ -1016,6 +1016,130 @@ test('credit grants preserve source references, pool balances and durable projec
         .first(),
       { subscription: 0, purchased: 0 }
     );
+    {
+      const migratedOwner = randomUUID();
+      const migratedJob = randomUUID();
+      const migratedDebit = randomUUID();
+      const migratedAttempt = randomUUID();
+      const migratedLease = randomUUID();
+      const now = new Date().toISOString();
+      const expires = new Date(Date.now() + 600_000).toISOString();
+      const leaseExpires = new Date(Date.now() + 120_000).toISOString();
+      const batchStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+      const token = randomUUID();
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      const fingerprint = 'a'.repeat(64);
+      const output = {
+        url: 'https://replicate.delivery/fixture.webp',
+        mimeType: 'image/webp',
+        expiresAt: expires,
+      };
+      await call('importBalances', migratedOwner, 3, 2);
+      await call('importBatchUsage', migratedOwner, batchStart, 1);
+      await sink.batch([
+        sink
+          .prepare(
+            `INSERT INTO credit_transactions(id,user_id,amount,type,reference_id,created_at)
+         VALUES(?,?,-3,'usage',?,?)`
+          )
+          .bind(migratedDebit, migratedOwner, migratedJob, now),
+        sink
+          .prepare(
+            `INSERT INTO processing_credit_reservations (
+          job_id,user_id,usage_transaction_id,amount,consumed_subscription,consumed_purchased,
+          status,created_at,updated_at,execution_mode,request_fingerprint,input_storage_path,
+          resolved_provider,resolved_model,quality_tier,result_context,attempt_id,attempt_started_at,
+          provider_phase,provider_prediction_id,next_observation_at,execution_deadline_at,batch_window_start,
+          async_delivery_token,delivery_token_hash,output_url,output_mime_type,output_expires_at,
+          delivery_deadline_at,delivery_attempted_at
+        ) VALUES (?,?,?,3,2,1,'processing',?,?,'replicate_async_v1',?,?,'replicate','real-esrgan','quick',
+                  '{}',?,?,'succeeded','legacy-prediction',?,?,?,?,?,?,?,?,?,?)`
+          )
+          .bind(
+            migratedJob,
+            migratedOwner,
+            migratedDebit,
+            now,
+            now,
+            fingerprint,
+            migratedOwner + '/legacy.webp',
+            migratedAttempt,
+            now,
+            expires,
+            expires,
+            new Date(batchStart).toISOString(),
+            token,
+            tokenHash,
+            output.url,
+            output.mimeType,
+            expires,
+            expires,
+            now
+          ),
+      ]);
+      const lease = {
+        observationToken: null,
+        deliveryToken: migratedLease,
+        deliveryExpiresAt: leaseExpires,
+      };
+      assert.equal(await call('importLegacyAsyncJob', migratedJob, lease), 'imported');
+      assert.equal(await call('importLegacyAsyncJob', migratedJob, lease), 'replayed');
+      await assert.rejects(
+        call('importLegacyAsyncJob', migratedJob, { ...lease, deliveryToken: randomUUID() })
+      );
+      assert.deepEqual(await call('readAsyncJob', other, migratedJob, fingerprint), {
+        outcome: 'not_found',
+      });
+      const migrated = await call('readAsyncJob', migratedOwner, migratedJob, fingerprint);
+      assert.equal(migrated.reservation.attempt_id, migratedAttempt);
+      assert.equal(migrated.reservation.provider_prediction_id, 'legacy-prediction');
+      assert.deepEqual(await call('claimAsyncDelivery', migratedOwner, migratedJob, tokenHash), {
+        outcome: 'busy',
+        retry_at: leaseExpires,
+      });
+      const acknowledgements = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          call(
+            'acknowledgeAsyncDelivery',
+            migratedOwner,
+            migratedJob,
+            tokenHash,
+            migratedLease,
+            output
+          )
+        )
+      );
+      assert.equal(acknowledgements.filter(result => result.outcome === 'acknowledged').length, 1);
+      assert.equal(
+        acknowledgements.filter(result => result.outcome === 'already_acknowledged').length,
+        7
+      );
+      await call('flush');
+      assert.deepEqual(await call('readBalancePools', migratedOwner), {
+        subscription: 3,
+        purchased: 2,
+      });
+      assert.deepEqual(
+        await sink
+          .prepare(
+            'SELECT status,usage_transaction_id,refund_transaction_id FROM processing_credit_reservations WHERE job_id=?'
+          )
+          .bind(migratedJob)
+          .first(),
+        {
+          status: 'completed',
+          usage_transaction_id: migratedDebit,
+          refund_transaction_id: null,
+        }
+      );
+      assert.equal(
+        await sink
+          .prepare('SELECT count(*) AS total FROM credit_transactions WHERE user_id=?')
+          .bind(migratedOwner)
+          .first('total'),
+        1
+      );
+    }
   } finally {
     await runtime.dispose();
   }

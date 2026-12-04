@@ -1872,6 +1872,7 @@ async function creditAuthorityProbe(request, env) {
       'claimProviderHealthAlert',
       'releaseProviderHealthAlert',
       'admitAsyncJob',
+      'importLegacyAsyncJob',
       'recordAsyncPrediction',
       'claimAsyncObservation',
       'applyAsyncObservation',
