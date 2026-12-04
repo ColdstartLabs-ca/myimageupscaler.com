@@ -1,4 +1,5 @@
 import { getFreeCreditsForTier, type RegionTier } from '@/lib/anti-freeloader/region-classifier';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { getRequestIp } from '@server/services/anti-freeloader.service';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
@@ -39,7 +40,8 @@ export function getFreeCreditGrantIdentity(req: NextRequest): IFreeCreditGrantId
 export async function claimFreeCreditGrant(
   req: NextRequest,
   userId: string,
-  tier: RegionTier
+  tier: RegionTier,
+  useCloudflare = false
 ): Promise<IFreeCreditGrantResult> {
   // In local development every signup comes from the same machine, so the
   // shared-identity gate would deny credits after two test accounts. Use a
@@ -48,6 +50,26 @@ export async function claimFreeCreditGrant(
     serverEnv.ENV === 'development'
       ? { ip: `dev-${userId}`, userAgent: '' }
       : getFreeCreditGrantIdentity(req);
+  if (useCloudflare) {
+    const binding = configuredCreditAuthority<{
+      claimFreeCreditGrant(
+        userId: string,
+        ip: string,
+        userAgent: string,
+        amount: number
+      ): Promise<IFreeCreditGrantResult>;
+      flush(): Promise<void>;
+    }>();
+    if (!binding) throw new Error('Cloudflare credit authority is unavailable');
+    const grant = await binding.authority.claimFreeCreditGrant(
+      userId,
+      identity.ip,
+      identity.userAgent,
+      getFreeCreditsForTier(tier)
+    );
+    await binding.authority.flush();
+    return grant;
+  }
   const { data, error } = await supabaseAdmin.rpc('claim_free_credit_grant', {
     p_user_id: userId,
     p_ip: identity.ip,

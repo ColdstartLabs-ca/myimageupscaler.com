@@ -36,3 +36,31 @@ VALUES (
   '2026-12-04T04:00:00.000Z', '2027-01-04T04:00:00.000Z', '2027-01-04T04:00:00.000Z', 1,
   '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z'
 ) ON CONFLICT(id) DO NOTHING;
+
+
+INSERT INTO free_credit_grants (
+  id, user_id, identity_hash, network_hash, granted_credits, created_at, decision_reason, policy_version
+)
+VALUES (
+  '33333333-3333-4333-8333-333333333334', '66666666-6666-4666-8666-666666666666',
+  'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+  'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+  0, '2026-12-04T04:00:00.000Z', 'preview_fixture', 'preview'
+)
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO profiles (id, signup_country, region_tier, created_at, updated_at)
+VALUES
+  ('61333333-3333-4333-8333-333333333333', 'US', 'standard',
+   strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  ('62333333-3333-4333-8333-333333333333', 'NG', 'paywalled',
+   strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+VALUES
+  ('61333333-3333-4333-8333-333333333333', 'Preview signup', 'preview-signup@example.test', 1,
+   strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  ('62333333-3333-4333-8333-333333333333', 'Preview signup paywalled', 'preview-signup-paywalled@example.test', 1,
+   strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+ON CONFLICT(id) DO NOTHING;

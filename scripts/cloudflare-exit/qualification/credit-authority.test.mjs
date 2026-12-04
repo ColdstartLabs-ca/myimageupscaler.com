@@ -800,3 +800,109 @@ test('credit grants preserve source references, pool balances and durable projec
     await runtime.dispose();
   }
 });
+
+test('free signup choices survive projection failures, concurrency and historical imports', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: '2024-12-30',
+    bindings: { FREE_CREDIT_GRANT_SALT: 'qualification-only' },
+    d1Databases: ['APP_DB'],
+    durableObjects: { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } },
+  });
+  const owners = [1, 2, 3].map(id => '66666666-6666-4666-8666-66666666666' + id);
+  const [historical, fresh, zero] = owners;
+  const ip = '192.0.2.1';
+  const network = createHash('sha256')
+    .update('qualification-only:' + ip)
+    .digest('hex');
+  async function call(method, ...args) {
+    const response = await runtime.dispatchFetch('http://localhost', {
+      method: 'POST',
+      body: JSON.stringify({ method, args }),
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error);
+    return value;
+  }
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    await db.prepare('CREATE TABLE profiles (id TEXT PRIMARY KEY)').run();
+    for (const file of ['0003_credit_projection', '0018_free_credit_grant_decisions']) {
+      const sql = await readFile(
+        new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        sql
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
+    await db.batch(owners.map(id => db.prepare('INSERT INTO profiles (id) VALUES (?)').bind(id)));
+    await db
+      .prepare(
+        'INSERT INTO free_credit_grants (id, user_id, identity_hash, network_hash, granted_credits, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .bind(crypto.randomUUID(), historical, 'f'.repeat(64), network, 2, new Date().toISOString())
+      .run();
+    for (const id of owners) await call('importBalances', id, 0, 2);
+
+    assert.deepEqual(await call('claimFreeCreditGrant', historical, ip, 'Fixture UA', 5), {
+      grantedCredits: 2,
+      existingGrant: true,
+      matchedAccountCount: 0,
+      newTotalBalance: 2,
+    });
+    await db
+      .prepare(
+        `CREATE TRIGGER unavailable_grant_projection BEFORE INSERT ON free_credit_grants
+       BEGIN SELECT RAISE(ABORT, 'grant projection unavailable'); END`
+      )
+      .run();
+    const grants = await Promise.all(
+      Array.from({ length: 12 }, () => call('claimFreeCreditGrant', fresh, ip, 'Fixture UA', 5))
+    );
+    assert.deepEqual(
+      grants.filter(row => !row.existingGrant),
+      [{ grantedCredits: 5, existingGrant: false, matchedAccountCount: 1, newTotalBalance: 7 }]
+    );
+    assert.ok(grants.every(row => row.grantedCredits === 5 && row.newTotalBalance === 7));
+    await assert.rejects(call('flush'), /grant projection unavailable/);
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM credit_transactions').first('n'), 0);
+    await db.prepare('DROP TRIGGER unavailable_grant_projection').run();
+    await call('flush');
+    assert.deepEqual(await call('claimFreeCreditGrant', zero, ip, 'Fixture UA', 0), {
+      grantedCredits: 0,
+      existingGrant: false,
+      matchedAccountCount: 2,
+      newTotalBalance: 2,
+    });
+    assert.equal((await call('claimFreeCreditGrant', zero, ip, 'Fixture UA', 5)).grantedCredits, 0);
+    await call('flush');
+    const { results } = await db
+      .prepare('SELECT user_id, amount, type, reference_id FROM credit_transactions')
+      .all();
+    assert.deepEqual(results, [
+      { user_id: fresh, amount: 5, type: 'bonus', reference_id: 'free_grant:' + fresh },
+    ]);
+    assert.equal(
+      await db
+        .prepare('SELECT subscription FROM credit_balance_projection WHERE user_id = ?')
+        .bind(fresh)
+        .first('subscription'),
+      5
+    );
+    assert.equal(
+      await db
+        .prepare('SELECT granted_credits FROM free_credit_grants WHERE user_id = ?')
+        .bind(zero)
+        .first('granted_credits'),
+      0
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});

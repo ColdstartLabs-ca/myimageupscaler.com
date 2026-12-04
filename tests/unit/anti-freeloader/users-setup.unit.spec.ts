@@ -1,16 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const { mockClaimFreeCreditGrant, mockTrackServerEvent, mockWaitUntil, mockGetUserById } =
-  vi.hoisted(() => ({
-    mockClaimFreeCreditGrant: vi.fn(),
-    mockTrackServerEvent: vi.fn(),
-    mockWaitUntil: vi.fn(),
-    mockGetUserById: vi.fn(),
-  }));
+const {
+  mockClaimFreeCreditGrant,
+  mockTrackServerEvent,
+  mockWaitUntil,
+  mockGetUserById,
+  mockCloudflareEnv,
+} = vi.hoisted(() => ({
+  mockClaimFreeCreditGrant: vi.fn(),
+  mockTrackServerEvent: vi.fn(),
+  mockWaitUntil: vi.fn(),
+  mockGetUserById: vi.fn(),
+  mockCloudflareEnv: vi.fn(),
+}));
 
 vi.mock('@opennextjs/cloudflare', () => ({
-  getCloudflareContext: () => ({ ctx: { waitUntil: mockWaitUntil } }),
+  getCloudflareContext: () => ({ ctx: { waitUntil: mockWaitUntil }, env: mockCloudflareEnv() }),
 }));
 
 vi.mock('@server/services/free-credit-grant.service', () => ({
@@ -111,9 +117,45 @@ function mockSingleWinnerGrant(): void {
   });
 }
 
+it('classifies and checks auth age through D1 when configured', async () => {
+  vi.clearAllMocks();
+  mockClaimFreeCreditGrant.mockResolvedValue({
+    grantedCredits: 5,
+    existingGrant: false,
+    matchedAccountCount: 0,
+    newTotalBalance: 5,
+  });
+  mockTrackServerEvent.mockResolvedValue(true);
+  const bind = vi.fn().mockReturnValue('statement');
+  const prepare = vi.fn().mockReturnValue({ bind });
+  const batch = vi
+    .fn()
+    .mockResolvedValueOnce([{ results: [makeProfile()] }])
+    .mockResolvedValueOnce([{ results: [{ signup_country: 'US', region_tier: 'standard' }] }])
+    .mockResolvedValueOnce([{ results: [{ createdAt: new Date().toISOString() }] }]);
+  mockCloudflareEnv.mockReturnValue({ ACCOUNT_SETUP_ON_D1: '1', APP_DB: { prepare, batch } });
+  try {
+    const response = await POST(makeRequest({ userId: 'owner', country: 'US' }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true, accountCreated: true });
+    expect(mockClaimFreeCreditGrant).toHaveBeenCalledWith(
+      expect.any(NextRequest),
+      'owner',
+      'standard',
+      true
+    );
+    expect(bind).toHaveBeenCalledWith('US', 'standard', expect.any(String), 'owner');
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
+    expect(mockGetUserById).not.toHaveBeenCalled();
+  } finally {
+    mockCloudflareEnv.mockReset();
+  }
+});
+
 describe('POST /api/users/setup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCloudflareEnv.mockReturnValue(undefined);
     mockProfile();
     mockClaimFreeCreditGrant.mockResolvedValue({
       grantedCredits: 5,

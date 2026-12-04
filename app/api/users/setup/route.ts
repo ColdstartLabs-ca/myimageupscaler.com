@@ -2,6 +2,10 @@ import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { createLogger } from '@server/monitoring/logger';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import {
   ensureAntiFreeloaderProfile,
   type IAntiFreeloaderProfile,
 } from '@server/services/anti-freeloader.service';
@@ -67,11 +71,21 @@ const FIRST_SESSION_WINDOW_MS = 300_000;
 const NEW_USER_LOOKUP_TIMEOUT_MS = 1_500;
 
 /** Fails closed: an unknown or slow creation lookup is not evidence and never stalls setup. */
-async function isNewAuthUser(userId: string): Promise<boolean> {
+async function isNewAuthUser(userId: string, database?: IAccountDatabase): Promise<boolean> {
   const lookup = (async (): Promise<boolean> => {
     try {
-      const { data } = await supabaseAdmin.auth.admin.getUserById(userId);
-      const ageMs = Date.now() - Date.parse(data.user?.created_at ?? '');
+      let createdAt: string | number | undefined;
+      if (database) {
+        const [users] = await database.batch([
+          database.prepare('SELECT createdAt FROM "user" WHERE id = ?').bind(userId),
+        ]);
+        createdAt = (users.results[0] as { createdAt: string | number } | undefined)?.createdAt;
+      } else {
+        const { data } = await supabaseAdmin.auth.admin.getUserById(userId);
+        createdAt = data.user?.created_at;
+      }
+      const ageMs =
+        Date.now() - (typeof createdAt === 'number' ? createdAt : Date.parse(createdAt ?? ''));
       return Math.abs(ageMs) <= FIRST_SESSION_WINDOW_MS;
     } catch {
       return false;
@@ -95,14 +109,35 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const attribution = await readAccountSetupAttribution(req);
 
-  // Load current regional classification and credit state before granting.
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select(
-      'region_tier, subscription_tier, subscription_status, subscription_credits_balance, purchased_credits_balance, signup_country'
-    )
-    .eq('id', userId)
-    .single();
+  let database: IAccountDatabase | undefined;
+  let profile: IAntiFreeloaderProfile | null;
+  try {
+    database = configuredApplicationDatabase('ACCOUNT_SETUP_ON_D1');
+    if (database) {
+      const [profiles] = await database.batch([
+        database
+          .prepare(
+            `SELECT p.region_tier, p.subscription_tier, p.subscription_status, p.signup_country,
+                  b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance
+           FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
+          )
+          .bind(userId),
+      ]);
+      profile = (profiles.results[0] as IAntiFreeloaderProfile | undefined) ?? null;
+    } else {
+      ({ data: profile } = await supabaseAdmin
+        .from('profiles')
+        .select(
+          'region_tier, subscription_tier, subscription_status, subscription_credits_balance, purchased_credits_balance, signup_country'
+        )
+        .eq('id', userId)
+        .single());
+    }
+  } catch (error) {
+    logger.error('Failed to read setup profile', { userId, error: String(error) });
+    await logger.flush();
+    return NextResponse.json({ error: 'Failed to read profile' }, { status: 503 });
+  }
 
   // Setup must never block authentication. A missing profile row means the auth
   // record has outrun its trigger; the next setup call (sign-in, auth state
@@ -122,7 +157,36 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   let resolvedProfile: IAntiFreeloaderProfile | null = profile;
 
   try {
-    resolvedProfile = await ensureAntiFreeloaderProfile(req, userId, profile);
+    resolvedProfile = await ensureAntiFreeloaderProfile(req, userId, profile, {
+      persist: !database,
+    });
+    if (
+      database &&
+      resolvedProfile &&
+      (profile.signup_country !== resolvedProfile.signup_country ||
+        profile.region_tier !== resolvedProfile.region_tier)
+    ) {
+      const [profiles] = await database.batch([
+        database
+          .prepare(
+            `UPDATE profiles
+           SET signup_country = COALESCE(NULLIF(signup_country, ''), ?),
+               region_tier = COALESCE(region_tier, ?), updated_at = ?
+           WHERE id = ? RETURNING signup_country, region_tier`
+          )
+          .bind(
+            resolvedProfile.signup_country ?? null,
+            resolvedProfile.region_tier ?? null,
+            new Date().toISOString(),
+            userId
+          ),
+      ]);
+      const saved = profiles.results[0] as
+        | Pick<IAntiFreeloaderProfile, 'signup_country' | 'region_tier'>
+        | undefined;
+      if (!saved) throw new Error('Setup profile is unavailable');
+      resolvedProfile = { ...resolvedProfile, ...saved };
+    }
   } catch (error) {
     logger.error('Failed to update profile', { userId, error: String(error) });
     return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 });
@@ -145,7 +209,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   if (isUnsubscribedFreeProfile && isRegionTier(resolvedProfile?.region_tier)) {
     try {
-      grant = await claimFreeCreditGrant(req, userId, resolvedProfile.region_tier);
+      grant = database
+        ? await claimFreeCreditGrant(req, userId, resolvedProfile.region_tier, true)
+        : await claimFreeCreditGrant(req, userId, resolvedProfile.region_tier);
     } catch (error) {
       // A failed grant costs the user credits, never their account. The grant is
       // idempotent per user, so the next setup call retries it safely.
@@ -197,7 +263,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // Missing region or a first grant does not prove a new account, because a legacy user
   // can return with both. Auth creation proves new. The atomic grant RPC picks one winner.
   const accountCreated =
-    grant !== undefined && !grant.existingGrant && (await isNewAuthUser(userId));
+    grant !== undefined && !grant.existingGrant && (await isNewAuthUser(userId, database));
 
   await logger.flush();
   return NextResponse.json({

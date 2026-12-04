@@ -2,12 +2,19 @@ import { DurableObject } from 'cloudflare:workers';
 
 const maxCredits = 2_147_483_647;
 const projectionDelay = 1_000;
+const freeSignupPolicy = 'cloudflare-regional-v1';
+const signupMatchWindowMs = 90 * 24 * 60 * 60 * 1000;
 const hourMs = 3_600_000;
 const halfOpenMs = 180_000;
 const executionMs = 900_000;
 const providerUnavailable = new Error('Provider circuit unavailable');
 const validUserId = value =>
   typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const validProvider = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
 const providerFailureKinds = [
   'authentication',
@@ -90,6 +97,19 @@ const schema = `
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS purchase_grant_reference
     ON credit_ledger(reference_id) WHERE type = 'purchase' AND reference_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS free_signup_grants (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT UNIQUE NOT NULL,
+    identity_hash TEXT NOT NULL,
+    network_hash TEXT NOT NULL,
+    granted_credits INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    transaction_id TEXT UNIQUE,
+    projected INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS free_signup_identity ON free_signup_grants(identity_hash, created_at);
+  CREATE INDEX IF NOT EXISTS free_signup_network ON free_signup_grants(network_hash, created_at);
+  CREATE INDEX IF NOT EXISTS free_signup_pending ON free_signup_grants(id) WHERE projected = 0;
   CREATE INDEX IF NOT EXISTS pending_credit_ledger ON credit_ledger(seq) WHERE projected = 0;
   CREATE TABLE IF NOT EXISTS credit_reservations (
     job_id TEXT PRIMARY KEY NOT NULL,
@@ -561,6 +581,95 @@ export class CreditAuthority extends DurableObject {
       throw new Error('Payment reference belongs to a different purchase');
     }
     return Boolean(previous);
+  }
+
+  async claimFreeCreditGrant(userId, ip, userAgent, requestedCredits) {
+    if (
+      !validUserId(userId) ||
+      typeof ip !== 'string' ||
+      !ip.trim() ||
+      ip.length > 64 ||
+      typeof userAgent !== 'string' ||
+      ![0, 3, 5].includes(requestedCredits)
+    ) {
+      throw new Error('Invalid free credit grant');
+    }
+    const salt = this.env.FREE_CREDIT_GRANT_SALT;
+    if (typeof salt !== 'string' || !salt) throw new Error('Free credit grant salt is unavailable');
+
+    const [networkHash, identityHash] = await Promise.all([
+      sha256Hex(salt + ':' + ip),
+      sha256Hex(salt + ':' + ip + ':' + userAgent.toLowerCase()),
+    ]);
+    const now = Date.now();
+    const cutoff = new Date(now - signupMatchWindowMs).toISOString();
+    const [history, matches] = await this.env.APP_DB.batch([
+      this.env.APP_DB.prepare(
+        'SELECT granted_credits FROM free_credit_grants WHERE user_id = ?'
+      ).bind(userId),
+      this.env.APP_DB.prepare(
+        `SELECT count(*) AS count FROM free_credit_grants
+         WHERE (network_hash = ? OR identity_hash = ?) AND julianday(created_at) >= julianday(?)
+           AND policy_version IS NOT ?`
+      ).bind(networkHash, identityHash, cutoff, freeSignupPolicy),
+    ]);
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const account = this.#account(userId);
+      const [local] = sql
+        .exec('SELECT granted_credits FROM free_signup_grants WHERE user_id = ?', userId)
+        .toArray();
+      const previous = local ?? history.results[0];
+      if (previous) {
+        return {
+          grantedCredits: previous.granted_credits,
+          existingGrant: true,
+          matchedAccountCount: 0,
+          newTotalBalance: account.subscription + account.purchased,
+        };
+      }
+
+      const { count } = sql
+        .exec(
+          `SELECT count(*) AS count FROM free_signup_grants
+         WHERE (network_hash = ? OR identity_hash = ?) AND created_at >= ?`,
+          networkHash,
+          identityHash,
+          cutoff
+        )
+        .one();
+      let transactionId = null;
+      if (requestedCredits > 0) {
+        account.subscription += requestedCredits;
+        transactionId = this.#recordCreditChange(
+          account,
+          userId,
+          requestedCredits,
+          'bonus',
+          'free_grant:' + userId,
+          'Initial free credit grant'
+        );
+      }
+      sql.exec(
+        `INSERT INTO free_signup_grants
+           (id, user_id, identity_hash, network_hash, granted_credits, created_at, transaction_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        crypto.randomUUID(),
+        userId,
+        identityHash,
+        networkHash,
+        requestedCredits,
+        new Date(now).toISOString(),
+        transactionId
+      );
+      return {
+        grantedCredits: requestedCredits,
+        existingGrant: false,
+        matchedAccountCount: count + matches.results[0].count,
+        newTotalBalance: account.subscription + account.purchased,
+      };
+    });
   }
 
   async #grant(type, userId, amount, reference, description) {
@@ -1372,6 +1481,7 @@ export class CreditAuthority extends DurableObject {
       !this.storage.sql
         .exec(
           `SELECT 1 FROM credit_ledger WHERE projected = 0
+           UNION ALL SELECT 1 FROM free_signup_grants WHERE projected = 0
            UNION ALL SELECT 1 FROM async_predictions WHERE projected = 0
            UNION ALL SELECT 1 FROM async_observations WHERE projected_version < version LIMIT 1`
         )
@@ -1536,6 +1646,7 @@ export class CreditAuthority extends DurableObject {
 
   async flush() {
     await this.#flushLedger();
+    await this.#flushZeroSignupGrants();
     await this.#flushPredictions();
     await this.#flushObservations();
   }
@@ -1586,6 +1697,40 @@ export class CreditAuthority extends DurableObject {
     }
   }
 
+  #projectSignupGrant(db, grant) {
+    return db
+      .prepare(
+        `INSERT INTO free_credit_grants
+         (id, user_id, identity_hash, network_hash, granted_credits, created_at, policy_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
+      )
+      .bind(
+        grant.id,
+        grant.user_id,
+        grant.identity_hash,
+        grant.network_hash,
+        grant.granted_credits,
+        grant.created_at,
+        freeSignupPolicy
+      );
+  }
+
+  async #flushZeroSignupGrants() {
+    const grants = this.storage.sql
+      .exec(
+        'SELECT * FROM free_signup_grants WHERE projected = 0 AND transaction_id IS NULL ORDER BY id LIMIT 32'
+      )
+      .toArray();
+    if (!grants.length) return;
+
+    const db = this.env.APP_DB;
+    await db.batch(grants.map(grant => this.#projectSignupGrant(db, grant)));
+    this.storage.sql.exec(
+      `UPDATE free_signup_grants SET projected = 1 WHERE id IN (${grants.map(() => '?').join(', ')})`,
+      ...grants.map(grant => grant.id)
+    );
+  }
+
   async #flushLedger() {
     const ledger = this.storage.sql
       .exec('SELECT * FROM credit_ledger WHERE projected = 0 ORDER BY seq LIMIT 32')
@@ -1593,6 +1738,16 @@ export class CreditAuthority extends DurableObject {
     if (!ledger.length) return;
 
     const db = this.env.APP_DB;
+    const signupGrants = new Map(
+      ledger
+        .filter(row => row.type === 'bonus')
+        .flatMap(row =>
+          this.storage.sql
+            .exec('SELECT * FROM free_signup_grants WHERE transaction_id = ?', row.transaction_id)
+            .toArray()
+            .map(grant => [row.transaction_id, grant])
+        )
+    );
     await db.batch(
       ledger.flatMap(row => [
         db
@@ -1619,11 +1774,19 @@ export class CreditAuthority extends DurableObject {
           )
           .bind(row.user_id, row.seq, row.subscription, row.purchased),
         ...this.#reservationProjection(db, row),
+        ...(signupGrants.has(row.transaction_id)
+          ? [this.#projectSignupGrant(db, signupGrants.get(row.transaction_id))]
+          : []),
       ])
     );
-    this.storage.sql.exec(
-      `UPDATE credit_ledger SET projected = 1 WHERE seq IN (${ledger.map(() => '?').join(', ')})`,
-      ...ledger.map(row => row.seq)
-    );
+    this.storage.transactionSync(() => {
+      this.storage.sql.exec(
+        `UPDATE credit_ledger SET projected = 1 WHERE seq IN (${ledger.map(() => '?').join(', ')})`,
+        ...ledger.map(row => row.seq)
+      );
+      for (const grant of signupGrants.values()) {
+        this.storage.sql.exec('UPDATE free_signup_grants SET projected = 1 WHERE id = ?', grant.id);
+      }
+    });
   }
 }

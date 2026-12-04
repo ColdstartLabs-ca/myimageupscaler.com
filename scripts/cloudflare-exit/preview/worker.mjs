@@ -304,13 +304,7 @@ export default {
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (path === '/api/users/setup' && request.method === 'POST') {
-        const user = await serveFixture(
-          new Request(new URL(fixturePrefix + '/auth/v1/user', request.url), {
-            headers: request.headers,
-          }),
-          env
-        );
-        response = user.ok ? Response.json({ success: true, setupStatus: 'complete' }) : user;
+        response = await application.fetch(request, env, ctx);
       } else if (path.startsWith('/api/') && !['GET', 'HEAD'].includes(request.method)) {
         response = Response.json(
           { error: 'Preview write path is disabled for this test' },

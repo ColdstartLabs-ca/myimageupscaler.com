@@ -10,6 +10,8 @@ const accounts = new Map([
   [previewId, 'preview@example.test'],
   [alternateId, 'preview-alt@example.test'],
   [outputOwnerId, 'preview-output@example.test'],
+  ['61333333-3333-4333-8333-333333333333', 'preview-signup@example.test'],
+  ['62333333-3333-4333-8333-333333333333', 'preview-signup-paywalled@example.test'],
 ]);
 
 const textEncoder = new TextEncoder();
