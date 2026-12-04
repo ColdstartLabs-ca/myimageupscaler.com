@@ -10,6 +10,7 @@ import { useTranslations } from 'next-intl';
 
 function ResetPasswordContent() {
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
+  const [nativeToken, setNativeToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -17,6 +18,13 @@ function ResetPasswordContent() {
 
   useEffect(() => {
     const handleReset = async () => {
+      const token = new URLSearchParams(window.location.hash.slice(1)).get('token');
+      if (token) {
+        setNativeToken(token);
+        setStatus('success');
+        return;
+      }
+
       const code = searchParams.get('code');
       const supabase = createClient();
 
@@ -72,7 +80,16 @@ function ResetPasswordContent() {
   }, [searchParams, t]);
 
   const handlePasswordSet = () => {
-    router.push('/dashboard');
+    router.push(nativeToken ? '/' : '/dashboard');
+  };
+
+  const setNativePassword = async (newPassword: string) => {
+    const response = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: nativeToken, newPassword }),
+    });
+    if (!response.ok) throw new Error(t('invalidOrExpired'));
   };
 
   return (
@@ -102,7 +119,12 @@ function ResetPasswordContent() {
           </div>
         )}
 
-        {status === 'success' && <ForgotPasswordSetNewPasswordForm onClose={handlePasswordSet} />}
+        {status === 'success' && (
+          <ForgotPasswordSetNewPasswordForm
+            onClose={handlePasswordSet}
+            onSetPassword={nativeToken ? setNativePassword : undefined}
+          />
+        )}
       </div>
     </div>
   );

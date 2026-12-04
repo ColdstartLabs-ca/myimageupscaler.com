@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
-import { nativeSessionCookieName, readNativeSessionUser } from '@server/cloudflare/native-session';
+import {
+  nativeSessionCookieName,
+  readNativeSessionUser,
+  usesNativePasswordAuthority,
+} from '@server/cloudflare/native-session';
 import type { NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { serverEnv } from '@shared/config/env';
 import { updateSession } from '@shared/utils/supabase/middleware';
@@ -15,6 +19,18 @@ async function getRequestNativeUser(req: NextRequest) {
     throw new Error('Native session configuration is unavailable');
 
   return readNativeSessionUser(database, req.headers, serverEnv.BASE_URL, secret);
+}
+
+async function legacyPasswordHasMoved(userId: string): Promise<boolean> {
+  let env: { APP_DB?: NativeAuthDatabase; NATIVE_AUTH_RECOVERY_ON_D1?: string };
+  try {
+    env = getCloudflareContext().env as typeof env;
+  } catch {
+    return false;
+  }
+  if (env.NATIVE_AUTH_RECOVERY_ON_D1 !== '1') return false;
+  if (!env.APP_DB) throw new Error('Password authority is unavailable');
+  return usesNativePasswordAuthority(env.APP_DB, userId);
 }
 
 /**
@@ -248,7 +264,19 @@ export async function verifyApiAuth(
     error,
   } = await supabase.auth.getUser();
 
-  if (error || !user) {
+  const moved = user ? await legacyPasswordHasMoved(user.id).catch(() => null) : false;
+  if (moved === null) {
+    return {
+      error: NextResponse.json(
+        {
+          success: false,
+          error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' },
+        },
+        { status: 503 }
+      ),
+    };
+  }
+  if (error || !user || moved) {
     return {
       error: NextResponse.json(
         {
@@ -293,7 +321,9 @@ export async function handlePageAuth(req: NextRequest): Promise<{
   response: NextResponse;
 }> {
   const { user, supabaseResponse } = await updateSession(req);
-  if (user) return { user: { id: user.id, email: user.email }, response: supabaseResponse };
+  if (user && !(await legacyPasswordHasMoved(user.id).catch(() => true))) {
+    return { user: { id: user.id, email: user.email }, response: supabaseResponse };
+  }
 
   const nativeUser = await getRequestNativeUser(req).catch(() => null);
   return { user: nativeUser, response: supabaseResponse };

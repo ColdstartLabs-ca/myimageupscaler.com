@@ -5,6 +5,7 @@ import {
   createAuthMiddleware,
   getSessionFromCtx,
 } from 'better-auth/api';
+import { usesNativePasswordAuthority } from './native-session';
 import { setSessionCookie } from 'better-auth/cookies';
 import { compare } from 'bcryptjs';
 import { z } from 'zod';
@@ -19,7 +20,7 @@ const signInEmail = z.string().email().max(254);
 const activeBlock = `SELECT 1 FROM legacy_identity_blocks
   WHERE user_id = ? AND (deleted = 1 OR julianday(banned_until) > julianday('now'))`;
 
-const legacySessionBridge = (database: NativeAuthDatabase) => ({
+const legacySessionBridge = (database: NativeAuthDatabase, protectNativePasswords: boolean) => ({
   id: 'legacy-session-bridge',
   endpoints: {
     bridgeLegacySession: createAuthEndpoint.serverOnly(
@@ -41,6 +42,10 @@ const legacySessionBridge = (database: NativeAuthDatabase) => ({
         const { results: blocked } = await database.prepare(activeBlock).bind(userId).all();
         if (blocked.length) {
           throw new APIError('UNAUTHORIZED', { message: 'Verified identity is unavailable' });
+        }
+
+        if (protectNativePasswords && (await usesNativePasswordAuthority(database, userId))) {
+          throw new APIError('UNAUTHORIZED', { message: 'Native sign-in required' });
         }
 
         const current = await getSessionFromCtx(ctx, {
@@ -86,16 +91,22 @@ const legacySessionBridge = (database: NativeAuthDatabase) => ({
 });
 type NativeAuthOptions = BetterAuthOptions & { plugins: [ReturnType<typeof legacySessionBridge>] };
 
+interface INativePasswordRecovery {
+  send(user: { id: string; email: string; name: string }, url: string): Promise<void>;
+  waitUntil?(promise: Promise<unknown>): void;
+}
+
 export function createNativeAuth(
   database: NativeAuthDatabase,
   origin: string,
-  secret: string
+  secret: string,
+  recovery?: INativePasswordRecovery
 ): ReturnType<typeof betterAuth<NativeAuthOptions>> {
   return betterAuth<NativeAuthOptions>({
     database,
     secret,
     baseURL: origin,
-    plugins: [legacySessionBridge(database)],
+    plugins: [legacySessionBridge(database, Boolean(recovery))],
     session: {
       additionalFields: {
         legacySessionId: { type: 'string', required: false, input: false, returned: false },
@@ -105,16 +116,74 @@ export function createNativeAuth(
       enabled: true,
       disableSignUp: true,
       requireEmailVerification: true,
+      ...(recovery && {
+        revokeSessionsOnPasswordReset: true,
+        resetPasswordTokenExpiresIn: 24 * 60 * 60,
+        sendResetPassword: async ({ user, token }) => {
+          const { results } = await database.prepare(activeBlock).bind(user.id).all();
+          if (!user.emailVerified || results.length) return;
+          await recovery.send(
+            user,
+            new URL('/auth/reset-password#token=' + encodeURIComponent(token), origin).href
+          );
+        },
+      }),
     },
     rateLimit: { enabled: true, storage: 'database' },
     advanced: {
       database: { generateId: () => crypto.randomUUID() },
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
+      ...(recovery?.waitUntil && { backgroundTasks: { handler: recovery.waitUntil } }),
     },
     hooks: {
       before: createAuthMiddleware(async ctx => {
+        const requestOrigin = ctx.request?.headers.get('origin');
+        if (ctx.path === '/request-password-reset' || ctx.path === '/reset-password') {
+          if (requestOrigin !== origin) {
+            throw new APIError('FORBIDDEN', { message: 'Invalid password recovery origin' });
+          }
+          if (ctx.path === '/reset-password' && recovery) {
+            const token = ctx.body?.token ?? ctx.query?.token;
+            const password = ctx.body?.newPassword;
+            const { minPasswordLength, maxPasswordLength } = ctx.context.password.config;
+            if (
+              typeof token !== 'string' ||
+              !/^[a-zA-Z0-9]{24}$/.test(token) ||
+              typeof password !== 'string' ||
+              password.length < minPasswordLength ||
+              password.length > maxPasswordLength
+            ) {
+              throw new APIError('BAD_REQUEST', { message: 'Invalid recovery token or password' });
+            }
+            const identifier = 'reset-password:' + token;
+            const {
+              results: [verification],
+            } = await database
+              .prepare(
+                `SELECT v.value AS user_id FROM verification v JOIN "user" u ON u.id = v.value
+               WHERE v.identifier = ? AND julianday(v.expiresAt) > julianday('now')
+                 AND u.emailVerified = 1 AND NOT EXISTS (
+                   SELECT 1 FROM legacy_identity_blocks b WHERE b.user_id = u.id
+                     AND (b.deleted = 1 OR julianday(b.banned_until) > julianday('now'))
+                 )`
+              )
+              .bind(identifier)
+              .all<{ user_id: string }>();
+            if (!verification)
+              throw new APIError('BAD_REQUEST', { message: 'Invalid recovery token or password' });
+            // Disable legacy sign-in before handing this credential over to native auth.
+            await database
+              .prepare(
+                'INSERT INTO native_password_authority (user_id, switched_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING'
+              )
+              .bind(verification.user_id, new Date().toISOString())
+              .all();
+          }
+          return;
+        }
+
         if (ctx.path !== '/sign-in/email') return;
-        if (ctx.request?.headers.get('origin') !== origin) {
+        if (requestOrigin !== origin) {
           throw new APIError('FORBIDDEN', { message: 'Invalid sign-in origin' });
         }
         const email = signInEmail.safeParse(ctx.body?.email);

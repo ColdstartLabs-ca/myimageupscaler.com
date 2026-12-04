@@ -133,11 +133,11 @@ async function fetchWithTimeout(accessToken?: string) {
   }
 }
 
-async function restoreDashboardNativeSession(): Promise<void> {
+async function restoreDashboardNativeSession(afterSignIn = false): Promise<void> {
   if (
     clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true' ||
     typeof window === 'undefined' ||
-    !window.location.pathname.split('/').includes('dashboard')
+    (!afterSignIn && !window.location.pathname.split('/').includes('dashboard'))
   )
     return;
 
@@ -145,7 +145,7 @@ async function restoreDashboardNativeSession(): Promise<void> {
   useUserStore.setState({ isLoading: true });
   try {
     const data = await fetchWithTimeout();
-    if (authGeneration !== generation || activeSession) return;
+    if (authGeneration !== generation || (activeSession && !afterSignIn)) return;
     if (!data.email) throw new Error('Verified session email is unavailable');
     activeSession = { userId: data.userId };
     const user: IUserData = {
@@ -164,6 +164,7 @@ async function restoreDashboardNativeSession(): Promise<void> {
     });
     saveUserCache(user);
   } catch {
+    if (afterSignIn) throw new Error('Could not verify the new session');
     if (authGeneration === generation && !activeSession) useUserStore.getState().reset();
   }
 }
@@ -322,6 +323,20 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   signInWithEmail: async (email, password) => {
+    if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true') {
+      const response = await fetch('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-miu-recovery-sign-in': '1' },
+        body: JSON.stringify({ email, password }),
+      });
+      if (response.ok) {
+        await completeAccountSetup(undefined);
+        await restoreDashboardNativeSession(true);
+        await handlePostAuthRedirect();
+        return;
+      }
+      if (![401, 404].includes(response.status)) throw new Error('Sign in failed');
+    }
     enablePostAuthRedirect();
     const supabase = await getSupabase();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
@@ -382,6 +397,14 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   resetPassword: async email => {
+    const response = await fetch('/api/auth/request-password-reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    if (response.ok) return;
+    if (response.status !== 404) throw new Error('Password reset request failed');
+
     const supabase = await getSupabase();
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: `${window.location.origin}/auth/reset-password`,

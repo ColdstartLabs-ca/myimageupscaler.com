@@ -13,6 +13,7 @@ const accounts = new Map([
   ['61333333-3333-4333-8333-333333333333', 'preview-signup@example.test'],
   ['62333333-3333-4333-8333-333333333333', 'preview-signup-paywalled@example.test'],
   ['63333333-3333-4333-8333-333333333333', 'preview-admin@example.test'],
+  ['64333333-3333-4333-8333-333333333333', 'preview-reset@example.test'],
 ]);
 
 const textEncoder = new TextEncoder();

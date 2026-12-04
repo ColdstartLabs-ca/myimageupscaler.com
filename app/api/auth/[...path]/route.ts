@@ -1,6 +1,7 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { readVerifiedLegacySessionId } from '@server/cloudflare/legacy-auth';
 import { createNativeAuth, type NativeAuthDatabase } from '@server/cloudflare/native-auth';
+import { getEmailService } from '@server/services/email.service';
 import { serverEnv } from '@shared/config/env';
 
 async function handle(request: Request): Promise<Response> {
@@ -9,7 +10,11 @@ async function handle(request: Request): Promise<Response> {
   const noStore = { 'cache-control': 'private, no-store' };
   const secret = serverEnv.BETTER_AUTH_SECRET;
   const bridge = request.method === 'POST' && path === '/api/auth/bridge';
+  const recoveryRoute =
+    request.method === 'POST' &&
+    ['/api/auth/request-password-reset', '/api/auth/reset-password'].includes(path);
   const allow =
+    recoveryRoute ||
     bridge ||
     (request.method === 'GET' && path === '/api/auth/get-session') ||
     (request.method === 'POST' && ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(path));
@@ -18,14 +23,41 @@ async function handle(request: Request): Promise<Response> {
     return Response.json({ error: 'Invalid request origin' }, { status: 403, headers: noStore });
   }
 
-  const { APP_DB: database } = getCloudflareContext().env as { APP_DB?: NativeAuthDatabase };
+  const { env, ctx } = getCloudflareContext();
+  const { APP_DB: database, NATIVE_AUTH_RECOVERY_ON_D1 } = env as {
+    APP_DB?: NativeAuthDatabase;
+    NATIVE_AUTH_RECOVERY_ON_D1?: string;
+  };
+  const recoveryEnabled = NATIVE_AUTH_RECOVERY_ON_D1 === '1';
+  const browserRecoverySignIn =
+    path === '/api/auth/sign-in/email' && request.headers.get('x-miu-recovery-sign-in') === '1';
+  if ((recoveryRoute || browserRecoverySignIn) && !recoveryEnabled)
+    return new Response(null, { status: 404, headers: noStore });
   if (!database || secret.length < 32) {
     return Response.json(
       { error: 'Authentication unavailable' },
       { status: 503, headers: noStore }
     );
   }
-  const auth = createNativeAuth(database, origin, secret);
+  const auth = createNativeAuth(
+    database,
+    origin,
+    secret,
+    recoveryEnabled
+      ? {
+          async send(user, resetUrl) {
+            const result = await getEmailService().send({
+              to: user.email,
+              userId: user.id,
+              template: 'password-reset',
+              data: { userName: user.name, resetUrl },
+            });
+            if (!result.success) throw new Error('Password recovery delivery failed');
+          },
+          waitUntil: promise => ctx.waitUntil(promise),
+        }
+      : undefined
+  );
   let response: Response;
   if (bridge) {
     const userId = request.headers.get('x-user-id');

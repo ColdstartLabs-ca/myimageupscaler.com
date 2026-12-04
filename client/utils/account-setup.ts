@@ -92,7 +92,7 @@ function getAccountSetupAttribution(): IAccountSetupAttribution {
 }
 
 export async function completeAccountSetup(
-  accessToken: string,
+  accessToken: string | undefined,
   fetchImpl: typeof fetch = fetch,
   sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))
 ): Promise<IAccountSetupResult> {
@@ -106,7 +106,7 @@ export async function completeAccountSetup(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
+          ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
         },
         body: JSON.stringify({ attribution: getAccountSetupAttribution() }),
       });

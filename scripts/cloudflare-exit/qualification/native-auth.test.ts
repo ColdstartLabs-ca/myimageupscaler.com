@@ -247,3 +247,142 @@ test('migration requires a source session on the already verified legacy identit
     null
   );
 });
+
+test('native reset delivers one-use recovery and revokes prior sessions', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    await db
+      .prepare(
+        'CREATE TABLE migration_checkpoints (source TEXT PRIMARY KEY, position TEXT, batch_digest TEXT)'
+      )
+      .run();
+    for (const file of [
+      '0012_native_auth',
+      '0013_legacy_session_link',
+      '0017_legacy_identity_blocks',
+      '0023_native_password_authority',
+      '0024_fence_legacy_password_sessions',
+    ]) {
+      const migration = await readFile(
+        new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
+        'utf8'
+      );
+      const statements = migration.split(
+        ['0017_legacy_identity_blocks', '0024_fence_legacy_password_sessions'].includes(file)
+          ? '\n\n'
+          : ';'
+      );
+      await db.batch(
+        statements
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
+
+    const origin = 'https://preview.example.test';
+    const secret = crypto.randomUUID().repeat(2);
+    const sent: string[] = [];
+    const auth = createNativeAuth(db, origin, secret, {
+      send: async (_user, url) => {
+        sent.push(url);
+      },
+    });
+    const userId = crypto.randomUUID();
+    const email = 'native-reset@example.test';
+    const original = 'previous-fixture-password';
+    const replacement = 'new-fixture-password';
+    const now = new Date().toISOString();
+    await db.batch([
+      db
+        .prepare('INSERT INTO "user" VALUES (?, ?, ?, 1, NULL, ?, ?)')
+        .bind(userId, 'Preview reset', email, now, now),
+      db
+        .prepare(
+          "INSERT INTO account (id, userId, accountId, providerId, password, createdAt, updatedAt) VALUES (?, ?, ?, 'credential', ?, ?, ?)"
+        )
+        .bind(crypto.randomUUID(), userId, userId, await hash(original, 10), now, now),
+    ]);
+
+    const post = (path: string, body: Record<string, string>, ip: string, requestOrigin = origin) =>
+      auth.handler(
+        new Request(origin + '/api/auth/' + path, {
+          method: 'POST',
+          headers: {
+            origin: requestOrigin,
+            'content-type': 'application/json',
+            'cf-connecting-ip': ip,
+          },
+          body: JSON.stringify(body),
+        })
+      );
+    const oldSession = await post('sign-in/email', { email, password: original }, '192.0.2.1');
+    assert.equal(oldSession.status, 200);
+    const oldCookie = oldSession.headers.getSetCookie()[0]?.split(';')[0];
+    assert.ok(oldCookie);
+    const unknown = await post(
+      'request-password-reset',
+      { email: 'unknown@example.test' },
+      '192.0.2.2'
+    );
+    const known = await post('request-password-reset', { email }, '192.0.2.3');
+    assert.equal(known.status, 200);
+    assert.deepEqual(await unknown.json(), await known.json());
+    assert.equal(sent.length, 1);
+    const link = new URL(sent[0]);
+    assert.equal(link.origin, origin);
+    assert.equal(link.pathname, '/auth/reset-password');
+    assert.equal(link.search, '');
+    const token = new URLSearchParams(link.hash.slice(1)).get('token');
+    assert.ok(token);
+    assert.equal(
+      (
+        await post(
+          'reset-password',
+          { token, newPassword: replacement },
+          '192.0.2.4',
+          'https://foreign.example.test'
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (await post('reset-password', { token, newPassword: replacement }, '192.0.2.5')).status,
+      200
+    );
+    assert.equal(
+      (await post('reset-password', { token, newPassword: replacement }, '192.0.2.6')).status,
+      400
+    );
+    assert.equal(await auth.api.getSession({ headers: new Headers({ cookie: oldCookie }) }), null);
+    assert.equal(
+      (await post('sign-in/email', { email, password: original }, '192.0.2.7')).status,
+      401
+    );
+    const signedIn = await post('sign-in/email', { email, password: replacement }, '192.0.2.8');
+    assert.equal(signedIn.status, 200);
+    assert.equal((await signedIn.json()).user.id, userId);
+    await assert.rejects(
+      db
+        .prepare(
+          'INSERT INTO session (id, token, userId, expiresAt, createdAt, updatedAt, legacySessionId) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .bind(crypto.randomUUID(), crypto.randomUUID(), userId, now, now, now, crypto.randomUUID())
+        .run(),
+      /Native sign-in required/
+    );
+    const oldLegacy = await auth.api.bridgeLegacySession({
+      asResponse: true,
+      body: { userId, email, legacySessionId: crypto.randomUUID() },
+      headers: new Headers(),
+    });
+    assert.equal(oldLegacy.status, 401);
+  } finally {
+    await runtime.dispose();
+  }
+});
