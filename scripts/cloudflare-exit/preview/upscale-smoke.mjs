@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright';
@@ -10,6 +10,7 @@ const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
 const operator = (await readFile(process.argv[2], 'utf8')).trim();
 const jobId = process.argv[3] ?? randomUUID();
 const rehearseFence = process.argv[4] === '--fence';
+const cronSecret = rehearseFence ? (await readFile(process.argv[6], 'utf8')).trim() : null;
 const scopeId = rehearseFence ? randomUUID() : null;
 const scope = scopeId ? { 'x-miu-preview-stripe-writer': scopeId } : {};
 const control = async action => {
@@ -198,11 +199,69 @@ async function duringBrowserFence(exercise) {
   }
 }
 
+let tailJobId;
+let checkoutSessionId;
 let fenceMs;
 let heldEvent;
 if (scopeId) {
-  assert.equal((await control('activate')).epoch, 2);
+  const primed = await control('prime');
+  assert.equal(primed.epoch, 1);
+  assert.equal(primed.authority, 'supabase');
   const signingSecret = (await readFile(process.argv[5], 'utf8')).trim();
+  const tailOwner = randomUUID();
+  tailJobId = randomUUID();
+  const rayId = 'synthetic-' + randomUUID();
+  const deliveryToken = randomUUID();
+  await authority('importBalances', tailOwner, 1, 0);
+  const tailJob = await authority('admitAsyncJob', {
+    userId: tailOwner,
+    jobId: tailJobId,
+    workerRay: rayId,
+    fingerprint: 'a'.repeat(64),
+    storagePath: tailOwner + '/tail-fixture.webp',
+    model: 'real-esrgan',
+    tier: 'quick',
+    resultContext: { fixture: true },
+    amount: 1,
+    batchLimit: 1,
+    deliveryToken,
+    deliveryHash: createHash('sha256').update(deliveryToken).digest('hex'),
+  });
+  assert.equal(tailJob.outcome, 'admitted');
+  const tail = () =>
+    request(
+      '/api/cron/upscale-tail-refund',
+      null,
+      { jobId: tailJobId, rayId, outcome: 'exceededCpu' },
+      { 'x-cron-secret': cronSecret }
+    );
+  const checkoutOwner = await signIn('preview-admin@example.test');
+  const checkoutBridge = await request(
+    '/api/auth/bridge',
+    checkoutOwner.access_token,
+    {},
+    { origin }
+  );
+  assert.equal(checkoutBridge.status, 204);
+  const checkoutCookie = checkoutBridge.headers
+    .getSetCookie()
+    .map(value => value.split(';')[0])
+    .join('; ');
+  const checkout = () =>
+    request(
+      '/api/checkout',
+      null,
+      {
+        priceId: 'price_preview_credit_pack_small',
+        metadata: {
+          funnel_schema_version: '1',
+          funnel_attempt_id: 'fa_preview_' + jobId,
+          entry_surface: 'purchase_modal',
+          checkout_trigger: 'purchase_modal',
+        },
+      },
+      { origin, cookie: checkoutCookie }
+    );
   const created = Math.floor(Date.now() / 1000);
   heldEvent = stripeWriterEvent(scopeId, created, true);
   const signature = createHmac('sha256', signingSecret)
@@ -213,18 +272,21 @@ if (scopeId) {
     const beganAt = performance.now();
     await control('fence');
     try {
-      const [blocked, payment, active, account, gallery, blog] = await Promise.all([
-        submit(input, true, true),
-        request('/api/webhooks/stripe', operator, heldEvent, {
-          ...scope,
-          'stripe-signature': 't=' + created + ',v1=' + signature,
-        }),
-        request('/api/upscale?active=1', null, null, { cookie }),
-        request('/api/me', null, null, { cookie }),
-        galleryWrite(),
-        request('/blog'),
-        checkSessions(),
-      ]);
+      const [blocked, payment, active, account, gallery, blog, session, tailObserved] =
+        await Promise.all([
+          submit(input, true, true),
+          request('/api/webhooks/stripe', operator, heldEvent, {
+            ...scope,
+            'stripe-signature': 't=' + created + ',v1=' + signature,
+          }),
+          request('/api/upscale?active=1', null, null, { cookie }),
+          request('/api/me', null, null, { cookie }),
+          galleryWrite(),
+          request('/blog'),
+          checkout(),
+          tail(),
+          checkSessions(),
+        ]);
       assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
       assert.equal(blocked.response.headers.get('retry-after'), '3');
       assert.equal(payment.status, 200, await payment.clone().text());
@@ -236,16 +298,47 @@ if (scopeId) {
       assert.equal(gallery.headers.get('retry-after'), '3');
       assert.equal(blog.status, 200);
       assert.match(await blog.text(), /<title>[^<]*blog/i);
+      const checkoutResult = await session.json();
+      assert.equal(session.status, 200, JSON.stringify(checkoutResult));
+      checkoutSessionId = checkoutResult.data.sessionId;
+      assert.match(checkoutSessionId, /^cs_test_preview_checkout_[a-f0-9]{32}$/);
+      assert.equal(tailObserved.status, 200);
+      assert.deepEqual(await tailObserved.json(), { success: true, refunded: false });
+      const pendingTail = await authority('readAsyncJob', tailOwner, tailJobId);
+      assert.equal(pendingTail.reservation.hard_worker_outcome, 'tail_observed_exceededCpu');
+      assert.equal(pendingTail.balance.total, 0);
       const state = await control('state');
       assert.equal(state.unsettled, 0);
       assert.equal(state.firstCloudflareWrite, undefined);
     } finally {
-      assert.equal((await control('resume')).epoch, 3);
+      const promoted = await control('promote');
+      assert.equal(promoted.epoch, 2);
+      assert.equal(promoted.authority, 'cloudflare');
     }
     const elapsed = Math.round(performance.now() - beganAt);
     assert.ok(elapsed < 10_000, 'Application fence exceeded 10 seconds: ' + elapsed);
     return elapsed;
   });
+  const duplicateCheckout = await checkout();
+  assert.equal(duplicateCheckout.status, 200);
+  assert.equal((await duplicateCheckout.json()).data.sessionId, checkoutSessionId);
+  const refunds = await Promise.all(
+    Array.from({ length: 2 }, () =>
+      authority(
+        'applyAsyncObservation',
+        tailOwner,
+        tailJobId,
+        tailJob.reservation.attempt_id,
+        null,
+        { status: 'failed', failureMessage: 'Synthetic settlement after Tail observation' }
+      )
+    )
+  );
+  assert.equal(refunds.filter(result => result.transitioned).length, 1);
+  assert.ok(refunds.every(result => result.balance.total === 1));
+  const finalTail = await authority('readAsyncJob', tailOwner, tailJobId);
+  assert.equal(finalTail.reservation.status, 'refunded');
+  assert.ok(finalTail.reservation.refund_transaction_id);
 }
 
 const starts = await Promise.all(
@@ -266,8 +359,7 @@ if (scopeId) {
   const state = await control('state');
   assert.equal(state.unsettled, 0);
   assert.equal(state.firstCloudflareWrite.proof, 'Upscale admission ' + jobId);
-  assert.equal(state.firstCloudflareWrite.epoch, 3);
-  const cronSecret = (await readFile(process.argv[6], 'utf8')).trim();
+  assert.equal(state.firstCloudflareWrite.epoch, 2);
   const replay = async expectedCount => {
     const response = await request(
       '/api/cron/recover-webhooks?inboxEventId=' + heldEvent.id,
@@ -362,6 +454,8 @@ console.log(
     creditsUsed: 1,
     scopeId,
     fenceMs,
+    checkoutSessionId,
+    tailJobId,
     heldEventId: heldEvent?.id,
   })
 );

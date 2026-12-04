@@ -417,14 +417,18 @@ globalThis.fetch = async (input, init) => {
     if (request.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
       const payload = new URLSearchParams(await request.text());
       const key = request.headers.get('idempotency-key');
+      const threshold = payload.get('metadata[auto_top_up_threshold]');
+      const futureUsage = payload.get('payment_intent_data[setup_future_usage]');
+      const validPurchaseMode =
+        (threshold === null && futureUsage === null) ||
+        (threshold === '3' && futureUsage === 'off_session');
       if (
         /^miu_checkout_[a-f0-9]{64}$/.test(key ?? '') &&
         payload.get('customer') === checkoutCustomer &&
         payload.get('mode') === 'payment' &&
         payload.get('metadata[user_id]') === checkoutOwner &&
         payload.get('metadata[price_id]') === checkoutPrice &&
-        payload.get('metadata[auto_top_up_threshold]') === '3' &&
-        payload.get('payment_intent_data[setup_future_usage]') === 'off_session' &&
+        validPurchaseMode &&
         payload.get('success_url')?.startsWith(env.NEXT_PUBLIC_BASE_URL + '/success?')
       ) {
         const id = 'cs_test_preview_checkout_' + key.slice(-32);
@@ -998,7 +1002,7 @@ export default {
     });
     const response = await scope.run(env, () => application.fetch(request, env, ctx));
     if (!response.ok) throw new Error(path + ' returned ' + response.status);
-    await response.body?.cancel();
+    await response.arrayBuffer();
   },
 
   async fetch(request, env, ctx) {
@@ -1529,6 +1533,32 @@ async function prepareStripeWriter(request, env) {
         'preview verified Stripe destination receipt'
       )
     );
+  if (state.authority === 'supabase' && body.action === 'prime' && !state.fenced) {
+    await env.CREDIT_AUTHORITY.getByName('preview-billing').importBalances(body.id, 0, 0);
+    return Response.json(state);
+  }
+  if (state.authority === 'supabase' && body.action === 'promote' && state.fenced) {
+    const [baseline, receipt] = await Promise.all([
+      env.APP_DB.prepare(
+        'SELECT user_id FROM credit_balance_projection WHERE user_id=? AND seq=0 AND subscription=0 AND purchased=0'
+      )
+        .bind(body.id)
+        .first(),
+      env.CUTOVER_INBOX.prepare(
+        'SELECT event_id FROM cutover_webhook_inbox WHERE event_id=? AND epoch=? AND delivered_at IS NULL'
+      )
+        .bind('evt_preview_writer_' + body.id + '_held', state.epoch)
+        .first(),
+    ]);
+    if (!baseline || !receipt || state.unsettled !== 0) return new Response(null, { status: 409 });
+    return Response.json(
+      await control.activate(
+        'cloudflare',
+        state.epoch,
+        'Preview verified source baseline and held Stripe receipt ' + receipt.event_id
+      )
+    );
+  }
   if (body.action !== 'activate' || state.authority !== 'supabase')
     return new Response(null, { status: 409 });
   await env.CREDIT_AUTHORITY.getByName('preview-billing').importBalances(body.id, 0, 0);
