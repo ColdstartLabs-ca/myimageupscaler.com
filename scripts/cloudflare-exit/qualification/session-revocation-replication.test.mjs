@@ -22,12 +22,13 @@ test('source session deletes revoke linked native sessions exactly once per chec
       '0013_legacy_session_link',
       '0014_legacy_session_revocations',
       '0015_legacy_session_replication_checkpoint',
+      '0032_gallery_auth_activity',
     ]) {
       const sql = await readFile(
         new URL('../../../d1/migrations/' + file + '.sql', import.meta.url),
         'utf8'
       );
-      const statements = file.startsWith('0014') ? sql.trim().split('\n\n') : sql.split(';');
+      const statements = /^(0014|0032)/.test(file) ? sql.trim().split('\n\n') : sql.split(';');
       await db.batch(
         statements
           .map(value => value.trim())
@@ -56,7 +57,13 @@ test('source session deletes revoke linked native sessions exactly once per chec
     const changes = decodeSessionRevocationTransaction({
       timestamp: '2026-12-04 03:04:19.381000+00',
       change: [
-        { schema: 'auth', table: 'sessions', kind: 'update' },
+        {
+          schema: 'auth',
+          table: 'sessions',
+          kind: 'update',
+          columnnames: ['user_id', 'created_at', 'updated_at', 'refreshed_at'],
+          columnvalues: [userId, now, now, '2026-12-04 04:00:00.123456'],
+        },
         {
           schema: 'auth',
           table: 'sessions',
@@ -65,7 +72,10 @@ test('source session deletes revoke linked native sessions exactly once per chec
         },
       ],
     });
-    assert.deepEqual(changes, [{ sessionId: legacySessionId, revokedAt: now }]);
+    assert.deepEqual(changes, [
+      { userId, observedAt: '2026-12-04T04:00:00.123456Z' },
+      { sessionId: legacySessionId, revokedAt: now },
+    ]);
     const batch = { previousPosition: '0/0', position: '0/3', changes };
     assert.deepEqual(
       (
@@ -78,6 +88,18 @@ test('source session deletes revoke linked native sessions exactly once per chec
     );
     const sessions = await db.prepare('SELECT legacySessionId FROM session').all();
     assert.deepEqual(sessions.results, [{ legacySessionId: otherSessionId }]);
+    await db
+      .prepare('UPDATE session SET updatedAt = ? WHERE legacySessionId = ?')
+      .bind('2026-12-04T04:00:00.123Z', otherSessionId)
+      .run();
+    await db.prepare('DELETE FROM session').run();
+    assert.equal(
+      await db
+        .prepare('SELECT observed_at FROM gallery_auth_activity WHERE user_id = ?')
+        .bind(userId)
+        .first('observed_at'),
+      '2026-12-04T04:00:00.123456Z'
+    );
     await assert.rejects(
       applySessionRevocationBatch(db, {
         ...batch,

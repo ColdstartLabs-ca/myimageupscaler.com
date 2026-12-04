@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  advanceGalleryAuthActivity,
+  normalizeGalleryAuthActivity,
+} from './gallery-auth-activity.mjs';
 
 const uuid = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const timestamp = z
@@ -29,6 +33,12 @@ const user = z.object({
   created_at: timestamp,
   updated_at: timestamp,
   name: z.string().max(1024).nullable(),
+  auth_activity_at: z
+    .string()
+    .datetime({ offset: true })
+    .refine(value => normalizeGalleryAuthActivity(value) !== null)
+    .transform(normalizeGalleryAuthActivity)
+    .optional(),
   identities: z.array(identity).max(16),
 });
 const page = z.array(user).min(1).max(64);
@@ -45,6 +55,10 @@ export async function readAuthSnapshotPage(connection, afterId = null) {
        'created_at', u.created_at,
        'updated_at', coalesce(u.updated_at, u.created_at),
        'name', coalesce(u.raw_user_meta_data ->> 'full_name', u.raw_user_meta_data ->> 'name'),
+       'auth_activity_at', greatest(u.created_at, u.last_sign_in_at, (
+         SELECT max(greatest(s.created_at, s.updated_at, s.refreshed_at AT TIME ZONE 'UTC'))
+         FROM auth.sessions s WHERE s.user_id = u.id
+       )),
        'identities', coalesce((
          SELECT jsonb_agg(jsonb_build_object(
            'id', i.id,
@@ -106,6 +120,10 @@ export async function importAuthSnapshotPage(db, rows) {
           row.updated_at
         )
     );
+
+    if (row.auth_activity_at) {
+      statements.push(advanceGalleryAuthActivity(db, row.id, row.auth_activity_at));
+    }
 
     let emailIdentity;
     for (const source of row.identities) {
