@@ -3,10 +3,13 @@ import handler from './.open-next/worker.js';
 export * from './.open-next/worker.js';
 export { CreditAuthority } from './server/cloudflare/credit-authority.mjs';
 export { CutoverControl } from './server/cloudflare/cutover-control.mjs';
+import { gateApplicationWrite } from './server/cloudflare/cutover-request-gate.mjs';
 
 export default {
   async fetch(request, env, ctx) {
-    const response = await handler.fetch(request, env, ctx);
+    const response = await gateApplicationWrite(request, env, ctx, (...args) =>
+      handler.fetch(...args)
+    );
     const length = response.headers.get('content-length');
     if (
       !/^\/api\/gallery\/thumb\/[^/]+\/?$/.test(new URL(request.url).pathname) ||

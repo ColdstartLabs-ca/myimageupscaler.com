@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `export { CutoverControl } from '../../../server/cloudflare/cutover-control.mjs';
+      import { gateApplicationWrite } from '../../../server/cloudflare/cutover-request-gate.mjs';
+      export default {
+        async fetch(request, env, ctx) {
+          const url = new URL(request.url);
+          if (url.pathname === '/control') {
+            const { method, args } = await request.json();
+            try {
+              return Response.json(await env.CUTOVER_CONTROL.getByName('application')[method](...args));
+            } catch (error) {
+              return Response.json({ error: error.message }, { status: 409 });
+            }
+          }
+          const appEnv = {
+            ...env,
+            CUTOVER_WRITE_LEASES: request.headers.get('x-leases') ?? '1',
+            WRITE_AUTHORITY: request.headers.get('x-authority') ?? 'supabase',
+          };
+          return gateApplicationWrite(request, appEnv, ctx, (_request, _env, leasedCtx) => {
+            leasedCtx.waitUntil(new Promise(resolve => setTimeout(resolve, 300)));
+            return new Response('handled');
+          });
+        },
+      };`,
+    resolveDir: import.meta.dirname,
+  },
+  bundle: true,
+  write: false,
+  platform: 'browser',
+  format: 'esm',
+  external: ['cloudflare:*'],
+});
+
+test('every application writer is fenced, bound to its authority and drained before promotion', async () => {
+  const mf = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: '2024-12-30',
+    durableObjects: { CUTOVER_CONTROL: { className: 'CutoverControl', useSQLite: true } },
+  });
+  try {
+    const call = async (method, ...args) => {
+      const response = await mf.dispatchFetch('http://localhost/control', {
+        method: 'POST',
+        body: JSON.stringify({ method, args }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      return result;
+    };
+    const send = (method, path, headers = {}) =>
+      mf.dispatchFetch('http://localhost' + path, { method, headers });
+
+    // A writer lease outlives the response until its waitUntil work settles.
+    assert.equal((await send('POST', '/api/checkout')).status, 200);
+    assert.equal((await call('status')).unsettled, 1);
+    await call('fence', 1);
+    await assert.rejects(call('activate', 'cloudflare', 1, 'proof'), /unsettled/);
+    await sleep(600);
+    assert.equal((await call('status')).unsettled, 0);
+
+    // While fenced: writers (including GET writers) retry, reads and self-fenced routes pass.
+    const fenced = await send('PATCH', '/api/email/preferences');
+    assert.equal(fenced.status, 503);
+    assert.equal(fenced.headers.get('retry-after'), '3');
+    assert.equal((await send('GET', '/api/upscale')).status, 503);
+    assert.equal((await send('GET', '/api/credits/history')).status, 200);
+    assert.equal((await send('POST', '/api/webhooks/stripe')).status, 200);
+    assert.equal((await send('POST', '/api/auth/sign-in/email')).status, 200);
+    assert.equal((await send('POST', '/api/checkout', { 'x-leases': '0' })).status, 200);
+    assert.equal((await call('status')).unsettled, 0);
+
+    // After promotion a Supabase-bound version cannot write; the Cloudflare version can.
+    await call('activate', 'cloudflare', 1, 'proof');
+    assert.equal((await send('POST', '/api/checkout')).status, 503);
+    assert.equal((await send('POST', '/api/checkout', { 'x-authority': 'cloudflare' })).status, 200);
+    await sleep(600);
+    const state = await call('status');
+    assert.equal(state.unsettled, 0);
+    assert.equal(state.firstCloudflareWrite.proof, 'POST /api/checkout 200');
+    assert.equal(state.rollback, 'recover_forward');
+  } finally {
+    await mf.dispose();
+  }
+});
