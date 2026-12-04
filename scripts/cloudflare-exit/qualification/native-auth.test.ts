@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { hash } from 'bcryptjs';
 import { Miniflare } from 'miniflare';
 import { createNativeAuth } from '../../../server/cloudflare/native-auth';
+import { readNativeSessionUser } from '../../../server/cloudflare/native-session';
 
 test('Better Auth upgrades a migrated credential and preserves the UUID in its D1 session', async () => {
   const runtime = new Miniflare({
@@ -48,7 +49,8 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
         .bind(userId)
         .first<string>('password');
     const origin = 'https://preview.example.test';
-    const auth = createNativeAuth(db, origin, crypto.randomUUID().repeat(2));
+    const secret = crypto.randomUUID().repeat(2);
+    const auth = createNativeAuth(db, origin, secret);
     const login = (value: string, source = origin, ip = '192.0.2.1') =>
       auth.handler(
         new Request(origin + '/api/auth/sign-in/email', {
@@ -86,6 +88,14 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
     const bridgeHeaders = new Headers({ cookie: bridgeCookie });
     const bridgeSession = await auth.api.getSession({ headers: bridgeHeaders });
     assert.equal(bridgeSession?.user.id, userId);
+    assert.deepEqual(await readNativeSessionUser(db, bridgeHeaders, origin, secret), {
+      id: userId,
+      email,
+    });
+    assert.equal(
+      await readNativeSessionUser(db, bridgeHeaders, origin, crypto.randomUUID().repeat(2)),
+      null
+    );
     const replay = await auth.api.bridgeLegacySession({
       asResponse: true,
       body: { userId, email },
@@ -99,6 +109,11 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
       headers: new Headers(),
     });
     assert.equal(mismatched.status, 409);
+    await db
+      .prepare('UPDATE session SET expiresAt = ? WHERE id = ?')
+      .bind('2020-01-01T00:00:00.000Z', bridgeSession?.session.id)
+      .run();
+    assert.equal(await readNativeSessionUser(db, bridgeHeaders, origin, secret), null);
   } finally {
     await runtime.dispose();
   }

@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { nativeSessionCookieName, readNativeSessionUser } from '@server/cloudflare/native-session';
+import type { NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { serverEnv } from '@shared/config/env';
 import { updateSession } from '@shared/utils/supabase/middleware';
 
@@ -42,6 +45,33 @@ function isValidJwtFormat(token: string): boolean {
 export async function verifyApiAuth(
   req: NextRequest
 ): Promise<{ user: { id: string; email?: string } } | { error: NextResponse }> {
+  const authHeader = req.headers.get('Authorization');
+  if (
+    !req.headers.has('Authorization') &&
+    req.method === 'GET' &&
+    req.nextUrl.pathname === '/api/me' &&
+    serverEnv.BETTER_AUTH_SECRET &&
+    req.cookies.has(nativeSessionCookieName(serverEnv.BASE_URL))
+  ) {
+    try {
+      const { APP_DB: database } = getCloudflareContext().env as { APP_DB?: NativeAuthDatabase };
+      if (!database || serverEnv.BETTER_AUTH_SECRET.length < 32) {
+        throw new Error('Native session configuration is unavailable');
+      }
+      const user = await readNativeSessionUser(
+        database,
+        req.headers,
+        serverEnv.BASE_URL,
+        serverEnv.BETTER_AUTH_SECRET
+      );
+      if (user) return { user };
+    } catch {
+      return {
+        error: NextResponse.json({ error: 'Authentication unavailable' }, { status: 503 }),
+      };
+    }
+  }
+
   if (!serverEnv.SUPABASE_URL || !serverEnv.SUPABASE_ANON_KEY) {
     console.error('Missing Supabase environment variables');
     return {
@@ -59,7 +89,6 @@ export async function verifyApiAuth(
   }
 
   // Extract and validate Authorization header
-  const authHeader = req.headers.get('Authorization');
   if (!authHeader) {
     return {
       error: NextResponse.json(

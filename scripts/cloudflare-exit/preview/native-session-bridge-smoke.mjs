@@ -42,10 +42,32 @@ const session = await request('/api/auth/get-session', { headers: { cookie } });
 assert.equal((await session.json()).user.id, owner.user.id);
 assert.equal((await bridge(null, { cookie })).status, 401);
 
+const account = await request('/api/me?userId=' + other.user.id, {
+  headers: { cookie, 'x-user-id': other.user.id },
+});
+assert.equal(account.status, 200, await account.clone().text());
+assert.equal(account.headers.get('cache-control'), 'private, no-store');
+const profile = await account.json();
+assert.equal(profile.userId, owner.user.id);
+assert.equal(profile.profile.id, owner.user.id);
+assert.equal((await request('/api/me', { headers: { cookie: cookie + 'invalid' } })).status, 401);
+assert.equal(
+  (await request('/api/me', { headers: { cookie, authorization: 'Bearer invalid' } })).status,
+  401
+);
+
 const replay = await bridge(owner, { cookie });
 assert.equal(replay.status, 204);
 assert.deepEqual(replay.headers.getSetCookie(), []);
 const wrongSession = await bridge(other, { cookie });
 assert.equal(wrongSession.status, 409);
 assert.deepEqual(wrongSession.headers.getSetCookie(), []);
-console.log('Legacy sign-in bridged to the same UUID and reused its cookie.');
+const signedOut = await request('/api/auth/sign-out', {
+  method: 'POST',
+  headers: { origin, cookie },
+});
+assert.equal(signedOut.status, 200);
+assert.equal((await request('/api/me', { headers: { cookie } })).status, 401);
+console.log(
+  'Native cookies preserved the account UUID, resisted forgery and stopped working after sign-out.'
+);
