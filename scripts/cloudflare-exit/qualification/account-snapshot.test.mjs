@@ -22,7 +22,10 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '0005_account_reads',
       '0018_free_credit_grant_decisions',
       '0019_processing_jobs',
+      '0020_cron_job_health',
       '0021_gallery_reads',
+      '0044_subscription_retention_measurement',
+      '0046_subscription_retention_rollout',
     ]) {
       const schema = await readFile(
         new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
@@ -74,6 +77,54 @@ test('account snapshot preserves roles and scheduled subscription changes and re
     await assert.rejects(importAccountSnapshotPage(db, 'subscriptions', [subscription]));
     await importAccountSnapshotPage(db, 'profiles', [profile]);
     await importAccountSnapshotPage(db, 'subscriptions', [subscription]);
+    const retention = {
+      id: randomUUID(),
+      event_key: 'cancellation:' + subscription.id,
+      subscription_id: subscription.id,
+      user_id: id,
+      event_type: 'cancellation_scheduled',
+      variant: 'treatment',
+      reason: 'Budget changed',
+      current_price_id: 'price_before',
+      target_price_id: null,
+      current_monthly_cents: 1900,
+      target_monthly_cents: null,
+      amount_cents: null,
+      metadata: { source: 'fixture' },
+      occurred_at: at,
+    };
+    const rollout = { id: true, enabled: true, treatment_percent: 11, updated_at: at };
+    const cron = {
+      job_key: 'fixture-cron',
+      last_success_at: at,
+      counts: { processed: 4 },
+      updated_at: at,
+    };
+    for (const [table, row] of [
+      ['subscription_retention_events', retention],
+      ['subscription_retention_rollout', rollout],
+      ['cron_job_health', cron],
+    ]) {
+      await importAccountSnapshotPage(db, table, [row]);
+      await importAccountSnapshotPage(db, table, [row]);
+    }
+    assert.deepEqual(await db.prepare('SELECT * FROM subscription_retention_events').first(), {
+      ...retention,
+      metadata: JSON.stringify(retention.metadata),
+      occurred_at: expected,
+    });
+    assert.deepEqual(await db.prepare('SELECT * FROM subscription_retention_rollout').first(), {
+      ...rollout,
+      id: 1,
+      enabled: 1,
+      updated_at: expected,
+    });
+    assert.deepEqual(await db.prepare('SELECT * FROM cron_job_health').first(), {
+      ...cron,
+      counts: JSON.stringify(cron.counts),
+      last_success_at: expected,
+      updated_at: expected,
+    });
     const grant = {
       id: randomUUID(),
       user_id: id,
