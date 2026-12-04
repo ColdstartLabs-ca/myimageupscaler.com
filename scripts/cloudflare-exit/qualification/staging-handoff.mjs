@@ -9,7 +9,7 @@ import {
   applyAccountBatch,
   applyFinanceBatch,
   decodeAccountTransaction,
-  readAccountSnapshotPage,
+  readAccountSnapshot,
 } from '../account-snapshot.mjs';
 import {
   applyCreditBalanceBatch,
@@ -29,6 +29,7 @@ import {
   normalizeWebhookReceipt,
 } from '../webhook-replication.mjs';
 import { normalizeGalleryAuthActivity } from '../gallery-auth-activity.mjs';
+import { snapshotBatches } from '../replication-checkpoint.mjs';
 import * as postgres from './postgres-control.ts';
 
 const started = Date.now();
@@ -238,7 +239,7 @@ try {
   });
 
   // 2. Six slots, one snapshot each. Each "between" write commits after export and before import.
-  const read = (table, connection) => readAccountSnapshotPage(connection, table);
+  const read = (table, connection) => readAccountSnapshot(connection, table);
   const upserts = async (connection, tables) =>
     (
       await Promise.all(
@@ -361,15 +362,9 @@ try {
       await replication.end();
     }
     source.snapshotRows = source.initial.length;
-    assert.equal(
-      await source.apply({
-        previousPosition: '0/0',
-        position: source.cursor,
-        changes: source.initial,
-      }),
-      'applied',
-      source.name
-    );
+    // The CreditAuthority accepts at most 64 changes per batch, so a real snapshot loads in chained pages.
+    for (const batch of snapshotBatches(source.initial, source.cursor))
+      assert.equal(await source.apply(batch), 'applied', source.name);
   }
 
   // 3. Drain one slot through its applier: apply, verify the D1 checkpoint, replay-check, then advance the slot.

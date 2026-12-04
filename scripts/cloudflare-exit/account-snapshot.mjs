@@ -778,6 +778,18 @@ export async function readAccountSnapshotPage(connection, table, afterId = null)
   return rows.map(({ row }) => row);
 }
 
+// Reads every keyset page of one table inside the caller's snapshot transaction.
+export async function readAccountSnapshot(connection, table) {
+  const key = tables[table]?.key ?? 'id';
+  const rows = [];
+  for (
+    let page;
+    (page = await readAccountSnapshotPage(connection, table, page?.at(-1)[key] ?? null)).length;
+  )
+    rows.push(...page);
+  return rows;
+}
+
 export async function importAccountSnapshotPage(db, table, rows) {
   if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
   const { shape, key = 'id' } = tables[table];

@@ -8,11 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
-import {
-  applyAccountBatch,
-  applyFinanceBatch,
-  readAccountSnapshotPage,
-} from '../account-snapshot.mjs';
+import { applyAccountBatch, applyFinanceBatch, readAccountSnapshot } from '../account-snapshot.mjs';
 import { applyCreditBalanceBatch } from '../credit-balance-replication.mjs';
 import { snapshotBatches } from '../replication-checkpoint.mjs';
 import * as postgres from './postgres-control.ts';
@@ -102,14 +98,7 @@ try {
   try {
     await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     consistentPoint = (await reader.query('SELECT pg_current_wal_lsn()::text AS lsn')).rows[0].lsn;
-    for (const [table, key] of Object.entries(keys)) {
-      source[table] = [];
-      for (
-        let page;
-        (page = await readAccountSnapshotPage(reader, table, page?.at(-1)[key] ?? null)).length;
-      )
-        source[table].push(...page);
-    }
+    for (const table of Object.keys(keys)) source[table] = await readAccountSnapshot(reader, table);
     source.balances = (
       await reader.query(`SELECT id AS "userId", subscription_credits_balance AS subscription,
         purchased_credits_balance AS purchased FROM public.profiles ORDER BY id`)
