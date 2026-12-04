@@ -348,6 +348,79 @@ const tables = {
       policy_version: text.nullable(),
     },
   },
+  blog_posts: {
+    cursorType: 'uuid',
+    partialUpdates: true,
+    shape: {
+      id: uuid,
+      slug: text,
+      title: text,
+      description: text,
+      content: text,
+      author: text,
+      category: text,
+      tags: z.array(text).transform(value => JSON.stringify(value)),
+      featured_image_url: text.nullable(),
+      featured_image_alt: text.nullable(),
+      status: z.enum(['draft', 'published']),
+      published_at: timestamp.nullable(),
+      reading_time: text.nullable(),
+      seo_title: text.nullable(),
+      seo_description: text.nullable(),
+      created_at: timestamp,
+      updated_at: timestamp,
+      created_by: text.nullable(),
+    },
+  },
+  sync_runs: {
+    cursorType: 'uuid',
+    partialUpdates: true,
+    shape: {
+      id: uuid,
+      job_type: z.enum([
+        'expiration_check',
+        'webhook_recovery',
+        'full_reconciliation',
+        'three_kings_sitemap_refresh',
+      ]),
+      started_at: timestamp,
+      completed_at: timestamp.nullable(),
+      status: z.enum(['running', 'completed', 'failed']),
+      records_processed: integer.nullable(),
+      records_fixed: integer.nullable(),
+      discrepancies_found: integer.nullable(),
+      error_message: text.nullable(),
+      metadata: json.nullable(),
+      created_at: timestamp.nullable(),
+    },
+  },
+  three_kings_sitemap_entries: {
+    cursorType: 'uuid',
+    partialUpdates: true,
+    shape: {
+      id: uuid,
+      refresh_run_id: uuid,
+      url: text,
+      slug: text,
+      title: text.nullable(),
+      position: z.number().finite(),
+      impressions: integer,
+      clicks: integer,
+      ctr: z.number().finite(),
+      opportunity_score: z.number().finite(),
+      position_score: z.number().finite(),
+      impression_score: z.number().finite(),
+      ctr_gap_score: z.number().finite(),
+      query_intent_score: z.number().finite(),
+      top_query: text.nullable(),
+      source_property: text,
+      source_range_start: text.date(),
+      source_range_end: text.date(),
+      source_lag_days: integer,
+      last_refreshed_at: timestamp,
+      created_at: timestamp,
+    },
+  },
 };
 const pageSize = 64;
 const replicationSource = 'public.account_state';
@@ -388,6 +461,25 @@ export async function importAccountSnapshotPage(db, table, rows) {
   );
 }
 
+function decodeBlogTags(value) {
+  if (value === '{}') return [];
+  if (!value.startsWith('{') || !value.endsWith('}')) throw new Error('Invalid blog WAL tags');
+  const body = value.slice(1, -1);
+  const element = /"((?:[^"\\]|\\[\s\S])*)"|([^,"{}\\\s]+)/y;
+  const tags = [];
+  let offset = 0;
+  while (offset < body.length) {
+    element.lastIndex = offset;
+    const match = element.exec(body);
+    if (!match || match[2] === 'NULL') throw new Error('Invalid blog WAL tag');
+    tags.push(match[1] === undefined ? match[2] : match[1].replace(/\\([\s\S])/g, '$1'));
+    if (element.lastIndex === body.length) return tags;
+    if (body[element.lastIndex] !== ',') break;
+    offset = element.lastIndex + 1;
+  }
+  throw new Error('Invalid blog WAL tags');
+}
+
 export function decodeAccountTransaction(transaction) {
   if (!Array.isArray(transaction.change)) throw new Error('Invalid account WAL transaction');
   return transaction.change.map(change => {
@@ -395,7 +487,7 @@ export function decodeAccountTransaction(transaction) {
     if (change.schema !== 'public' || !Object.hasOwn(tables, table)) {
       throw new Error('Unexpected account replication source');
     }
-    const { shape, key = 'id' } = tables[table];
+    const { shape, key = 'id', partialUpdates } = tables[table];
     const keyIndex = change.oldkeys?.keynames.indexOf(key);
     const previousId = keyIndex >= 0 ? change.oldkeys.keyvalues[keyIndex] : undefined;
     if (change.kind === 'delete') {
@@ -414,14 +506,25 @@ export function decodeAccountTransaction(transaction) {
           value = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
         }
         if (typeof value === 'string' && type === 'jsonb') value = JSON.parse(value);
+        if (table === 'blog_posts' && column === 'tags' && typeof value === 'string') {
+          value = decodeBlogTags(value);
+        }
         return [[column, value]];
       })
     );
-    z.object(shape).parse(row);
+    // wal2json omits unchanged TOAST columns from UPDATE records.
+    const patch = partialUpdates && change.kind === 'update';
+    (patch
+      ? z
+          .object(shape)
+          .partial()
+          .extend({ [key]: shape[key] })
+      : z.object(shape)
+    ).parse(row);
     if (previousId !== undefined && previousId !== row[key]) {
       throw new Error('Account WAL source ID changed');
     }
-    return { table, kind: 'upsert', row };
+    return { table, kind: patch ? 'patch' : 'upsert', row };
   });
 }
 
@@ -429,24 +532,38 @@ export function applyAccountBatch(db, batch) {
   return applyPostgresBatch(db, replicationSource, batch, (database, change, previous) => {
     const { table } = change;
     if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
-    const { shape, key = 'id' } = tables[table];
+    const { shape, key = 'id', partialUpdates } = tables[table];
     if (change.kind === 'delete') {
       return database
         .prepare(`DELETE FROM ${table} WHERE ${key} = ? AND ${atCheckpoint}`)
         .bind(shape[key].parse(change.id), replicationSource, previous);
     }
-    if (change.kind !== 'upsert') throw new Error('Unsupported account replication operation');
-    const row = z.object(shape).parse(change.row);
+    const patch = partialUpdates && change.kind === 'patch';
+    if (!patch && change.kind !== 'upsert') {
+      throw new Error('Unsupported account replication operation');
+    }
+    const schema = z.object(shape);
+    const row = (patch ? schema.partial().extend({ [key]: shape[key] }) : schema).parse(change.row);
     const columns = Object.keys(shape);
+    const assignments = Object.keys(row).filter(column => column !== key);
+    if (assignments.length === 0) throw new Error('Empty account replication update');
+    // A missing target row yields a null primary key and aborts the checkpoint transaction.
+    const useExisting = column => patch && (column === key || !Object.hasOwn(row, column));
+    const values = columns.map(column =>
+      useExisting(column) ? `(SELECT ${column} FROM ${table} WHERE ${key} = ?)` : '?'
+    );
     return database
       .prepare(
         `INSERT INTO ${table} (${columns.join(', ')})
-      SELECT ${columns.map(() => '?').join(', ')} WHERE ${atCheckpoint}
-      ON CONFLICT(${key}) DO UPDATE SET ${columns
-        .filter(column => column !== key)
+      SELECT ${values.join(', ')} WHERE ${atCheckpoint}
+      ON CONFLICT(${key}) DO UPDATE SET ${assignments
         .map(column => column + ' = excluded.' + column)
         .join(', ')}`
       )
-      .bind(...columns.map(column => row[column]), replicationSource, previous);
+      .bind(
+        ...columns.map(column => (useExisting(column) ? row[key] : row[column])),
+        replicationSource,
+        previous
+      );
   });
 }

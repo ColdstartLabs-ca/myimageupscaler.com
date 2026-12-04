@@ -604,3 +604,171 @@ test('email snapshot imports preferences, recovery intent, queue lineage, and re
     await runtime.dispose();
   }
 });
+
+test('editorial WAL updates preserve omitted TOAST values and require a prior row', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: 'export default {}',
+    d1Databases: ['APP_DB'],
+  });
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    for (const migration of [
+      '0001_webhook_events',
+      '0002_migration_checkpoints',
+      '0016_account_replication_checkpoint',
+      '0025_email_lifecycle',
+      '0036_database_retention',
+      '0037_three_kings_sitemap',
+      '0038_blog_posts',
+    ]) {
+      const schema = await readFile(
+        new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        schema
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
+    const id = randomUUID();
+    const run = randomUUID();
+    const entry = randomUUID();
+    const at = '2026-12-04T10:00:00.000000Z';
+    const post = {
+      id,
+      slug: 'fixture-article',
+      title: 'Legacy article',
+      description: 'Fixture',
+      content: 'Long article content\n'.repeat(1800),
+      author: 'Editorial',
+      category: 'guides',
+      tags: ['legacy'],
+      featured_image_url: null,
+      featured_image_alt: null,
+      status: 'published',
+      published_at: at,
+      reading_time: null,
+      seo_title: null,
+      seo_description: null,
+      created_at: at,
+      updated_at: at,
+      created_by: 'editor@example.test',
+    };
+    await importAccountSnapshotPage(db, 'blog_posts', [post]);
+    await importAccountSnapshotPage(db, 'blog_posts', [post]);
+    await importAccountSnapshotPage(db, 'sync_runs', [
+      {
+        id: run,
+        job_type: 'three_kings_sitemap_refresh',
+        started_at: at,
+        completed_at: at,
+        status: 'completed',
+        records_processed: 2,
+        records_fixed: 0,
+        discrepancies_found: 0,
+        error_message: null,
+        metadata: { source: 'fixture' },
+        created_at: at,
+      },
+    ]);
+    await importAccountSnapshotPage(db, 'three_kings_sitemap_entries', [
+      {
+        id: entry,
+        refresh_run_id: run,
+        url: 'https://example.test/fixture-article',
+        slug: post.slug,
+        title: post.title,
+        position: 6.5,
+        impressions: 300,
+        clicks: 5,
+        ctr: 0.017,
+        opportunity_score: 52.1,
+        position_score: 18,
+        impression_score: 10,
+        ctr_gap_score: 18,
+        query_intent_score: 6.1,
+        top_query: null,
+        source_property: 'fixture',
+        source_range_start: '2026-10-01',
+        source_range_end: '2026-11-01',
+        source_lag_days: 3,
+        last_refreshed_at: at,
+        created_at: at,
+      },
+    ]);
+
+    const update = (table, id, columns, types, values) => ({
+      schema: 'public',
+      table,
+      kind: 'update',
+      columnnames: ['id', ...columns],
+      columntypes: ['uuid', ...types],
+      columnvalues: [id, ...values],
+      oldkeys: { keynames: ['id'], keyvalues: [id] },
+    });
+    const updatedPost = update(
+      'blog_posts',
+      id,
+      ['title', 'tags'],
+      ['text', 'text[]'],
+      ['Updated article', String.raw`{tag,"commas,a","quotes\"a","path\\a","NULL",""}`]
+    );
+    const updatedRun = update('sync_runs', run, ['metadata'], ['jsonb'], ['{"source":"new"}']);
+    const updatedEntry = update(
+      'three_kings_sitemap_entries',
+      entry,
+      ['position'],
+      ['real'],
+      [7.5]
+    );
+    const missing = {
+      ...updatedPost,
+      columnvalues: [randomUUID(), ...updatedPost.columnvalues.slice(1)],
+      oldkeys: undefined,
+    };
+    const changes = decodeAccountTransaction({ change: [updatedPost, updatedRun, updatedEntry] });
+    const batch = { previousPosition: '0/0', position: '0/21', changes };
+    await assert.rejects(
+      applyAccountBatch(db, {
+        ...batch,
+        changes: [...changes, ...decodeAccountTransaction({ change: [missing] })],
+      })
+    );
+    assert.equal(await db.prepare('SELECT title FROM blog_posts').first('title'), post.title);
+    assert.equal(await applyAccountBatch(db, batch), 'applied');
+    assert.equal(await applyAccountBatch(db, batch), 'replayed');
+    const stored = await db
+      .prepare('SELECT title, content, tags, published_at FROM blog_posts')
+      .first();
+    assert.deepEqual(stored, {
+      title: 'Updated article',
+      content: post.content,
+      published_at: at,
+      tags: JSON.stringify(['tag', 'commas,a', 'quotes"a', 'path\\a', 'NULL', '']),
+    });
+    assert.equal(
+      await db.prepare('SELECT metadata FROM sync_runs').first('metadata'),
+      '{"source":"new"}'
+    );
+    assert.equal(
+      await db.prepare('SELECT position FROM three_kings_sitemap_entries').first('position'),
+      7.5
+    );
+    assert.throws(() =>
+      decodeAccountTransaction({
+        change: [
+          {
+            ...updatedPost,
+            columnvalues: [id, 'ignored', '{tag,NULL}'],
+          },
+        ],
+      })
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
