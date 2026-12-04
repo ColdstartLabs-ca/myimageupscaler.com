@@ -5,6 +5,7 @@ import {
   readBoundedJsonBody,
 } from '@server/http/read-bounded-json-body';
 import { trackServerEvent } from '@server/analytics';
+import { writeProcessingJob } from '@server/cloudflare/processing-jobs';
 import { readConfiguredUpscaleAccount } from '@server/cloudflare/upscale-account';
 import { parseGa4CookieContext } from '@shared/analytics/ga4-cookie-context';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
@@ -288,7 +289,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         if (!failureUserId || !failure) return;
 
         try {
-          const { error } = await supabaseAdmin.from('processing_jobs').insert({
+          await writeProcessingJob({
             user_id: failureUserId,
             status: 'failed',
             input_image_path: 'inline://redacted',
@@ -308,13 +309,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             scale: requestedScale ?? null,
             credits_charged: creditsRefunded ? 0 : (creditDeduction?.amount ?? 0),
           });
-
-          if (error) {
-            logger.warn('Failed to record upscale failure row', {
-              failureReason: failure.failureReason,
-              error: error.message,
-            });
-          }
         } catch (error) {
           logger.warn('Failed to record upscale failure row', {
             failureReason: failure.failureReason,

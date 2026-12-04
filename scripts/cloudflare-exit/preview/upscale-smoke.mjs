@@ -165,4 +165,14 @@ assert.ok(!JSON.stringify(jobs).includes(ready.processing.deliveryToken));
 const outsiderJobs = await request('/api/upscale?active=1', outsider.access_token);
 assert.equal(outsiderJobs.status, 200);
 assert.ok(!(await outsiderJobs.json()).jobs.some(job => job.jobId === jobId));
+const observationPath = '/api/upscale/failure-observation';
+const observation = { status: 503, rayId: 'preview-' + jobId, qualityTier: 'quick', scale: 2 };
+const foreignObservation = await request(observationPath, null, observation, {
+  origin: 'https://another.example.test',
+  cookie,
+});
+assert.equal(foreignObservation.status, 403);
+const ownObservation = await request(observationPath, null, observation, { origin, cookie });
+assert.equal(ownObservation.status, 202);
+assert.deepEqual(await ownObservation.json(), { success: true });
 console.log(JSON.stringify({ userId, jobId, bytes: expected.byteLength, creditsUsed: 1 }));

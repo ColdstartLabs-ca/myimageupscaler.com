@@ -17,28 +17,23 @@ test('account snapshot preserves roles and scheduled subscription changes and re
   });
   try {
     const db = await runtime.getD1Database('APP_DB');
-    const schema = await readFile(
-      new URL('../../../d1/migrations/0005_account_reads.sql', import.meta.url),
-      'utf8'
-    );
-    await db.batch(
-      schema
-        .split(';')
-        .map(sql => sql.trim())
-        .filter(Boolean)
-        .map(sql => db.prepare(sql))
-    );
-    const grantsSchema = await readFile(
-      new URL('../../../d1/migrations/0018_free_credit_grant_decisions.sql', import.meta.url),
-      'utf8'
-    );
-    await db.batch(
-      grantsSchema
-        .split(';')
-        .map(sql => sql.trim())
-        .filter(Boolean)
-        .map(sql => db.prepare(sql))
-    );
+    for (const migration of [
+      '0005_account_reads',
+      '0018_free_credit_grant_decisions',
+      '0019_processing_jobs',
+    ]) {
+      const schema = await readFile(
+        new URL('../../../d1/migrations/' + migration + '.sql', import.meta.url),
+        'utf8'
+      );
+      await db.batch(
+        schema
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => db.prepare(sql))
+      );
+    }
     const id = randomUUID();
     const at = '2026-12-04T03:00:00.012345+01:00';
     const expected = '2026-12-04T02:00:00.012345Z';
@@ -87,6 +82,35 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       decision_reason: 'network_limit',
       policy_version: 'v1',
     };
+    const job = {
+      id: randomUUID(),
+      user_id: id,
+      status: 'completed',
+      input_image_path: 'inline://redacted',
+      output_image_path: null,
+      credits_used: 1,
+      processing_mode: 'standard',
+      settings: { attempts: [{ modelId: 'real-esrgan' }] },
+      error_message: null,
+      created_at: at,
+      updated_at: at,
+      completed_at: at,
+      model_id: 'real-esrgan',
+      quality_tier: 'quick',
+      scale: 2,
+      effective_resolution: null,
+      provider_cost_usd: 0.0017,
+      credits_charged: 1,
+    };
+    await importAccountSnapshotPage(db, 'processing_jobs', [job]);
+    await importAccountSnapshotPage(db, 'processing_jobs', [job]);
+    assert.deepEqual(await db.prepare('SELECT * FROM processing_jobs').first(), {
+      ...job,
+      settings: JSON.stringify(job.settings),
+      created_at: expected,
+      updated_at: expected,
+      completed_at: expected,
+    });
     await importAccountSnapshotPage(db, 'free_credit_grants', [grant]);
     await importAccountSnapshotPage(db, 'free_credit_grants', [grant]);
     assert.deepEqual(await db.prepare('SELECT * FROM free_credit_grants').first(), {
@@ -154,6 +178,15 @@ test('account snapshot preserves roles and scheduled subscription changes and re
         },
         {
           schema: 'public',
+          table: 'processing_jobs',
+          kind: 'update',
+          columnnames: Object.keys(job),
+          columnvalues: Object.values({ ...job, settings: '{"source":"postgres"}' }),
+          columntypes: Object.keys(job).map(column => (column === 'settings' ? 'jsonb' : 'text')),
+          oldkeys: { keynames: ['id'], keyvalues: [job.id] },
+        },
+        {
+          schema: 'public',
           table: 'subscriptions',
           kind: 'delete',
           oldkeys: { keynames: ['id'], keyvalues: [subscription.id] },
@@ -170,6 +203,12 @@ test('account snapshot preserves roles and scheduled subscription changes and re
       '2026-12-04T02:00:00.123456Z'
     );
     assert.equal(await db.prepare('SELECT count(*) AS n FROM subscriptions').first('n'), 0);
+    assert.equal(
+      await db
+        .prepare("SELECT json_extract(settings, '$.source') AS source FROM processing_jobs")
+        .first('source'),
+      'postgres'
+    );
   } finally {
     await runtime.dispose();
   }

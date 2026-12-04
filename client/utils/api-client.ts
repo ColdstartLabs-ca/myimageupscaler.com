@@ -486,13 +486,13 @@ export async function reportUpscaleEdgeFailure(
 ): Promise<void> {
   try {
     const accessToken = await getAccessToken();
-    if (!accessToken) return;
+    if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') return;
 
     const response = await fetch('/api/upscale/failure-observation', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
+        ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
       },
       body: JSON.stringify({
         status: error.status,

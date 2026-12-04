@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   insert: vi.fn(),
+  cloudflare: vi.fn(),
 }));
+
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.cloudflare }));
 
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
@@ -16,6 +19,7 @@ describe('processing cost telemetry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.insert.mockResolvedValue({ error: null });
+    mocks.cloudflare.mockReturnValue(undefined);
   });
 
   it('should record model, resolution and provider cost for each run', async () => {
@@ -51,6 +55,39 @@ describe('processing cost telemetry', () => {
         },
       })
     );
+  });
+
+  it('routes completed cost rows exclusively to the configured preview database', async () => {
+    const batch = vi.fn().mockResolvedValue([{ results: [] }]);
+    const bind = vi.fn().mockReturnValue('prepared statement');
+    const prepare = vi.fn().mockReturnValue({ bind });
+    mocks.cloudflare.mockReturnValue({
+      env: { PROCESSING_JOBS_ON_D1: '1', APP_DB: { batch, prepare } },
+    });
+    await recordProcessingCostTelemetry({
+      userId: 'preview-owner',
+      jobId: 'preview-job',
+      attribution: {
+        modelId: 'real-esrgan',
+        qualityTier: 'quick',
+        scale: 2,
+        providerCostUsd: 0.0017,
+        creditsCharged: 1,
+        pricingModel: 'flat',
+      },
+    });
+    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO processing_jobs'));
+    expect(batch).toHaveBeenCalledWith(['prepared statement']);
+    expect(bind.mock.calls[0]).toEqual(
+      expect.arrayContaining([
+        'preview-owner',
+        'completed',
+        'inline://redacted',
+        0.0017,
+        expect.stringContaining('"provider_job_id":"preview-job"'),
+      ])
+    );
+    expect(mocks.insert).not.toHaveBeenCalled();
   });
 
   it('should not fail the run when telemetry insert throws', async () => {

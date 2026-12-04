@@ -15,6 +15,10 @@ const timestamp = z
   });
 const flag = z.boolean().transform(Number);
 const text = z.string();
+const integer = z.number().int().min(-2147483648).max(2147483647);
+const json = z
+  .union([z.string(), z.number(), z.boolean(), z.record(z.unknown()), z.array(z.unknown())])
+  .transform(value => JSON.stringify(value));
 const tables = {
   profiles: {
     cursorType: 'uuid',
@@ -54,6 +58,29 @@ const tables = {
       scheduled_change_date: timestamp.nullable(),
       retention_claim_id: uuid.nullable(),
       retention_claimed_at: timestamp.nullable(),
+    },
+  },
+  processing_jobs: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      user_id: uuid,
+      status: z.enum(['queued', 'processing', 'completed', 'failed']),
+      input_image_path: text,
+      output_image_path: text.nullable(),
+      credits_used: integer,
+      processing_mode: z.enum(['standard', 'enhanced', 'gentle', 'portrait', 'product']),
+      settings: json.nullable(),
+      error_message: text.nullable(),
+      created_at: timestamp,
+      completed_at: timestamp.nullable(),
+      updated_at: timestamp,
+      model_id: text.nullable(),
+      quality_tier: text.nullable(),
+      scale: integer.nullable(),
+      effective_resolution: text.nullable(),
+      provider_cost_usd: z.number().finite().nullable(),
+      credits_charged: integer.nullable(),
     },
   },
   free_credit_grants: {
@@ -127,12 +154,13 @@ export function decodeAccountTransaction(transaction) {
     const row = Object.fromEntries(
       change.columnnames.flatMap((column, index) => {
         if (!Object.hasOwn(shape, column)) return [];
-        const value = change.columnvalues[index];
-        const normalized =
-          typeof value === 'string' && change.columntypes[index] === 'timestamp with time zone'
-            ? value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00')
-            : value;
-        return [[column, normalized]];
+        let value = change.columnvalues[index];
+        const type = change.columntypes[index];
+        if (typeof value === 'string' && type === 'timestamp with time zone') {
+          value = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+        }
+        if (typeof value === 'string' && type === 'jsonb') value = JSON.parse(value);
+        return [[column, value]];
       })
     );
     z.object(shape).parse(row);

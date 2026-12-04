@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import { readLatestConfiguredProcessingJobs } from '@server/cloudflare/processing-jobs';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
@@ -1994,15 +1995,17 @@ export class EmailLifecycleService {
 
       // Ordered newest-first so the first row seen per user is that user's latest job,
       // matching the per-user query this replaced (including its NULLS FIRST ordering).
-      const jobRows = await this.readEligibilitySignalPages('completed jobs', (from, to) =>
-        supabaseAdmin
-          .from('processing_jobs')
-          .select('user_id, completed_at, created_at, processing_mode')
-          .in('user_id', chunk)
-          .eq('status', 'completed')
-          .order('completed_at', { ascending: false })
-          .range(from, to)
-      );
+      const jobRows =
+        (await readLatestConfiguredProcessingJobs(chunk)) ??
+        (await this.readEligibilitySignalPages('completed jobs', (from, to) =>
+          supabaseAdmin
+            .from('processing_jobs')
+            .select('user_id, completed_at, created_at, processing_mode')
+            .in('user_id', chunk)
+            .eq('status', 'completed')
+            .order('completed_at', { ascending: false })
+            .range(from, to)
+        ));
       for (const row of jobRows) {
         const entry = signals.get(String(row.user_id));
         if (!entry || entry.hasCompletedJob) continue;
