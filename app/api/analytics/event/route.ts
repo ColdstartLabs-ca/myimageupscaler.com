@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { createLogger } from '@server/monitoring/logger';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
+import { verifyApiAuth } from '@lib/middleware/auth';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serializeError } from '@shared/utils/errors';
 import { getRevenueRecoveryService } from '@server/services/revenue-recovery.service';
@@ -296,8 +298,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // Identity is always resolved from the bearer token below. Never forward a
-    // client-provided identity as an event property.
+    // Resolve identity from verified credentials, independent of event properties.
     delete properties.userId;
     delete properties.user_id;
 
@@ -357,6 +358,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           data: { user },
         } = await supabaseAdmin.auth.getUser(token);
         userId = user?.id;
+      }
+    } else if (
+      req.headers.get('cookie') &&
+      configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1')
+    ) {
+      const authentication = await verifyApiAuth(req);
+      if ('error' in authentication) {
+        if (authentication.error.status === 403) return authentication.error;
+      } else {
+        userId = authentication.user.id;
       }
     }
 

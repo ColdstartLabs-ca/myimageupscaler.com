@@ -1,4 +1,8 @@
-import { convertRecoveryIntents } from '@server/cloudflare/revenue-recovery-intents';
+import {
+  captureRecoveryIntent,
+  convertRecoveryIntents,
+  type IRecoveryIntentCapture,
+} from '@server/cloudflare/revenue-recovery-intents';
 import { serverEnv } from '@shared/config/env';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
@@ -141,7 +145,7 @@ export class RevenueRecoveryService {
 
     const verifiedAt = new Date();
 
-    await this.upsertRecoveryIntent({
+    return this.upsertRecoveryIntent({
       userId: input.userId,
       audienceKey,
       source: 'first_party_event',
@@ -183,8 +187,6 @@ export class RevenueRecoveryService {
         ]),
       },
     });
-
-    return true;
   }
 
   async persistCheckoutIntentContext(input: IPersistCheckoutIntentContextInput): Promise<boolean> {
@@ -192,7 +194,7 @@ export class RevenueRecoveryService {
     if (!verifiedUser || !(await this.hasMarketingConsent(input.userId))) return false;
 
     const verifiedAt = new Date();
-    await this.upsertRecoveryIntent({
+    return this.upsertRecoveryIntent({
       userId: input.userId,
       audienceKey: 'checkout_abandoner',
       source: 'checkout_session',
@@ -207,8 +209,6 @@ export class RevenueRecoveryService {
       expiresAt: this.getRecoveryIntentExpiry(verifiedAt),
       context: {},
     });
-
-    return true;
   }
 
   async markUserConverted(input: IMarkRecoveryConvertedInput): Promise<number> {
@@ -460,6 +460,19 @@ export class RevenueRecoveryService {
   }
 
   private async getVerifiedAuthUserById(userId: string): Promise<IResolvedRecoveryUser | null> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) {
+      const [users] = await database.batch([
+        database
+          .prepare(
+            `SELECT id AS userId, email FROM "user"
+                    WHERE id = ? AND emailVerified = 1 AND length(email) > 0`
+          )
+          .bind(userId),
+      ]);
+      return (users.results[0] as IResolvedRecoveryUser | undefined) ?? null;
+    }
+
     const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId);
     if (error || !data.user?.email || !this.isEmailVerified(data.user)) return null;
     return { userId, email: data.user.email };
@@ -608,7 +621,7 @@ export class RevenueRecoveryService {
         const verifiedUser = await this.getVerifiedAuthUserById(userId);
         if (!verifiedUser || !(await this.hasMarketingConsent(userId))) continue;
         const verifiedAt = new Date();
-        await this.upsertRecoveryIntent({
+        const captured = await this.upsertRecoveryIntent({
           userId,
           audienceKey: 'high_usage_free_user',
           source: 'profile_credit_scan',
@@ -622,6 +635,7 @@ export class RevenueRecoveryService {
             profile_subscription_status: profile.subscription_status,
           },
         });
+        if (!captured) continue;
       }
 
       intents.push({
@@ -696,24 +710,10 @@ export class RevenueRecoveryService {
     return true;
   }
 
-  private async upsertRecoveryIntent(params: {
-    userId: string;
-    audienceKey: RecoveryAudienceKey;
-    source: string;
-    sourceId?: string;
-    priceId?: string;
-    purchaseType?: 'subscription' | 'credit_pack';
-    selectedKey?: string;
-    trigger?: string;
-    pricingRegion?: string;
-    creditsRemaining?: number;
-    freeUsageCount?: number;
-    identityVerifiedAt: string;
-    consentBasis: typeof RECOVERY_CONSENT_BASIS;
-    sourceSurface: string;
-    expiresAt: string;
-    context: Record<string, unknown>;
-  }): Promise<void> {
+  private async upsertRecoveryIntent(params: IRecoveryIntentCapture): Promise<boolean> {
+    const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
+    if (database) return captureRecoveryIntent(database, params, new Date());
+
     const { error } = await supabaseAdmin.from('revenue_recovery_intents').upsert(
       this.stripUndefined({
         user_id: params.userId,
@@ -738,6 +738,7 @@ export class RevenueRecoveryService {
       { onConflict: 'user_id,audience_key' }
     );
     if (error) throw new Error(`Failed to upsert recovery intent: ${error.message}`);
+    return true;
   }
 
   private async markIntentQueued(userId: string, audienceKey: RecoveryAudienceKey): Promise<void> {

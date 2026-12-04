@@ -342,6 +342,7 @@ export default {
           '/api/engagement-discount/eligibility',
           '/api/bg-removal/deduct',
           '/api/analyze-image',
+          '/api/analytics/event',
         ].includes(path) &&
         request.method === 'POST'
       ) {

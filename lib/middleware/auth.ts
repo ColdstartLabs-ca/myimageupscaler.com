@@ -101,6 +101,7 @@ export async function verifyApiAuth(
         '/api/users/setup',
         '/api/bg-removal/deduct',
         '/api/analyze-image',
+        '/api/analytics/event',
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
     (req.method === 'PATCH' && pathname === '/api/email/preferences');

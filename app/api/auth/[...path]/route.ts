@@ -1,4 +1,5 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { readVerifiedLegacySessionId } from '@server/cloudflare/legacy-auth';
 import { createNativeAuth, type NativeAuthDatabase } from '@server/cloudflare/native-auth';
@@ -84,15 +85,27 @@ async function handle(request: Request): Promise<Response> {
             if (!result.success) throw new Error('Email verification delivery failed');
           },
           async provision(user) {
+            const preferences = configuredApplicationDatabase('EMAIL_PREFERENCES_ON_D1');
+            const now = new Date().toISOString();
             const [_, projection] = await database.batch([
               database
                 .prepare(
                   'INSERT INTO profiles (id, created_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING'
                 )
-                .bind(user.id, user.createdAt.toISOString(), new Date().toISOString()),
+                .bind(user.id, user.createdAt.toISOString(), now),
               database
                 .prepare('SELECT 1 FROM credit_balance_projection WHERE user_id = ?')
                 .bind(user.id),
+              ...(preferences
+                ? [
+                    database
+                      .prepare(
+                        `INSERT INTO email_preferences (user_id, created_at, updated_at)
+                         VALUES (?, ?, ?) ON CONFLICT(user_id) DO NOTHING`
+                      )
+                      .bind(user.id, now, now),
+                  ]
+                : []),
             ]);
             if (projection.results.length) return;
             const binding = configuredCreditAuthority<{
