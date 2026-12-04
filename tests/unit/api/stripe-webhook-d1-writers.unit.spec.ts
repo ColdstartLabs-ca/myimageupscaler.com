@@ -10,6 +10,7 @@ import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
 import { readD1BillingEmail } from '@server/cloudflare/auto-top-up-settlement';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { getEmailService } from '@server/services/email.service';
 import { recordPaymentFailure } from '@server/analytics/paymentRecovery';
 import { trackServerEvent } from '@server/analytics';
@@ -47,7 +48,12 @@ vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn(), rpc: vi.fn() },
 }));
 vi.mock('@server/stripe', () => ({
-  stripe: { subscriptions: { retrieve: vi.fn() }, invoices: { retrieve: vi.fn() } },
+  stripe: {
+    subscriptions: { retrieve: vi.fn() },
+    invoices: { retrieve: vi.fn() },
+    invoicePayments: { list: vi.fn() },
+    paymentIntents: { retrieve: vi.fn() },
+  },
 }));
 vi.mock('@server/analytics', () => ({
   trackServerEvent: vi.fn(),
@@ -139,11 +145,13 @@ describe('checkout.session.completed (subscription) on Cloudflare', () => {
       subscription,
       expect.objectContaining({ priceId: 'price_hobby', plan: { key: 'hobby' } })
     );
+    // Legacy add_subscription_credits granted the full plan amount at checkout: no rollover cap and
+    // no expiry, so Business (maxRollover 0) and holders of purchased credits keep the first month.
     expect(applyD1SubscriptionInvoice).toHaveBeenCalledWith(
       'user_1',
       'in_1',
       200,
-      1200,
+      Number.MAX_SAFE_INTEGER,
       'never',
       'Hobby'
     );
@@ -243,5 +251,42 @@ describe('charge.failed on Cloudflare', () => {
     expect(recordPaymentFailure).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user_d1', failureObjectId: 'pi_1' })
     );
+  });
+});
+
+describe('charge.refunded on Cloudflare', () => {
+  // Stripe API 2025-12-15.clover drops Charge.invoice, so the invoice grant reference must be
+  // resolved from the payment intent or the clawback finds nothing and the webhook 500s.
+  test('claws back the subscription invoice grant when the charge has no invoice field', async () => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    enable('REFUNDS_ON_DO');
+    database.prepare.mockReturnValue({ bind: vi.fn().mockReturnThis() });
+    database.batch.mockResolvedValue([{ results: [{ id: 'user_d1' }] }]);
+    vi.mocked(stripe.paymentIntents.retrieve).mockResolvedValue({ metadata: {} } as never);
+    vi.mocked(stripe.invoicePayments.list).mockResolvedValue({
+      data: [{ invoice: 'in_9' }],
+      has_more: false,
+    } as never);
+    const clawbackCreditGrant = vi.fn(async (_user: string, reference: string) => ({
+      outcome: reference === 'invoice_in_9' ? 'clawed_back' : 'missing',
+    }));
+    vi.mocked(configuredCreditAuthority).mockReturnValue({
+      authority: { clawbackCreditGrant, flush: vi.fn() },
+    } as never);
+
+    await PaymentHandler.handleChargeRefunded({
+      id: 'ch_9',
+      customer: 'cus_1',
+      payment_intent: 'pi_9',
+      amount_refunded: 1900,
+      currency: 'usd',
+    } as unknown as Stripe.Charge);
+
+    expect(stripe.invoicePayments.list).toHaveBeenCalledWith(
+      expect.objectContaining({ payment: { type: 'payment_intent', payment_intent: 'pi_9' } })
+    );
+    expect(clawbackCreditGrant).toHaveBeenCalledWith('user_d1', 'invoice_in_9', expect.any(String));
+    expect(supabaseAdmin.rpc).not.toHaveBeenCalled();
   });
 });

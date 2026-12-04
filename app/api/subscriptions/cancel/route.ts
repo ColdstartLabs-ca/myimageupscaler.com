@@ -7,6 +7,7 @@ import {
   readD1ActiveSubscription,
   recordD1SubscriptionCancellation,
 } from '@server/cloudflare/subscription-management';
+import { subscriptionHasD1Price } from '@server/cloudflare/subscription-sync';
 import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
 import { NextRequest, NextResponse } from 'next/server';
 import { stripe } from '@server/stripe';
@@ -63,7 +64,7 @@ async function cancelOnD1(request: NextRequest, database: IAccountDatabase) {
     subscription.id !== observed.id ||
     customerId(subscription.customer) !== observed.stripe_customer_id ||
     !['active', 'trialing'].includes(subscription.status) ||
-    !subscription.items.data.some(item => item.price.id === observed.price_id)
+    !subscriptionHasD1Price(subscription, observed.price_id)
   ) {
     return changed();
   }

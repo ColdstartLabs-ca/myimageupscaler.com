@@ -19,7 +19,6 @@ import {
 import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
 import { observeD1Subscription, writeD1Subscription } from '@server/cloudflare/subscription-sync';
 import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
-import { getPlanByPriceId } from '@shared/config/subscription.utils';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
 import { stripe } from '@server/stripe';
@@ -595,13 +594,16 @@ export class PaymentHandler {
                   const refId = `invoice_${invoiceId}`;
 
                   if (configuredApplicationDatabase('SUBSCRIPTION_LIFECYCLE_ON_D1')) {
-                    // Same idempotent grant as invoice.paid (reference invoice_<id>).
+                    // Same idempotent reference as invoice.paid (invoice_<id>). Legacy
+                    // add_subscription_credits granted the full first month: no rollover cap,
+                    // no expiry. A cap would zero Business (maxRollover 0) and subscribers
+                    // holding purchased credits.
                     await applyD1SubscriptionInvoice(
                       userId,
                       invoiceId,
                       plan.creditsPerMonth,
-                      plan.maxRollover,
-                      getPlanByPriceId(basePriceId)?.creditsExpiration?.mode ?? 'never',
+                      Number.MAX_SAFE_INTEGER,
+                      'never',
                       plan.name
                     );
                   } else {
@@ -1775,10 +1777,21 @@ export class PaymentHandler {
     }
 
     const userId = profile.id;
-    const invoiceId = charge.invoice;
+    let invoiceId = charge.invoice;
     const expandedIntent = typeof charge.payment_intent === 'object' ? charge.payment_intent : null;
     const paymentIntentId =
       typeof charge.payment_intent === 'string' ? charge.payment_intent : expandedIntent?.id;
+    if (database && !invoiceId && paymentIntentId) {
+      // Stripe API 2025-12-15.clover drops Charge.invoice; recover it as dispute-events.ts does.
+      const payments = await stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        status: 'paid',
+        limit: 2,
+      });
+      const invoice =
+        payments.data.length === 1 && !payments.has_more ? payments.data[0].invoice : null;
+      invoiceId = typeof invoice === 'string' ? invoice : invoice?.id;
+    }
 
     console.log(`[CHARGE_REFUND] Processing refund for charge ${charge.id}:`, {
       userId,

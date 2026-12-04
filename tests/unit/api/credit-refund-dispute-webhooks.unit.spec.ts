@@ -24,6 +24,8 @@ vi.mock('@server/stripe', () => ({
     charges: {
       retrieve: vi.fn(),
     },
+    // Credit packs and auto top-ups have no invoice, so the D1 refund path finds none.
+    invoicePayments: { list: vi.fn().mockResolvedValue({ data: [], has_more: false }) },
   },
 }));
 

@@ -51,6 +51,7 @@ vi.mock('@server/supabase/supabaseAdmin', () => ({
 }));
 
 import { POST } from '@/app/api/subscriptions/cancel/route';
+import { STRIPE_PRICES } from '@shared/config/stripe';
 import { stripe } from '@server/stripe';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
@@ -236,6 +237,35 @@ describe('D1 subscription cancellation', () => {
     expect(stripe.subscriptionSchedules.release).not.toHaveBeenCalled();
     expect(stripe.subscriptions.update).not.toHaveBeenCalled();
     expect(batch).toHaveBeenCalledOnce();
+  });
+
+  test('cancels a price_data subscription whose Stripe price differs from the canonical D1 price', async () => {
+    // Regional and rescue checkouts create inline price_data: Stripe stores a throwaway price id
+    // while D1 keeps the canonical plan price resolved from metadata.plan_key.
+    batch
+      .mockReset()
+      .mockResolvedValueOnce([{ results: [{ ...observed, price_id: STRIPE_PRICES.PRO_MONTHLY }] }])
+      .mockResolvedValueOnce([{ results: [{ id: observed.id }] }, { results: [] }]);
+    const throwaway = {
+      ...remote,
+      metadata: { plan_key: 'pro' },
+      items: {
+        data: [
+          {
+            price: { id: 'price_throwaway_inline' },
+            current_period_start: 1796083200,
+            current_period_end: 1798761600,
+          },
+        ],
+      },
+    };
+    vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(throwaway as never);
+    vi.mocked(stripe.subscriptions.update).mockResolvedValue({
+      ...throwaway,
+      cancel_at_period_end: true,
+      schedule: null,
+    } as never);
+    expect((await POST(request())).status).toBe(200);
   });
 
   test('keeps a concurrently replaced schedule in D1', async () => {

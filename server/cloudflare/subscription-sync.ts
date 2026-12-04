@@ -76,6 +76,19 @@ export function resolveD1Subscription(subscription: Stripe.Subscription): {
   };
 }
 
+/** True when the Stripe subscription carries `priceId`, directly or as its canonical plan price (price_data checkouts store a throwaway Stripe price). */
+export function subscriptionHasD1Price(
+  subscription: Stripe.Subscription,
+  priceId: string
+): boolean {
+  if (subscription.items.data.some(item => item.price.id === priceId)) return true;
+  try {
+    return resolveD1Subscription(subscription).priceId === priceId;
+  } catch {
+    return false;
+  }
+}
+
 export async function writeD1Subscription(
   db: IAccountDatabase,
   observed: IObservedSubscription,

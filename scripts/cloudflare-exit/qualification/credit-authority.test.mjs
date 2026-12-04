@@ -91,10 +91,24 @@ test('subscription invoice caps and expiry share one durable credit decision', a
       { applied: false, creditsAdded: 0 }
     );
     assert.equal(await call('addSubscriptionCredits', owner, 50, 'invoice_in_zero'), 20);
+    // Checkout grants the full first month (legacy add_subscription_credits): an uncapped
+    // policy gives Business (maxRollover 0 on renewal) and purchased-credit holders every credit.
+    assert.deepEqual(
+      await call(
+        'applySubscriptionInvoice',
+        owner,
+        'invoice_in_checkout',
+        500,
+        Number.MAX_SAFE_INTEGER,
+        'never',
+        'Business'
+      ),
+      { applied: true, creditsAdded: 500 }
+    );
     await call('flush');
     assert.deepEqual(
       await db.prepare('SELECT subscription,purchased FROM credit_balance_projection').first(),
-      { subscription: 20, purchased: 5 }
+      { subscription: 520, purchased: 5 }
     );
     assert.deepEqual(
       (await db.prepare('SELECT type,amount FROM credit_transactions ORDER BY amount').all())
@@ -103,6 +117,7 @@ test('subscription invoice caps and expiry share one durable credit decision', a
         { type: 'expiration', amount: -95 },
         { type: 'subscription', amount: 5 },
         { type: 'subscription', amount: 20 },
+        { type: 'subscription', amount: 500 },
       ]
     );
   } finally {
@@ -459,6 +474,14 @@ test('credit grants preserve source references, pool balances and durable projec
       }),
       /credit authority unavailable/
     );
+    // The DO import runs first, so the failed attempt leaves D1 untouched and a resume re-applies the page.
+    assert.equal(
+      await sink
+        .prepare("SELECT position FROM migration_checkpoints WHERE source = 'public.credit_state'")
+        .first('position'),
+      '0/0'
+    );
+    assert.equal(await applyFinanceBatch(sink, late, authority), 'applied');
     assert.equal(await applyFinanceBatch(sink, late, authority), 'replayed');
     assert.equal(await call('addPurchasedCredits', id, 9, latePurchase.reference_id), 64);
     const invoiceRetry = await call(
@@ -1209,6 +1232,66 @@ test('credit grants preserve source references, pool balances and durable projec
           .bind(migratedOwner)
           .first('total'),
         1
+      );
+    }
+    {
+      // A job still submitting (no prediction yet) with a pruned quota row is adopted and the
+      // deadline path refunds it.
+      const owner = randomUUID();
+      const job = randomUUID();
+      const debit = randomUUID();
+      const attempt = randomUUID();
+      const token = randomUUID();
+      const now = new Date().toISOString();
+      const past = new Date(Date.now() - 3_600_000).toISOString();
+      const batchStart = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 48 * 3_600_000;
+      const fingerprint = 'b'.repeat(64);
+      await call('importBalances', owner, 3, 2);
+      await sink.batch([
+        sink
+          .prepare(
+            `INSERT INTO credit_transactions(id,user_id,amount,type,reference_id,created_at)
+         VALUES(?,?,-3,'usage',?,?)`
+          )
+          .bind(debit, owner, job, now),
+        sink
+          .prepare(
+            `INSERT INTO processing_credit_reservations (
+          job_id,user_id,usage_transaction_id,amount,consumed_subscription,consumed_purchased,
+          status,created_at,updated_at,execution_mode,request_fingerprint,input_storage_path,
+          resolved_provider,resolved_model,quality_tier,result_context,attempt_id,attempt_started_at,
+          provider_phase,provider_prediction_id,next_observation_at,execution_deadline_at,batch_window_start,
+          async_delivery_token,delivery_token_hash
+        ) VALUES (?,?,?,3,2,1,'processing',?,?,'replicate_async_v1',?,?,'replicate','real-esrgan','quick',
+                  '{}',?,?,'submitting',NULL,?,?,?,?,?)`
+          )
+          .bind(
+            job,
+            owner,
+            debit,
+            now,
+            now,
+            fingerprint,
+            owner + '/legacy.webp',
+            attempt,
+            now,
+            past,
+            past,
+            new Date(batchStart).toISOString(),
+            token,
+            createHash('sha256').update(token).digest('hex')
+          ),
+      ]);
+      const lease = { observationToken: null, deliveryToken: null, deliveryExpiresAt: null };
+      assert.equal(await call('importLegacyAsyncJob', job, lease), 'imported');
+      const claim = await call('claimAsyncObservation', owner, job);
+      assert.equal(claim.claimed, true);
+      await call('applyAsyncObservation', owner, job, attempt, claim.observation_token, {});
+      await call('flush');
+      assert.deepEqual(await call('readBalancePools', owner), { subscription: 5, purchased: 3 });
+      assert.equal(
+        (await call('readAsyncJob', owner, job, fingerprint)).reservation.status,
+        'refunded'
       );
     }
   } finally {

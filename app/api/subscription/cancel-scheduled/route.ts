@@ -1,5 +1,6 @@
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { verifyApiAuth } from '@/lib/middleware/auth';
+import { subscriptionHasD1Price } from '@server/cloudflare/subscription-sync';
 import {
   clearD1ScheduledChange,
   readD1ActiveSubscription,
@@ -122,7 +123,7 @@ export async function POST(request: NextRequest) {
       if (
         database &&
         !scheduleId &&
-        !stripeSubscription.items.data.some(item => item.price.id === subscription.price_id)
+        !subscriptionHasD1Price(stripeSubscription, subscription.price_id)
       )
         return changed();
 

@@ -121,7 +121,9 @@ export async function changeD1Subscription(
   const previous = previousPrice ? getPlanForPriceId(previousPrice) : null;
   if (!previousPrice || !previous)
     throw new Error('Previous subscription price could not be verified');
-  const idempotencyKey = `plan-change:${current.id}:${previousPrice}:${targetPriceId}:${resolved.start}`;
+  // updated_at versions the key: cancelling a schedule bumps it, so re-scheduling the same
+  // downgrade within Stripe's 24h replay window cannot return the released schedule.
+  const idempotencyKey = `plan-change:${current.id}:${previousPrice}:${targetPriceId}:${resolved.start}:${observed.updated_at ?? 'new'}`;
   const attached = typeof current.schedule === 'string' ? current.schedule : current.schedule?.id;
   let schedule: Stripe.SubscriptionSchedule | undefined;
   if (attached) {

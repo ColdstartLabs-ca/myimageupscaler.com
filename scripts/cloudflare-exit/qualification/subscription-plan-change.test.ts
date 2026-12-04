@@ -112,9 +112,12 @@ test('D1 schedules one owned downgrade while competing requests hold no Stripe a
     stripe.subscriptionSchedules.create = async (input, options) => {
       creates++;
       assert.equal(input?.from_subscription, 'sub_plan');
+      // The key binds the D1 row version: cancelling a schedule bumps updated_at, so a re-schedule
+      // within Stripe's 24h replay window cannot return the released schedule.
+      const version = await db.prepare('SELECT updated_at FROM subscriptions').first('updated_at');
       assert.equal(
         options?.idempotencyKey,
-        `plan-change:sub_plan:price_plan_pro:price_plan_hobby:${iso(start)}:create`
+        `plan-change:sub_plan:price_plan_pro:price_plan_hobby:${iso(start)}:${version}:create`
       );
       return schedule as never;
     };
