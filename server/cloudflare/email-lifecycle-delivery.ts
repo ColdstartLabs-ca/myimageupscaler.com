@@ -182,7 +182,8 @@ export async function beginLifecycleDelivery(
   database: IAccountDatabase,
   queueId: string,
   claimId: string,
-  now: Date
+  now: Date,
+  galleryWarning = false
 ): Promise<boolean> {
   const [started] = await database.batch([
     database
@@ -190,6 +191,7 @@ export async function beginLifecycleDelivery(
         `UPDATE email_lifecycle_queue SET delivery_started_at = ?1, updated_at = ?1
          WHERE id IN (SELECT eligible.id FROM (
            ${eligibleDelivery} AND q.processing_claim_id = ?3
+             ${galleryWarning ? 'AND EXISTS (SELECT 1 FROM gallery_expiry_warning_queue_state s WHERE s.id = q.id AND s.reason IS NULL)' : ''}
              AND julianday(q.processing_claimed_at) >= julianday(?1, '-10 minutes')
          ) AS eligible) RETURNING id`
       )

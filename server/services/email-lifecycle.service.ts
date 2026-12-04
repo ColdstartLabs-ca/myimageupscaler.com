@@ -19,6 +19,7 @@ import {
   retryLifecycleDelivery,
 } from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
+import { GALLERY_EXPIRY_WARNING_CAMPAIGN_KEY } from '@server/cloudflare/gallery-expiry-warnings';
 import { releaseD1LifecycleHoldout } from '@server/cloudflare/lifecycle-holdout';
 import {
   readLifecycleEligibility,
@@ -884,7 +885,14 @@ export class EmailLifecycleService {
         );
         if (
           database &&
-          (!claimId || !(await beginLifecycleDelivery(database, row.id, claimId, new Date())))
+          (!claimId ||
+            !(await beginLifecycleDelivery(
+              database,
+              row.id,
+              claimId,
+              new Date(),
+              campaign.key === GALLERY_EXPIRY_WARNING_CAMPAIGN_KEY
+            )))
         ) {
           continue;
         }

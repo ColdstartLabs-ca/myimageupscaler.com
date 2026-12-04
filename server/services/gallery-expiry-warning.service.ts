@@ -1,6 +1,18 @@
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 import { getEmailLifecycleService } from '@server/services/email-lifecycle.service';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  GALLERY_EXPIRY_WARNING_CAMPAIGN_KEY,
+  GALLERY_EXPIRY_CTA_DESTINATION,
+  queueD1GalleryExpiryWarnings,
+} from '@server/cloudflare/gallery-expiry-warnings';
+
+export {
+  GALLERY_EXPIRY_WARNING_CAMPAIGN_KEY,
+  GALLERY_EXPIRY_CTA_DESTINATION,
+  GALLERY_EXPIRY_WARNING_INACTIVITY_DAYS,
+} from '@server/cloudflare/gallery-expiry-warnings';
 
 /**
  * PRD-SQR-04 Phase 2 — gallery expiry warning eligibility and dedup.
@@ -11,10 +23,6 @@ import { getEmailLifecycleService } from '@server/services/email-lifecycle.servi
  * queue, so pruning the queue cannot lose it.
  */
 
-export const GALLERY_EXPIRY_WARNING_CAMPAIGN_KEY = 'gallery_expiry_warning' as const;
-export const GALLERY_EXPIRY_CTA_DESTINATION = '/dashboard/gallery' as const;
-/** Inactivity threshold enforced by the candidate RPC. Kept here for callers and tests. */
-export const GALLERY_EXPIRY_WARNING_INACTIVITY_DAYS = 23;
 const GALLERY_EXPIRY_CANDIDATE_MAX = 50;
 const GALLERY_EXPIRY_CANDIDATE_MIN = 1;
 
@@ -242,6 +250,10 @@ async function processCandidate(
 export async function queueGalleryExpiryWarnings(
   options: IQueueGalleryExpiryWarningsOptions = {}
 ): Promise<IQueueGalleryExpiryWarningsResult> {
+  const database = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
+  if (database)
+    return queueD1GalleryExpiryWarnings(database, clampLimit(options.limit), new Date());
+
   // Clear stale pending gallery warnings once before scanning, so the bounded cancel
   // pass sees freshly paid or reactivated users that never appear as candidates.
   await cancelStaleWarnings();

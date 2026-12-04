@@ -7,6 +7,7 @@
  */
 
 import { serverEnv } from '@shared/config/env';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 
 import { runVerifiedGalleryExpiry } from './gallery-expiry-executor.service';
 
@@ -37,7 +38,9 @@ export interface ICleanupJobResult {
 export async function runGalleryCleanup(): Promise<ICleanupJobResult> {
   const timestamp = new Date().toISOString();
 
-  if (!serverEnv.GALLERY_EXPIRY_ENABLED) {
+  const d1ExpiryPending =
+    serverEnv.GALLERY_EXPIRY_ENABLED && configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
+  if (!serverEnv.GALLERY_EXPIRY_ENABLED || d1ExpiryPending) {
     return {
       imagesProcessed: 0,
       imagesDeleted: 0,
@@ -45,7 +48,7 @@ export async function runGalleryCleanup(): Promise<ICleanupJobResult> {
       failed: 0,
       timestamp,
       deletionDisabled: true,
-      reason: 'verified_backup_required',
+      reason: d1ExpiryPending ? 'd1_verified_executor_required' : 'verified_backup_required',
     };
   }
 

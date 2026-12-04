@@ -110,7 +110,11 @@ globalThis.fetch = async (input, init) => {
       }
       await env.PREVIEW_R2.put(resetMailKey, link);
     } else if (
-      ['preview-lifecycle@example.test', 'preview-scheduler-recovery@example.test'].includes(to)
+      [
+        'preview-lifecycle@example.test',
+        'preview-scheduler-recovery@example.test',
+        'preview-gallery-warning@example.test',
+      ].includes(to)
     ) {
       if (typeof html !== 'string' || !html || typeof subject !== 'string' || !subject) {
         return new Response(null, { status: 400 });
@@ -377,7 +381,7 @@ export default {
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (
-        [cronPath, '/api/cron/email-lifecycle'].includes(path) &&
+        [cronPath, '/api/cron/email-lifecycle', '/api/cron/gallery-cleanup'].includes(path) &&
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);

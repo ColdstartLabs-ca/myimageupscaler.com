@@ -3,11 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   env: { GALLERY_EXPIRY_ENABLED: undefined as boolean | undefined },
   runVerifiedGalleryExpiry: vi.fn(),
+  configuredDatabase: vi.fn(),
   from: vi.fn(),
   storageFrom: vi.fn(),
 }));
 
 vi.mock('@shared/config/env', () => ({ serverEnv: mocks.env }));
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: mocks.configuredDatabase,
+}));
 vi.mock('@server/services/gallery-expiry-executor.service', () => ({
   runVerifiedGalleryExpiry: mocks.runVerifiedGalleryExpiry,
 }));
@@ -24,6 +28,7 @@ describe('galleryCleanup.service feature gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.env.GALLERY_EXPIRY_ENABLED = undefined;
+    mocks.configuredDatabase.mockReturnValue(undefined);
     mocks.runVerifiedGalleryExpiry.mockResolvedValue({
       processed: 0,
       deleted: 0,
@@ -59,6 +64,17 @@ describe('galleryCleanup.service feature gate', () => {
     expect(result.reason).toBe('verified_backup_required');
     expect(mocks.runVerifiedGalleryExpiry).not.toHaveBeenCalled();
     expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('keeps deletion disabled for D1 until its verified executor is available', async () => {
+    mocks.env.GALLERY_EXPIRY_ENABLED = true;
+    mocks.configuredDatabase.mockReturnValue({});
+    const result = await runGalleryCleanup();
+    expect(result).toMatchObject({
+      deletionDisabled: true,
+      reason: 'd1_verified_executor_required',
+    });
+    expect(mocks.runVerifiedGalleryExpiry).not.toHaveBeenCalled();
   });
 
   it('runs the reviewed executor and maps image counters when enabled', async () => {
