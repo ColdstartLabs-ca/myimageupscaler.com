@@ -43,6 +43,7 @@ beforeAll(() => {
     import { Miniflare } from 'miniflare';
     const bundle = await build({
       entryPoints: ['worker.mjs'], bundle: true, format: 'esm', write: false,
+      external: ['cloudflare:*'],
       plugins: [{name: 'synthetic-next-handler', setup(builder) {
         builder.onResolve({filter: /\\.open-next\\/worker\\.js$/}, () => ({path: 'next-handler', namespace: 'fixture'}));
         builder.onLoad({filter: /.*/, namespace: 'fixture'}, () => ({contents: ${JSON.stringify(fixtureHandler)}}));

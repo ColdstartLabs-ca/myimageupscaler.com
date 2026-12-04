@@ -21,12 +21,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "NEXT_CACHE_DO_QUEUE", "class_name": "DOQueueHandler" },
-      { "name": "NEXT_TAG_CACHE_DO_SHARDED", "class_name": "DOShardedTagCache" }
+      { "name": "NEXT_TAG_CACHE_DO_SHARDED", "class_name": "DOShardedTagCache" },
+      { "name": "CUTOVER_CONTROL", "class_name": "CutoverControl" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DOQueueHandler"] },
-    { "tag": "v2-tag-cache", "new_sqlite_classes": ["DOShardedTagCache"] }
+    { "tag": "v2-tag-cache", "new_sqlite_classes": ["DOShardedTagCache"] },
+    { "tag": "v3-cutover-control", "new_sqlite_classes": ["CutoverControl"] }
   ],
   "observability": {
     "enabled": true

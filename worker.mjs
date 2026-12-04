@@ -1,6 +1,7 @@
 import handler from './.open-next/worker.js';
 
 export * from './.open-next/worker.js';
+export { CutoverControl } from './server/cloudflare/cutover-control.mjs';
 
 export default {
   async fetch(request, env, ctx) {
