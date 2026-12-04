@@ -4,9 +4,27 @@ const maxCredits = 2_147_483_647;
 const projectionDelay = 1_000;
 const hourMs = 3_600_000;
 const halfOpenMs = 180_000;
+const executionMs = 900_000;
+const providerUnavailable = new Error('Provider circuit unavailable');
 const validUserId = value =>
   typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const validProvider = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+const asyncContextColumns = [
+  'request_fingerprint',
+  'input_storage_path',
+  'resolved_provider',
+  'resolved_model',
+  'quality_tier',
+  'result_context',
+  'attempt_id',
+  'attempt_started_at',
+  'provider_phase',
+  'next_observation_at',
+  'execution_deadline_at',
+  'batch_window_start',
+  'async_delivery_token',
+  'delivery_token_hash',
+];
 const schema = `
   CREATE TABLE IF NOT EXISTS credit_accounts (
     user_id TEXT PRIMARY KEY NOT NULL,
@@ -70,6 +88,11 @@ const schema = `
     failure_kind TEXT,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS async_upscale_context (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES credit_reservations(job_id),
+    fingerprint TEXT NOT NULL,
+    details TEXT NOT NULL
+  ) WITHOUT ROWID;
 `;
 
 export class CreditAuthority extends DurableObject {
@@ -183,29 +206,27 @@ export class CreditAuthority extends DurableObject {
     }
     const start = Math.floor(Date.now() / hourMs) * hourMs;
     const reset = new Date(start + windowHours * hourMs).toISOString();
-    return this.storage.transactionSync(() => {
-      const sql = this.storage.sql;
-      const [accepted] = sql
-        .exec(
-          `INSERT INTO batch_usage VALUES (?, ?, 1)
-         ON CONFLICT(user_id, window_start) DO UPDATE SET count = batch_usage.count + 1
-         WHERE batch_usage.count < ? RETURNING count`,
-          userId,
-          start,
-          limit
-        )
-        .toArray();
-      const { count } =
-        accepted ??
-        sql
-          .exec(
-            'SELECT count FROM batch_usage WHERE user_id = ? AND window_start = ?',
-            userId,
-            start
-          )
-          .one();
-      return { allowed: !!accepted, current_count: count, batch_limit: limit, reset_at: reset };
-    });
+    return this.storage.transactionSync(() => this.#incrementQuota(userId, limit, start, reset));
+  }
+
+  #incrementQuota(userId, limit, start, reset) {
+    const sql = this.storage.sql;
+    const [accepted] = sql
+      .exec(
+        `INSERT INTO batch_usage VALUES (?, ?, 1)
+       ON CONFLICT(user_id, window_start) DO UPDATE SET count = batch_usage.count + 1
+       WHERE batch_usage.count < ? RETURNING count`,
+        userId,
+        start,
+        limit
+      )
+      .toArray();
+    const { count } =
+      accepted ??
+      sql
+        .exec('SELECT count FROM batch_usage WHERE user_id = ? AND window_start = ?', userId, start)
+        .one();
+    return { allowed: !!accepted, current_count: count, batch_limit: limit, reset_at: reset };
   }
 
   importBatchUsage(userId, windowStart, count) {
@@ -242,20 +263,22 @@ export class CreditAuthority extends DurableObject {
   acquireProviderPermit(provider) {
     if (!validProvider(provider)) throw new Error('Invalid processing provider');
     const now = Date.now();
-    return this.storage.transactionSync(() => {
-      const state = this.#providerState(provider, now);
-      if (state.status === 'open' && state.opened_until > now) return false;
-      if (state.status === 'half_open' && state.half_open_since > now - halfOpenMs) return false;
-      if (state.status !== 'closed') {
-        this.storage.sql.exec(
-          "UPDATE provider_health_state SET status = 'half_open', half_open_since = ?, updated_at = ? WHERE provider = ?",
-          now,
-          now,
-          provider
-        );
-      }
-      return true;
-    });
+    return this.storage.transactionSync(() => this.#acquireProviderPermit(provider, now));
+  }
+
+  #acquireProviderPermit(provider, now) {
+    const state = this.#providerState(provider, now);
+    if (state.status === 'open' && state.opened_until > now) return false;
+    if (state.status === 'half_open' && state.half_open_since > now - halfOpenMs) return false;
+    if (state.status !== 'closed') {
+      this.storage.sql.exec(
+        "UPDATE provider_health_state SET status = 'half_open', half_open_since = ?, updated_at = ? WHERE provider = ?",
+        now,
+        now,
+        provider
+      );
+    }
+    return true;
   }
 
   recordProviderOutcome(
@@ -395,47 +418,196 @@ export class CreditAuthority extends DurableObject {
       throw new Error('Invalid credit reservation');
     }
     await this.#scheduleProjection();
-    return this.storage.transactionSync(() => {
-      const sql = this.storage.sql;
-      if (sql.exec('SELECT 1 FROM credit_reservations WHERE job_id = ?', jobId).toArray().length) {
-        throw new Error('Reservation already exists');
-      }
-      const account = this.#account(userId);
-      const total = account.subscription + account.purchased;
-      if (total > maxCredits) throw new Error('Credit total is out of integer range');
-      if (total < amount) {
-        throw new Error(`Insufficient credits. Required: ${amount}, Available: ${total}`);
-      }
-      const subscription = Math.min(account.subscription, amount);
-      const purchased = amount - subscription;
-      account.subscription -= subscription;
-      account.purchased -= purchased;
-      const usageId = this.#recordCreditChange(
-        account,
-        userId,
-        -amount,
-        'usage',
-        jobId,
-        `${description ?? 'Image processing'} (sub: ${subscription}, purchased: ${purchased})`
-      );
-      sql.exec(
-        `INSERT INTO credit_reservations (job_id, user_id, usage_transaction_id, consumed_subscription, consumed_purchased)
-         VALUES (?, ?, ?, ?, ?)`,
-        jobId,
-        userId,
-        usageId,
-        subscription,
-        purchased
-      );
-      return {
-        new_subscription_balance: account.subscription,
-        new_purchased_balance: account.purchased,
-        new_total_balance: total - amount,
-        consumed_subscription: subscription,
-        consumed_purchased: purchased,
-        usage_transaction_id: usageId,
-      };
-    });
+    return this.storage.transactionSync(() => this.#consume(userId, amount, jobId, description));
+  }
+
+  async admitAsyncJob(input) {
+    if (!validUserId(input?.userId) || !validUserId(input?.jobId)) {
+      throw new Error('Job and owner are required');
+    }
+    const {
+      userId,
+      jobId,
+      fingerprint,
+      storagePath,
+      model,
+      tier,
+      resultContext,
+      amount,
+      batchLimit,
+      deliveryToken,
+      deliveryHash,
+      description = null,
+      workerRay = null,
+    } = input;
+    const encoder = new TextEncoder();
+    const validContext =
+      typeof fingerprint === 'string' &&
+      /^[0-9a-f]{64}$/.test(fingerprint) &&
+      typeof storagePath === 'string' &&
+      storagePath.startsWith(userId + '/') &&
+      storagePath.length <= 2048 &&
+      typeof model === 'string' &&
+      model.length > 0 &&
+      model.length <= 128 &&
+      typeof tier === 'string' &&
+      tier.length > 0 &&
+      tier.length <= 64 &&
+      resultContext &&
+      typeof resultContext === 'object' &&
+      !Array.isArray(resultContext) &&
+      encoder.encode(JSON.stringify(resultContext)).byteLength <= 32768 &&
+      typeof deliveryToken === 'string' &&
+      deliveryToken.length >= 32 &&
+      deliveryToken.length <= 256 &&
+      (description === null || typeof description === 'string') &&
+      (workerRay === null || (typeof workerRay === 'string' && workerRay.length <= 128)) &&
+      Number.isInteger(amount) &&
+      amount > 0 &&
+      amount <= maxCredits &&
+      Number.isInteger(batchLimit) &&
+      batchLimit > 0 &&
+      batchLimit <= maxCredits;
+    let verified = false;
+    if (validContext) {
+      const digest = await crypto.subtle.digest('SHA-256', encoder.encode(deliveryToken));
+      const hex = Array.from(new Uint8Array(digest), byte =>
+        byte.toString(16).padStart(2, '0')
+      ).join('');
+      verified = hex === deliveryHash;
+    }
+    await this.#scheduleProjection();
+    const now = Date.now();
+    const start = Math.floor(now / hourMs) * hourMs;
+    const reset = new Date(start + hourMs).toISOString();
+    try {
+      return this.storage.transactionSync(() => {
+        const sql = this.storage.sql;
+        const [existing] = sql
+          .exec(
+            `SELECT r.user_id, c.fingerprint, c.details FROM credit_reservations r
+           LEFT JOIN async_upscale_context c ON r.job_id = c.job_id WHERE r.job_id = ?`,
+            jobId
+          )
+          .toArray();
+        if (existing) {
+          if (existing.user_id !== userId || !existing.details) return { outcome: 'not_found' };
+          if (existing.fingerprint !== fingerprint) return { outcome: 'conflict' };
+          const account = this.#account(userId);
+          return {
+            outcome: 'replay',
+            reservation: JSON.parse(existing.details),
+            balance: { ...account, total: account.subscription + account.purchased },
+          };
+        }
+        if (!verified) throw new Error('Invalid async upscale admission context');
+        const [account] = sql
+          .exec('SELECT subscription, purchased FROM credit_accounts WHERE user_id = ?', userId)
+          .toArray();
+        if (!account) return { outcome: 'not_found' };
+        const total = account.subscription + account.purchased;
+        if (total > maxCredits) throw new Error('Credit total is out of integer range');
+        if (total < amount) return { outcome: 'insufficient_credits', available: total };
+        const { allowed, ...quota } = this.#incrementQuota(userId, batchLimit, start, reset);
+        if (!allowed)
+          return {
+            outcome: 'batch_limit',
+            retry_at: quota.reset_at,
+            current_count: quota.current_count,
+            batch_limit: quota.batch_limit,
+          };
+        if (!this.#acquireProviderPermit('image-processing', now)) throw providerUnavailable;
+
+        const debit = this.#consume(userId, amount, jobId, description);
+        const deadline = new Date(now + executionMs).toISOString();
+        const reservation = {
+          job_id: jobId,
+          user_id: userId,
+          usage_transaction_id: debit.usage_transaction_id,
+          amount,
+          consumed_subscription: debit.consumed_subscription,
+          consumed_purchased: debit.consumed_purchased,
+          status: 'processing',
+          execution_mode: 'replicate_async_v1',
+          request_fingerprint: fingerprint,
+          input_storage_path: storagePath,
+          resolved_provider: 'replicate',
+          resolved_model: model,
+          quality_tier: tier,
+          result_context: resultContext,
+          attempt_id: crypto.randomUUID(),
+          attempt_started_at: new Date(now).toISOString(),
+          provider_phase: 'submitting',
+          provider_prediction_id: null,
+          execution_deadline_at: deadline,
+          next_observation_at: deadline,
+          batch_window_start: new Date(start).toISOString(),
+          async_delivery_token: deliveryToken,
+          delivery_token_hash: deliveryHash,
+          failure_reason: workerRay === null ? null : 'active_ray:' + workerRay,
+        };
+        sql.exec(
+          'INSERT INTO async_upscale_context VALUES (?, ?, ?)',
+          jobId,
+          fingerprint,
+          JSON.stringify(reservation)
+        );
+        return {
+          outcome: 'admitted',
+          reservation,
+          balance: {
+            subscription: debit.new_subscription_balance,
+            purchased: debit.new_purchased_balance,
+            total: debit.new_total_balance,
+          },
+        };
+      });
+    } catch (error) {
+      if (error === providerUnavailable) return { outcome: 'provider_unavailable' };
+      throw error;
+    }
+  }
+
+  #consume(userId, amount, jobId, description) {
+    const sql = this.storage.sql;
+    if (sql.exec('SELECT 1 FROM credit_reservations WHERE job_id = ?', jobId).toArray().length) {
+      throw new Error('Reservation already exists');
+    }
+    const account = this.#account(userId);
+    const total = account.subscription + account.purchased;
+    if (total > maxCredits) throw new Error('Credit total is out of integer range');
+    if (total < amount) {
+      throw new Error(`Insufficient credits. Required: ${amount}, Available: ${total}`);
+    }
+    const subscription = Math.min(account.subscription, amount);
+    const purchased = amount - subscription;
+    account.subscription -= subscription;
+    account.purchased -= purchased;
+    const usageId = this.#recordCreditChange(
+      account,
+      userId,
+      -amount,
+      'usage',
+      jobId,
+      `${description ?? 'Image processing'} (sub: ${subscription}, purchased: ${purchased})`
+    );
+    sql.exec(
+      `INSERT INTO credit_reservations (job_id, user_id, usage_transaction_id, consumed_subscription, consumed_purchased)
+       VALUES (?, ?, ?, ?, ?)`,
+      jobId,
+      userId,
+      usageId,
+      subscription,
+      purchased
+    );
+    return {
+      new_subscription_balance: account.subscription,
+      new_purchased_balance: account.purchased,
+      new_total_balance: total - amount,
+      consumed_subscription: subscription,
+      consumed_purchased: purchased,
+      usage_transaction_id: usageId,
+    };
   }
 
   async refundReservation(userId, jobId, reason = 'processing_failed') {
@@ -453,6 +625,11 @@ export class CreditAuthority extends DurableObject {
         .exec('SELECT * FROM credit_reservations WHERE job_id = ? AND user_id = ?', jobId, userId)
         .toArray();
       if (!reservation) throw new Error('Reservation not found');
+      if (
+        sql.exec('SELECT 1 FROM async_upscale_context WHERE job_id = ?', jobId).toArray().length
+      ) {
+        throw new Error('Async reservations require async settlement');
+      }
       if (reservation.refund_transaction_id) return true;
       const account = this.#account(userId);
       const { consumed_subscription: subscription, consumed_purchased: purchased } = reservation;
@@ -542,6 +719,9 @@ export class CreditAuthority extends DurableObject {
     const prefix = 'Automatic processing refund: ';
     const suffix = ` (sub: ${subscription}, purchased: ${purchased})`;
     const reason = refund ? row.description.slice(prefix.length, -suffix.length) : null;
+    const [context] = this.storage.sql
+      .exec('SELECT details FROM async_upscale_context WHERE job_id = ?', reservation.job_id)
+      .toArray();
     return [
       db
         .prepare(
@@ -578,7 +758,29 @@ export class CreditAuthority extends DurableObject {
           refund ? row.created_at : null,
           reason
         ),
+      ...(context ? [this.#asyncContextProjection(db, JSON.parse(context.details))] : []),
     ];
+  }
+
+  #asyncContextProjection(db, reservation) {
+    return db
+      .prepare(
+        `UPDATE processing_credit_reservations
+       SET execution_mode = CASE WHEN execution_mode IS NULL OR request_fingerprint = ?
+           THEN 'replicate_async_v1' ELSE 'conflict' END,${asyncContextColumns
+             .map(column => `${column} = ?`)
+             .join(', ')}, failure_reason = ?
+       WHERE job_id = ? AND usage_transaction_id = ?`
+      )
+      .bind(
+        reservation.request_fingerprint,
+        ...asyncContextColumns.map(column =>
+          column === 'result_context' ? JSON.stringify(reservation[column]) : reservation[column]
+        ),
+        reservation.failure_reason,
+        reservation.job_id,
+        reservation.usage_transaction_id
+      );
   }
 
   async flush() {

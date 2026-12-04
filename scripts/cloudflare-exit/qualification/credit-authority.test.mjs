@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build } from 'esbuild';
@@ -49,7 +50,11 @@ test('credit grants preserve source references, pool balances and durable projec
   }
   try {
     const sink = await runtime.getD1Database('APP_DB');
-    for (const file of ['0003_credit_projection', '0004_processing_credit_reservations']) {
+    for (const file of [
+      '0003_credit_projection',
+      '0004_processing_credit_reservations',
+      '0006_async_reservation_context',
+    ]) {
       const migration = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
         'utf8'
@@ -315,6 +320,68 @@ test('credit grants preserve source references, pool balances and durable projec
           .all()
       ).results,
       [imported]
+    );
+    const asyncUser = '88888888-8888-4888-8888-888888888888';
+    const asyncJob = '99999999-9999-4999-8999-999999999999';
+    const token = 'preview-synthetic-delivery-token-00001';
+    const input = {
+      userId: asyncUser,
+      jobId: asyncJob,
+      fingerprint: 'a'.repeat(64),
+      storagePath: asyncUser + '/synthetic.webp',
+      model: 'preview-model',
+      tier: 'preview',
+      resultContext: { fixture: true },
+      amount: 5,
+      batchLimit: 1,
+      deliveryToken: token,
+      deliveryHash: createHash('sha256').update(token).digest('hex'),
+    };
+    await call('importBalances', asyncUser, 4, 3);
+    await call('recordProviderOutcome', 'image-processing', false, 'billing');
+    assert.deepEqual(await call('admitAsyncJob', input), { outcome: 'provider_unavailable' });
+    await call('recordProviderOutcome', 'image-processing', true);
+    const asyncAdmissions = await Promise.all(
+      Array.from({ length: 20 }, () => call('admitAsyncJob', input))
+    );
+    assert.equal(asyncAdmissions.filter(result => result.outcome === 'admitted').length, 1);
+    assert.equal(asyncAdmissions.filter(result => result.outcome === 'replay').length, 19);
+    assert.deepEqual(asyncAdmissions[0].balance, { subscription: 0, purchased: 2, total: 2 });
+    assert.equal(new Set(asyncAdmissions.map(result => result.reservation.attempt_id)).size, 1);
+    assert.deepEqual(await call('admitAsyncJob', { ...input, fingerprint: 'b'.repeat(64) }), {
+      outcome: 'conflict',
+    });
+    assert.deepEqual(await call('admitAsyncJob', { ...input, userId: id }), {
+      outcome: 'not_found',
+    });
+    const nextAsyncJob = 'abababab-abab-4aba-8bab-abababababab';
+    assert.equal(
+      (await call('admitAsyncJob', { ...input, jobId: nextAsyncJob, amount: 1 })).outcome,
+      'batch_limit'
+    );
+    assert.deepEqual(await call('admitAsyncJob', { ...input, jobId: nextAsyncJob, amount: 3 }), {
+      outcome: 'insufficient_credits',
+      available: 2,
+    });
+    await assert.rejects(
+      call('admitAsyncJob', { ...input, jobId: nextAsyncJob, deliveryHash: '0'.repeat(64) }),
+      /invalid async/i
+    );
+    await assert.rejects(call('refundReservation', asyncUser, asyncJob), /async/i);
+    await call('flush');
+    assert.deepEqual(
+      await sink
+        .prepare(
+          'SELECT execution_mode, request_fingerprint, resolved_model, status FROM processing_credit_reservations WHERE job_id = ?'
+        )
+        .bind(asyncJob)
+        .first(),
+      {
+        execution_mode: 'replicate_async_v1',
+        request_fingerprint: input.fingerprint,
+        resolved_model: input.model,
+        status: 'processing',
+      }
     );
   } finally {
     await runtime.dispose();

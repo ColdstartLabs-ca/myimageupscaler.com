@@ -123,6 +123,7 @@ async function creditAuthorityProbe(request, env) {
       'importBatchUsage',
       'acquireProviderPermit',
       'recordProviderOutcome',
+      'admitAsyncJob',
       'flush',
     ].includes(body.method) ||
     !Array.isArray(body.args)
