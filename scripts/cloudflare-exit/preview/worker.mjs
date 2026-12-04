@@ -77,9 +77,11 @@ globalThis.fetch = async (input, init) => {
     if (
       !Array.isArray(to) ||
       to.length !== 1 ||
-      !['preview-lifecycle@example.test', 'preview-scheduler-recovery@example.test'].includes(
-        to[0]?.email
-      ) ||
+      ![
+        'preview-lifecycle@example.test',
+        'preview-scheduler-recovery@example.test',
+        'preview-provider-quota@example.test',
+      ].includes(to[0]?.email) ||
       typeof htmlContent !== 'string' ||
       !htmlContent
     ) {

@@ -15,6 +15,12 @@ import type {
 } from '@shared/types/provider-adapter.types';
 import { AIProvider, EmailProvider } from '@shared/types/provider-adapter.types';
 import { serverEnv } from '@shared/config/env';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  incrementEmailProviderUsage,
+  readEmailProviderUsage,
+  resetEmailProviderUsage,
+} from '@server/cloudflare/email-provider-usage';
 
 dayjs.extend(utc);
 
@@ -88,24 +94,26 @@ export class ProviderCreditTracker {
       return true;
     }
 
-    // Check current usage
+    if (this.isEmailProvider(provider)) {
+      const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+      if (database) {
+        const usage = await readEmailProviderUsage(database, provider, new Date());
+        return (
+          (limits.dailyRequests === 0 || usage.todayRequests < limits.dailyRequests) &&
+          (limits.monthlyCredits === 0 || usage.monthCredits < limits.monthlyCredits)
+        );
+      }
+    }
+
     const usage = await this.getProviderUsage(provider);
     const now = dayjs.utc();
-    const today = now.format('YYYY-MM-DD');
-    const currentMonth = now.format('YYYY-MM');
-
-    // Parse reset timestamps and extract date/month for comparison
     const lastResetDate = dayjs.utc(usage.lastDailyReset).format('YYYY-MM-DD');
     const lastMonthlyResetMonth = dayjs.utc(usage.lastMonthlyReset).format('YYYY-MM');
-
-    // Check if we need to reset daily counters
-    if (lastResetDate !== today) {
+    if (lastResetDate !== now.format('YYYY-MM-DD')) {
       await this.resetDailyCounters(provider);
       usage.todayRequests = 0;
     }
-
-    // Check if we need to reset monthly counters
-    if (lastMonthlyResetMonth !== currentMonth) {
+    if (lastMonthlyResetMonth !== now.format('YYYY-MM')) {
       await this.resetMonthlyCounters(provider);
       usage.monthCredits = 0;
     }
@@ -144,6 +152,19 @@ export class ProviderCreditTracker {
     error?: string;
   }> {
     try {
+      if (this.isEmailProvider(provider)) {
+        const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+        if (database) {
+          return await incrementEmailProviderUsage(
+            database,
+            provider,
+            new Date(),
+            this.getProviderLimits(provider),
+            requests,
+            credits
+          );
+        }
+      }
       // Use separate RPC for email vs AI providers
       const rpcName = this.isEmailProvider(provider)
         ? 'increment_email_provider_usage'
@@ -187,6 +208,11 @@ export class ProviderCreditTracker {
   async getProviderUsage(
     provider: AIProvider | EmailProvider
   ): Promise<IProviderUsage | IEmailProviderUsage> {
+    if (this.isEmailProvider(provider)) {
+      const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+      if (database) return readEmailProviderUsage(database, provider, new Date());
+    }
+
     try {
       // Use separate RPC for email vs AI providers
       const rpcName = this.isEmailProvider(provider)
@@ -223,6 +249,10 @@ export class ProviderCreditTracker {
    */
   async resetDailyCounters(provider: AIProvider | EmailProvider): Promise<void> {
     try {
+      if (this.isEmailProvider(provider)) {
+        const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+        if (database) return await resetEmailProviderUsage(database, provider, new Date(), 'daily');
+      }
       const now = dayjs.utc();
       const today = now.format('YYYY-MM-DD');
 
@@ -252,6 +282,11 @@ export class ProviderCreditTracker {
    */
   async resetMonthlyCounters(provider: AIProvider | EmailProvider): Promise<void> {
     try {
+      if (this.isEmailProvider(provider)) {
+        const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+        if (database)
+          return await resetEmailProviderUsage(database, provider, new Date(), 'monthly');
+      }
       const now = dayjs.utc();
       const month = now.format('YYYY-MM');
 
@@ -361,14 +396,16 @@ export class ProviderCreditTracker {
       return;
     }
 
-    this.getProviderUsage(provider).then(usage => {
-      const limits = this.getProviderLimits(provider);
-      console.log(`[ProviderTracker] ${provider}:`, {
-        daily: `${usage.todayRequests}/${limits.dailyRequests || '∞'}`,
-        monthly: `${usage.monthCredits}/${limits.monthlyCredits || '∞'}`,
-        available: limits.dailyRequests > 0 || limits.monthlyCredits > 0,
-      });
-    });
+    void this.getProviderUsage(provider)
+      .then(usage => {
+        const limits = this.getProviderLimits(provider);
+        console.log(`[ProviderTracker] ${provider}:`, {
+          daily: `${usage.todayRequests}/${limits.dailyRequests || '∞'}`,
+          monthly: `${usage.monthCredits}/${limits.monthlyCredits || '∞'}`,
+          available: limits.dailyRequests > 0 || limits.monthlyCredits > 0,
+        });
+      })
+      .catch(error => console.error(`Error logging usage for ${provider}:`, error));
   }
 }
 

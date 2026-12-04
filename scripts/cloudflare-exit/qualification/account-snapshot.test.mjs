@@ -317,6 +317,7 @@ test('email snapshot imports preferences, recovery intent, queue lineage, and re
       '0025_email_lifecycle',
       '0026_email_delivery_attempt',
       '0027_revenue_recovery_intents',
+      '0030_email_provider_usage',
     ]) {
       const sql = await readFile(
         new URL(`../../../d1/migrations/${name}.sql`, import.meta.url),
@@ -517,6 +518,25 @@ test('email snapshot imports preferences, recovery intent, queue lineage, and re
         source: 'fixture',
       }
     );
+    const providerUsage = {
+      id: randomUUID(),
+      provider: 'brevo',
+      date: '2026-12-04',
+      month: '2026-12',
+      daily_requests: 12,
+      monthly_credits: 70,
+      last_daily_reset: now,
+      last_monthly_reset: null,
+      created_at: now,
+      updated_at: now,
+    };
+    await importAccountSnapshotPage(db, 'email_provider_usage', [providerUsage]);
+    await importAccountSnapshotPage(db, 'email_provider_usage', [providerUsage]);
+    await assert.rejects(
+      importAccountSnapshotPage(db, 'email_provider_usage', [
+        { ...providerUsage, monthly_credits: 71 },
+      ])
+    );
     const optOut = { ...preferences, marketing_emails: false };
     const changes = decodeAccountTransaction({
       change: [
@@ -538,12 +558,47 @@ test('email snapshot imports preferences, recovery intent, queue lineage, and re
         },
       ],
     });
+    const updatedUsage = { ...providerUsage, daily_requests: 13, monthly_credits: 71 };
+    changes.push(
+      ...decodeAccountTransaction({
+        change: [
+          {
+            schema: 'public',
+            table: 'email_provider_usage',
+            kind: 'update',
+            columnnames: Object.keys(updatedUsage),
+            columnvalues: Object.values(updatedUsage),
+            columntypes: [
+              'uuid',
+              'text',
+              'date',
+              'text',
+              'integer',
+              'integer',
+              'timestamp with time zone',
+              'timestamp with time zone',
+              'timestamp with time zone',
+              'timestamp with time zone',
+            ],
+            oldkeys: { keynames: ['id'], keyvalues: [providerUsage.id] },
+          },
+        ],
+      })
+    );
     const input = { previousPosition: '0/0', position: '0/11', changes };
     assert.equal(await applyAccountBatch(db, input), 'applied');
     assert.equal(await applyAccountBatch(db, input), 'replayed');
     assert.equal(
       await db.prepare('SELECT marketing_emails FROM email_preferences').first('marketing_emails'),
       0
+    );
+    assert.deepEqual(
+      await db
+        .prepare(
+          'SELECT month, daily_requests, monthly_credits, last_daily_reset FROM email_provider_usage'
+        )
+        .first(),
+      { month: '2026-12', daily_requests: 13, monthly_credits: 71, last_daily_reset: created }
     );
   } finally {
     await runtime.dispose();

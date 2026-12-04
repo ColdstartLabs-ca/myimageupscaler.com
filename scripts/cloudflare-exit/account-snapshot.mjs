@@ -180,6 +180,21 @@ const tables = {
       expires_at: timestamp.nullable(),
     },
   },
+  email_provider_usage: {
+    cursorType: 'uuid',
+    shape: {
+      id: uuid,
+      provider: z.enum(['cloudflare', 'brevo', 'resend']),
+      date: z.string().date(),
+      month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/),
+      daily_requests: integer,
+      monthly_credits: integer,
+      last_daily_reset: timestamp.nullable(),
+      last_monthly_reset: timestamp.nullable(),
+      created_at: timestamp.nullable(),
+      updated_at: timestamp.nullable(),
+    },
+  },
   email_preferences: {
     cursorType: 'uuid',
     key: 'user_id',
