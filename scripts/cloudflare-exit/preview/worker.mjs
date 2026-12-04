@@ -1055,6 +1055,26 @@ export default {
             response = Response.json({ error: error.message }, { status: 409 });
           }
         }
+      } else if (
+        path === '/api/upscale' &&
+        request.method === 'POST' &&
+        request.headers.has('x-preview-hard-fail')
+      ) {
+        // Admit with the real edge ray, then die so Cloudflare delivers a real Tail trace.
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          const admitted = await env.CREDIT_AUTHORITY.getByName('preview-billing').admitAsyncJob({
+            ...(await request.json()),
+            jobId: request.headers.get('x-upscale-job-id'),
+            workerRay: request.headers.get('cf-ray'),
+          });
+          if (admitted.outcome !== 'admitted') {
+            response = Response.json(admitted, { status: 409 });
+          } else {
+            throw new Error('Preview hard Worker failure after admission');
+          }
+        }
       } else if (path === '/__preview/upscale-tail' && request.method === 'POST') {
         if (!isPreviewOperator(request, env)) {
           response = new Response(null, { status: 401 });
@@ -1334,7 +1354,7 @@ export default {
           env.NEXT_PUBLIC_STRIPE_PRICE_HOBBY,
           env.NEXT_PUBLIC_STRIPE_PRICE_CREDITS_SMALL,
         ].includes(body?.priceId)
-          ? await application.fetch(request, env, ctx)
+          ? await deliverScopedPreviewWrite(request, env, ctx)
           : new Response(null, { status: 400 });
       } else if (path === '/api/email/send' && request.method === 'POST') {
         const body = await request

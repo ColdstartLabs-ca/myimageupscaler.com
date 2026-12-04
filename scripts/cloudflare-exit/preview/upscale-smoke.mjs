@@ -269,6 +269,22 @@ if (scopeId) {
       },
       { origin, cookie: checkoutCookie }
     );
+  // The scoped checkout runs behind the application-wide write gate.
+  const scopedCheckout = () =>
+    request(
+      '/api/checkout',
+      operator,
+      {
+        priceId: 'price_preview_credit_pack_small',
+        metadata: {
+          funnel_schema_version: '1',
+          funnel_attempt_id: 'fa_preview_scoped_' + jobId,
+          entry_surface: 'purchase_modal',
+          checkout_trigger: 'purchase_modal',
+        },
+      },
+      { origin, cookie: checkoutCookie, ...scope }
+    );
   const created = Math.floor(Date.now() / 1000);
   heldEvent = stripeWriterEvent(scopeId, created, true);
   const signature = createHmac('sha256', signingSecret)
@@ -278,7 +294,7 @@ if (scopeId) {
   fenceMs = await duringBrowserFence(async checkSessions => {
     const beganAt = performance.now();
     await control('fence');
-    const [blocked, payment, active, account, gallery, blog, session, tailObserved] =
+    const [blocked, payment, active, account, gallery, blog, session, tailObserved, gated] =
       await Promise.all([
         submit(input, true, true),
         request('/api/webhooks/stripe', operator, heldEvent, {
@@ -291,8 +307,11 @@ if (scopeId) {
         request('/blog'),
         checkout(),
         tail(),
+        scopedCheckout(),
         checkSessions(),
       ]);
+    assert.equal(gated.status, 503, await gated.clone().text());
+    assert.equal(gated.headers.get('retry-after'), '3');
     assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
     assert.equal(blocked.response.headers.get('retry-after'), '3');
     assert.equal(payment.status, 200, await payment.clone().text());
@@ -325,6 +344,14 @@ if (scopeId) {
     assert.ok(elapsed < 10_000, 'Application fence exceeded 10 seconds: ' + elapsed);
     return elapsed;
   });
+  const promotedCheckouts = await Promise.all([scopedCheckout(), scopedCheckout()]);
+  const promotedSessions = await Promise.all(promotedCheckouts.map(response => response.json()));
+  assert.deepEqual(
+    promotedCheckouts.map(response => response.status),
+    [200, 200],
+    JSON.stringify(promotedSessions)
+  );
+  assert.equal(promotedSessions[0].data.sessionId, promotedSessions[1].data.sessionId);
   const duplicateCheckout = await checkout();
   assert.equal(duplicateCheckout.status, 200);
   assert.equal((await duplicateCheckout.json()).data.sessionId, checkoutSessionId);

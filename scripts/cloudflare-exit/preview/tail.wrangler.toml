@@ -1,0 +1,11 @@
+# Preview twin of workers/upscale-refund-tail: consumes miu-supabase-exit-preview traces.
+name = "miu-supabase-exit-preview-tail"
+main = "../../../workers/upscale-refund-tail/index.ts"
+compatibility_date = "2025-03-02"
+workers_dev = false
+
+[vars]
+API_BASE_URL = "https://miu-supabase-exit-preview.jfurtado141.workers.dev"
+
+[observability]
+enabled = true
