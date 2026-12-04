@@ -42,3 +42,24 @@ export async function applyPostgresBatch(db, source, batch, prepareChange) {
   if (checkpoint?.position === next.text && checkpoint.batch_digest === key) return 'replayed';
   throw new Error('Replication checkpoint mismatch for ' + source);
 }
+
+// A slot snapshot is too large for one batch: the CreditAuthority takes 64 rows and a Worker
+// invocation about 1,000 D1 statements. Split it into ordered pages whose cursors count up to the
+// slot's consistent point, so the last page leaves the checkpoint exactly where the first WAL
+// delta expects it. A resumed import skips the pages at or below the stored checkpoint.
+export function snapshotBatches(changes, consistentPoint, size = 64) {
+  const end = parsePosition(consistentPoint).offset;
+  const count = Math.max(1, Math.ceil(changes.length / size));
+  if (end < BigInt(count)) throw new Error('Consistent point too low for the snapshot pages');
+  const text = offset =>
+    offset === 0n
+      ? '0/0'
+      : [offset >> 32n, offset & 0xffffffffn]
+          .map(part => part.toString(16).toUpperCase())
+          .join('/');
+  return Array.from({ length: count }, (_, page) => ({
+    previousPosition: page === 0 ? '0/0' : text(end - BigInt(count - page)),
+    position: text(end - BigInt(count - page - 1)),
+    changes: changes.slice(page * size, (page + 1) * size),
+  }));
+}

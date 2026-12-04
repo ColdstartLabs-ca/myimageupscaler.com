@@ -402,6 +402,7 @@ export async function startPostgresControl(schemaArchive: string, logicalReplica
     const replication = { ...connection, replication: 'database' };
     return {
       database,
+      container,
       replicationConnection: () => new Client(replication),
       invoke,
       close,
