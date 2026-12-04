@@ -7,6 +7,7 @@ const created = '2026-12-04T04:00:00.000Z';
 const imageId = 'aaaabbbb-cccc-4ddd-8eee-ffffffffffff';
 const storagePath = 'preview/gallery.webp';
 const accounts = new Map([
+  ['9de0ff2c-5199-46f8-96b6-b97c76cad61a', 'preview-delete-account@example.test'],
   ['187278d3-8695-46d1-8d34-bce2ff95def2', 'preview-change-retention@example.test'],
   ['d4202ca2-b1b2-4359-acbd-cd69d6432801', 'preview-retention-holdout@example.test'],
   ['34167593-fff6-4792-9df1-91123f9afbd0', 'preview-change-downgrade@example.test'],

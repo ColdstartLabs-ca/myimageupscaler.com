@@ -74,6 +74,9 @@ const schema = `
     subscription INTEGER NOT NULL CHECK (subscription BETWEEN 0 AND ${maxCredits}),
     purchased INTEGER NOT NULL CHECK (purchased BETWEEN 0 AND ${maxCredits})
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS retired_credit_accounts (
+    user_id TEXT PRIMARY KEY NOT NULL
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS credit_ledger (
     seq INTEGER PRIMARY KEY,
     transaction_id TEXT NOT NULL UNIQUE,
@@ -200,10 +203,13 @@ export class CreditAuthority extends DurableObject {
     }
     this.storage.transactionSync(() => {
       this.storage.sql.exec(
-        'INSERT INTO credit_accounts VALUES (?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+        `INSERT INTO credit_accounts SELECT ?,?,? WHERE NOT EXISTS (
+          SELECT 1 FROM retired_credit_accounts WHERE user_id=?
+        ) ON CONFLICT(user_id) DO NOTHING`,
         userId,
         subscription,
-        purchased
+        purchased,
+        userId
       );
       const balance = this.storage.sql
         .exec('SELECT subscription, purchased FROM credit_accounts WHERE user_id = ?', userId)
@@ -218,6 +224,29 @@ export class CreditAuthority extends DurableObject {
     )
       .bind(userId, subscription, purchased)
       .run();
+  }
+
+  retireAccount(userId) {
+    if (!validUserId(userId)) throw new Error('Invalid credit account ID');
+    this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      sql.exec('INSERT INTO retired_credit_accounts VALUES (?) ON CONFLICT DO NOTHING', userId);
+      for (const table of ['async_observations', 'async_predictions', 'async_upscale_context']) {
+        sql.exec(
+          `DELETE FROM ${table} WHERE job_id IN (SELECT job_id FROM credit_reservations WHERE user_id=?)`,
+          userId
+        );
+      }
+      for (const table of [
+        'credit_reservations',
+        'batch_usage',
+        'free_signup_grants',
+        'credit_ledger',
+        'credit_accounts',
+      ]) {
+        sql.exec(`DELETE FROM ${table} WHERE user_id=?`, userId);
+      }
+    });
   }
 
   async setAdminCreditBalance(userId, adminId, total, expected, reason) {

@@ -174,6 +174,21 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    const deletionCustomer = 'cus_preview_account_delete';
+    if (url.pathname === '/v1/customers/' + deletionCustomer) {
+      const key = 'preview-stripe/account-deletion/' + deletionCustomer;
+      if (request.method === 'DELETE')
+        await env.PREVIEW_R2.put(key, 'deleted', {
+          onlyIf: { etagDoesNotMatch: '*' },
+        });
+      if (request.method === 'GET' || request.method === 'DELETE') {
+        return Response.json({
+          id: deletionCustomer,
+          object: 'customer',
+          deleted: Boolean(await env.PREVIEW_R2.head(key)),
+        });
+      }
+    }
     const dispute = previewDisputeProvider(request, url);
     if (dispute) return dispute;
     const planChange = await planChangeFixture(request, url.pathname, env.PREVIEW_R2);
@@ -1118,6 +1133,7 @@ export default {
       } else if (
         ([
           '/api/users/setup',
+          '/api/account/delete',
           '/api/portal',
           '/api/checkout/offer',
           '/api/subscription/preview-change',
@@ -1237,11 +1253,18 @@ async function rollbackDrill(request, env) {
   if (
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? '') ||
     !['pre-write', 'confirmed', 'ambiguous'].includes(scenario) ||
-    !['prepare', 'begin', 'reopen'].includes(step)
+    !['prepare', 'begin', 'reopen', 'replay'].includes(step)
   ) {
     return new Response(null, { status: 400 });
   }
   const control = env.CUTOVER_CONTROL.getByName('preview-rollback:' + scenario + ':' + id);
+  const event = {
+    id: 'evt_preview_rollback_' + id,
+    livemode: false,
+    type: 'preview.rollback',
+    data: { object: { scenario, id } },
+  };
+  const inbox = new CutoverWebhookInbox(env.CUTOVER_INBOX);
   try {
     if (step === 'prepare') {
       await control.fence(1);
@@ -1254,10 +1277,41 @@ async function rollbackDrill(request, env) {
           await control.finishWrite(id, 'uncertain');
         }
       }
+      await inbox.enqueue(event, 2);
       return Response.json(await control.status());
     }
     if (step === 'reopen') {
       return Response.json(await control.activate('supabase', 2, 'Synthetic preview reopen'));
+    }
+    if (step === 'replay') {
+      const state = await control.status();
+      if (state.authority !== 'supabase' || state.epoch !== 3 || state.fenced)
+        throw new Error('Legacy fixture is not the active authority');
+      const key = 'preview-rollback/legacy/' + event.id;
+      const proof = 'preview legacy fixture saved ' + event.id;
+      const payload = JSON.stringify(event);
+      await inbox.replayOne(
+        async (queued, epoch) => {
+          if (epoch !== 2 || JSON.stringify(queued) !== payload)
+            throw new Error('Rollback inbox event differs from the expected fixture');
+          await env.PREVIEW_R2.put(key, payload, { onlyIf: { etagDoesNotMatch: '*' } });
+          if ((await (await env.PREVIEW_R2.get(key))?.text()) !== payload)
+            throw new Error('Legacy fixture payload could not be verified');
+          return proof;
+        },
+        { eventId: event.id }
+      );
+      const delivered = await env.CUTOVER_INBOX.prepare(
+        'SELECT delivery_proof FROM cutover_webhook_inbox WHERE event_id=? AND delivered_at IS NOT NULL'
+      )
+        .bind(event.id)
+        .first();
+      if (
+        delivered?.delivery_proof !== proof ||
+        (await (await env.PREVIEW_R2.get(key))?.text()) !== payload
+      )
+        throw new Error('Rollback inbox delivery is incomplete');
+      return Response.json({ eventId: event.id, receivedEpoch: 2, proof });
     }
     const decision = await control.beginRollback(2);
     return Response.json({ decision, state: await control.status() });

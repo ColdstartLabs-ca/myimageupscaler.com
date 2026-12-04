@@ -21,16 +21,28 @@ async function getRequestNativeUser(req: NextRequest) {
   return readNativeSessionUser(database, req.headers, serverEnv.BASE_URL, secret);
 }
 
-async function legacyPasswordHasMoved(userId: string): Promise<boolean> {
-  let env: { APP_DB?: NativeAuthDatabase; NATIVE_AUTH_RECOVERY_ON_D1?: string };
+async function legacySessionIsBlocked(userId: string): Promise<boolean> {
+  let env: {
+    APP_DB?: NativeAuthDatabase;
+    NATIVE_AUTH_RECOVERY_ON_D1?: string;
+    ACCOUNT_DELETE_ON_D1?: string;
+  };
   try {
     env = getCloudflareContext().env as typeof env;
   } catch {
     return false;
   }
-  if (env.NATIVE_AUTH_RECOVERY_ON_D1 !== '1') return false;
+  if (env.NATIVE_AUTH_RECOVERY_ON_D1 !== '1' && env.ACCOUNT_DELETE_ON_D1 !== '1') return false;
   if (!env.APP_DB) throw new Error('Password authority is unavailable');
-  return usesNativePasswordAuthority(env.APP_DB, userId);
+  if (env.ACCOUNT_DELETE_ON_D1 === '1') {
+    const { results } = await env.APP_DB.prepare(
+      'SELECT 1 FROM legacy_identity_blocks WHERE user_id=? AND deleted=1'
+    )
+      .bind(userId)
+      .all();
+    if (results.length) return true;
+  }
+  return env.NATIVE_AUTH_RECOVERY_ON_D1 === '1' && usesNativePasswordAuthority(env.APP_DB, userId);
 }
 
 /**
@@ -103,6 +115,7 @@ export async function verifyApiAuth(
         '/api/credit-estimate',
         '/api/engagement-discount/eligibility',
         '/api/users/setup',
+        '/api/account/delete',
         '/api/bg-removal/deduct',
         '/api/admin/credits/adjust',
         '/api/admin/recovery-cohorts/import',
@@ -285,7 +298,7 @@ export async function verifyApiAuth(
     error,
   } = await supabase.auth.getUser();
 
-  const moved = user ? await legacyPasswordHasMoved(user.id).catch(() => null) : false;
+  const moved = user ? await legacySessionIsBlocked(user.id).catch(() => null) : false;
   if (moved === null) {
     return {
       error: NextResponse.json(
@@ -342,7 +355,7 @@ export async function handlePageAuth(req: NextRequest): Promise<{
   response: NextResponse;
 }> {
   const { user, supabaseResponse } = await updateSession(req);
-  if (user && !(await legacyPasswordHasMoved(user.id).catch(() => true))) {
+  if (user && !(await legacySessionIsBlocked(user.id).catch(() => true))) {
     return { user: { id: user.id, email: user.email }, response: supabaseResponse };
   }
 
