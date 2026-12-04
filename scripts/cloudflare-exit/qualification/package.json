@@ -1,0 +1,7 @@
+{
+  "name": "miu-cloudflare-exit-qualification",
+  "private": true,
+  "dependencies": {
+    "bcryptjs": "3.0.3"
+  }
+}
