@@ -1,3 +1,8 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  activateD1AutoTopUpConsent,
+  expireD1AutoTopUpConsent,
+} from '@server/cloudflare/auto-top-up-settings';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
@@ -402,7 +407,8 @@ export class PaymentHandler {
    */
   static async handleCheckoutSessionCompleted(session: Stripe.Checkout.Session): Promise<void> {
     const userId = await this.resolveCheckoutSessionUserId(session);
-    await this.activateAutoTopUpConsent(session, userId);
+    const d1Checkout = configuredApplicationDatabase('CHECKOUT_ON_D1');
+    if (!d1Checkout) await this.activateAutoTopUpConsent(session, userId);
     const amplitudeOpts = this.buildAmplitudeOpts(session, userId);
 
     console.log(`Checkout completed for user ${userId}, mode: ${session.mode}`);
@@ -639,6 +645,7 @@ export class PaymentHandler {
       packKey = session.metadata?.pack_key;
       // Handle credit pack purchase
       await this.handleCreditPackPurchase(session, userId);
+      if (d1Checkout) await this.activateAutoTopUpConsent(session, userId);
 
       // Handle engagement discount redemption (if applied)
       if (session.metadata?.engagement_discount_applied === 'true') {
@@ -1057,20 +1064,23 @@ export class PaymentHandler {
 
   static async handleCheckoutSessionExpired(session: Stripe.Checkout.Session): Promise<void> {
     const consentVersion = session.metadata?.auto_top_up_consent_version;
-    const { error: consentCleanupError } = await supabaseAdmin
-      .from('auto_top_up_checkout_consents')
-      .delete()
-      .eq('checkout_session_id', session.id);
-    if (consentCleanupError) {
-      console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', consentCleanupError);
-    }
-    if (consentVersion) {
-      const { error: versionCleanupError } = await supabaseAdmin
+    const database = configuredApplicationDatabase('CHECKOUT_ON_D1');
+    if (!database) {
+      const { error: consentCleanupError } = await supabaseAdmin
         .from('auto_top_up_checkout_consents')
         .delete()
-        .eq('consent_version', consentVersion);
-      if (versionCleanupError) {
-        console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', versionCleanupError);
+        .eq('checkout_session_id', session.id);
+      if (consentCleanupError) {
+        console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', consentCleanupError);
+      }
+      if (consentVersion) {
+        const { error: versionCleanupError } = await supabaseAdmin
+          .from('auto_top_up_checkout_consents')
+          .delete()
+          .eq('consent_version', consentVersion);
+        if (versionCleanupError) {
+          console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', versionCleanupError);
+        }
       }
     }
 
@@ -1083,6 +1093,14 @@ export class PaymentHandler {
     }
 
     const customerId = this.getStripeCustomerId(session.customer);
+    if (database && consentVersion && customerId) {
+      await expireD1AutoTopUpConsent(database, {
+        userId,
+        customerId,
+        consentVersion,
+        sessionId: session.id,
+      });
+    }
     const metadataType = session.metadata?.type;
     const selectedType = metadataType === 'pack' ? 'credit_pack' : 'subscription';
     const selectedKey =
@@ -1198,6 +1216,35 @@ export class PaymentHandler {
         : paymentIntent.payment_method?.id;
     const customerId = this.getStripeCustomerId(session.customer);
     if (!paymentMethodId || !customerId) return;
+
+    const database = configuredApplicationDatabase('CHECKOUT_ON_D1');
+    if (database) {
+      if (
+        session.mode !== 'payment' ||
+        paymentIntent.id !== paymentIntentId ||
+        this.getStripeCustomerId(paymentIntent.customer) !== customerId ||
+        paymentIntent.status !== 'succeeded' ||
+        paymentIntent.setup_future_usage !== 'off_session' ||
+        paymentIntent.metadata?.user_id !== userId ||
+        paymentIntent.metadata?.auto_top_up_consent_version !== consentVersion
+      ) {
+        throw new Error('Auto top-up payment did not match the checkout consent');
+      }
+      if (
+        await activateD1AutoTopUpConsent(
+          database,
+          { userId, sessionId: session.id, consentVersion, customerId },
+          paymentMethodId
+        )
+      ) {
+        await trackServerEvent(
+          'auto_top_up_opted_in',
+          { checkoutSessionId: session.id },
+          this.buildAmplitudeOptsFromMetadata(session.metadata, userId)
+        );
+      }
+      return;
+    }
 
     const { data: consent, error: consentError } = await supabaseAdmin
       .from('auto_top_up_checkout_consents')

@@ -88,6 +88,36 @@ globalThis.fetch = async (input, init) => {
     const checkoutOwner = '63333333-3333-4333-8333-333333333333';
     const checkoutCustomer = 'cus_preview_checkout_admin';
     const checkoutPrice = 'price_preview_credit_pack_small';
+    const paidCheckout = /^\/v1\/payment_intents\/(pi_preview_checkout_([a-f0-9-]{36}))$/.exec(
+      url.pathname
+    );
+    if (request.method === 'GET' && paidCheckout) {
+      const record = await env.APP_DB.prepare(
+        `SELECT consent_version FROM auto_top_up_checkout_consents
+         WHERE user_id = ? AND stripe_customer_id = ? AND consent_version = ?
+         UNION SELECT consent_version FROM auto_top_up_settings
+         WHERE user_id = ? AND stripe_customer_id = ? AND consent_version = ?`
+      )
+        .bind(
+          checkoutOwner,
+          checkoutCustomer,
+          paidCheckout[2],
+          checkoutOwner,
+          checkoutCustomer,
+          paidCheckout[2]
+        )
+        .first();
+      if (!record) return new Response(null, { status: 404 });
+      return Response.json({
+        id: paidCheckout[1],
+        status: 'succeeded',
+        customer: checkoutCustomer,
+        payment_method: 'pm_preview_checkout',
+        setup_future_usage: 'off_session',
+        metadata: { user_id: checkoutOwner, auto_top_up_consent_version: record.consent_version },
+      });
+    }
+
     if (request.method === 'GET' && url.pathname === '/v1/prices/' + checkoutPrice) {
       return Response.json({
         id: checkoutPrice,
@@ -966,8 +996,57 @@ async function replayWebhookFixture(request, env, ctx) {
     if (event.id !== eventId || event.livemode !== false) throw new Error('Invalid preview event');
     const session = event.data?.object;
     const purchaseMode = session?.metadata?.preview_purchase;
-    const applicationPurchase = purchaseMode === 'application';
-    if (purchaseMode === 'true' || applicationPurchase) {
+    const topUpCheckout = purchaseMode === 'application_top_up';
+    const applicationPurchase = purchaseMode === 'application' || topUpCheckout;
+    if (topUpCheckout) {
+      const owner = '63333333-3333-4333-8333-333333333333';
+      const customer = 'cus_preview_checkout_admin';
+      const version = session.metadata.auto_top_up_consent_version;
+      const key = [owner, customer, version, session.id];
+      const paid = event.type === 'checkout.session.completed' && session.payment_status === 'paid';
+      const expired =
+        event.type === 'checkout.session.expired' && session.payment_status === 'unpaid';
+      if (
+        (!paid && !expired) ||
+        session.mode !== 'payment' ||
+        session.customer !== customer ||
+        session.customer_email ||
+        session.customer_details ||
+        session.metadata.user_id !== owner ||
+        session.metadata.pack_key !== 'small' ||
+        session.metadata.price_id !== 'price_preview_credit_pack_small' ||
+        session.currency !== 'usd' ||
+        session.amount_total !== 499 ||
+        !/^[a-f0-9-]{36}$/.test(version ?? '') ||
+        !/^cs_test_preview_checkout_[a-f0-9]{32}$/.test(session.id ?? '') ||
+        (paid
+          ? session.payment_intent !== 'pi_preview_checkout_' + version
+          : session.payment_intent !== null) ||
+        Object.keys(session.metadata).some(
+          k =>
+            ![
+              'preview_purchase',
+              'user_id',
+              'pack_key',
+              'price_id',
+              'type',
+              'auto_top_up_consent_version',
+            ].includes(k)
+        )
+      ) {
+        throw new Error('Invalid preview automatic top-up consent event');
+      }
+      const consent = await env.APP_DB.prepare(
+        `SELECT consent_version FROM auto_top_up_checkout_consents
+         WHERE user_id = ? AND stripe_customer_id = ? AND consent_version = ? AND checkout_session_id = ?
+         UNION SELECT consent_version FROM auto_top_up_settings
+         WHERE user_id = ? AND stripe_customer_id = ? AND consent_version = ? AND checkout_session_id = ?`
+      )
+        .bind(...key, ...key)
+        .first();
+      if (!consent) throw new Error('Missing preview automatic top-up consent');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (purchaseMode === 'true' || applicationPurchase) {
       const userId = session.metadata.user_id;
       const paymentIntent = session.payment_intent;
       if (

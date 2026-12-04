@@ -12,6 +12,19 @@ const { fromMock, rpcMock, sendMock, getUserMock, retrieveMock, trackServerEvent
   })
 );
 
+const { configuredApplicationDatabase, activateD1AutoTopUpConsent, expireD1AutoTopUpConsent } =
+  vi.hoisted(() => ({
+    configuredApplicationDatabase: vi.fn(),
+    activateD1AutoTopUpConsent: vi.fn(),
+    expireD1AutoTopUpConsent: vi.fn(),
+  }));
+
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
+vi.mock('@server/cloudflare/auto-top-up-settings', () => ({
+  activateD1AutoTopUpConsent,
+  expireD1AutoTopUpConsent,
+}));
+
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: fromMock,
@@ -168,6 +181,55 @@ describe('auto top-up webhook convergence', () => {
       { checkoutSessionId: 'cs_paid' },
       expect.objectContaining({ userId: 'user-1' })
     );
+  });
+
+  it('requires the paid intent to match the D1 consent and saved payment method', async () => {
+    const d1 = {};
+    configuredApplicationDatabase.mockReturnValue(d1);
+    try {
+      activateD1AutoTopUpConsent.mockResolvedValue(true);
+      const activate = (
+        PaymentHandler as unknown as {
+          activateAutoTopUpConsent(session: Stripe.Checkout.Session, userId: string): Promise<void>;
+        }
+      ).activateAutoTopUpConsent.bind(PaymentHandler);
+      const session = {
+        id: 'cs_paid',
+        mode: 'payment',
+        payment_status: 'paid',
+        payment_intent: 'pi_checkout',
+        customer: 'cus_1',
+        metadata: { auto_top_up_consent_version: 'consent-v1' },
+      } as unknown as Stripe.Checkout.Session;
+      const intent = {
+        id: 'pi_checkout',
+        status: 'succeeded',
+        customer: 'cus_1',
+        setup_future_usage: 'off_session',
+        payment_method: 'pm_saved',
+        metadata: { user_id: 'user-1', auto_top_up_consent_version: 'consent-v1' },
+      };
+      retrieveMock.mockResolvedValue({ ...intent, customer: 'cus_other' });
+      await expect(activate(session, 'user-1')).rejects.toThrow(
+        'Auto top-up payment did not match'
+      );
+      expect(activateD1AutoTopUpConsent).not.toHaveBeenCalled();
+      retrieveMock.mockResolvedValue(intent);
+      await activate(session, 'user-1');
+      expect(activateD1AutoTopUpConsent).toHaveBeenCalledWith(
+        d1,
+        {
+          userId: 'user-1',
+          sessionId: 'cs_paid',
+          customerId: 'cus_1',
+          consentVersion: 'consent-v1',
+        },
+        'pm_saved'
+      );
+      expect(fromMock).not.toHaveBeenCalled();
+    } finally {
+      configuredApplicationDatabase.mockReturnValue(undefined);
+    }
   });
 
   it('does not send a second receipt when the attempt was already finalized', async () => {

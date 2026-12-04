@@ -141,3 +141,82 @@ export async function disableD1AutoTopUp(
     return 'setting_changed';
   return active ? 'cancelled' : 'disabled';
 }
+
+interface ICheckoutConsentKey {
+  userId: string;
+  sessionId: string;
+  customerId: string;
+  consentVersion: string;
+}
+
+export async function activateD1AutoTopUpConsent(
+  db: IAccountDatabase,
+  { userId, sessionId, customerId, consentVersion }: ICheckoutConsentKey,
+  paymentMethodId: string
+): Promise<boolean> {
+  const key = [userId, sessionId, customerId, consentVersion];
+  const [activated, , remaining] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO auto_top_up_settings (
+          user_id, enabled, pending_enabled, threshold_credits, pack_key, stripe_price_id,
+          stripe_customer_id, stripe_payment_method_id, consent_version, checkout_session_id,
+          consented_at, consecutive_failures, failure_reason, updated_at
+        )
+        SELECT c.user_id, 1, 0, c.threshold_credits, c.pack_key, c.stripe_price_id,
+          c.stripe_customer_id, ?, c.consent_version, c.checkout_session_id,
+          c.consented_at, 0, NULL, ?
+        FROM auto_top_up_checkout_consents c JOIN profiles p ON p.id = c.user_id
+        WHERE c.user_id = ? AND c.checkout_session_id = ? AND c.stripe_customer_id = ?
+          AND c.consent_version = ? AND p.stripe_customer_id = c.stripe_customer_id
+        ON CONFLICT(user_id) DO UPDATE SET
+          enabled = 1, pending_enabled = 0, threshold_credits = excluded.threshold_credits,
+          pack_key = excluded.pack_key, stripe_price_id = excluded.stripe_price_id,
+          stripe_customer_id = excluded.stripe_customer_id,
+          stripe_payment_method_id = excluded.stripe_payment_method_id,
+          consent_version = excluded.consent_version, checkout_session_id = excluded.checkout_session_id,
+          consented_at = excluded.consented_at, consecutive_failures = 0, failure_reason = NULL,
+          updated_at = excluded.updated_at
+        WHERE auto_top_up_settings.charge_claim_id IS NULL
+          AND excluded.consent_version <> auto_top_up_settings.consent_version
+          AND excluded.consented_at > auto_top_up_settings.consented_at
+        RETURNING user_id`
+      )
+      .bind(paymentMethodId, new Date().toISOString(), ...key),
+    db
+      .prepare(
+        `DELETE FROM auto_top_up_checkout_consents AS c
+        WHERE c.user_id = ? AND c.checkout_session_id = ? AND c.stripe_customer_id = ?
+          AND c.consent_version = ? AND EXISTS (
+            SELECT 1 FROM auto_top_up_settings s WHERE s.user_id = c.user_id
+              AND (s.consent_version = c.consent_version OR s.consented_at >= c.consented_at)
+          )`
+      )
+      .bind(...key),
+    db
+      .prepare(
+        `SELECT c.consent_version FROM auto_top_up_checkout_consents c
+        JOIN profiles p ON p.id = c.user_id
+        WHERE c.user_id = ? AND c.checkout_session_id = ? AND c.stripe_customer_id = ?
+          AND c.consent_version = ? AND p.stripe_customer_id = c.stripe_customer_id`
+      )
+      .bind(...key),
+  ]);
+  if (remaining.results.length) throw new Error('Auto top-up has an unsettled charge');
+  return Boolean(activated.results.length);
+}
+
+export async function expireD1AutoTopUpConsent(
+  db: IAccountDatabase,
+  { userId, sessionId, customerId, consentVersion }: ICheckoutConsentKey
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM auto_top_up_checkout_consents
+        WHERE user_id = ? AND stripe_customer_id = ? AND consent_version = ?
+          AND (checkout_session_id = ? OR checkout_session_id IS NULL)`
+      )
+      .bind(userId, customerId, consentVersion, sessionId),
+  ]);
+}
