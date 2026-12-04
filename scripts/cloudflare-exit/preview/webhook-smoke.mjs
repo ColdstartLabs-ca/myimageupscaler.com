@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const [
   operatorFile,
   signingFile,
   origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev',
+  mode,
 ] = process.argv.slice(2);
 const operator = (await readFile(operatorFile, 'utf8')).trim();
 const secret = (await readFile(signingFile, 'utf8')).trim();
@@ -47,6 +49,31 @@ for (const delivery of deliveries) {
   assert.equal(delivery.status, 200, await delivery.clone().text());
   assert.deepEqual(await delivery.json(), { received: true, queued: true });
 }
+if (mode === '--replay') {
+  const replay = (interrupt, bearer = operator) =>
+    request(
+      '/__preview/replay-webhook',
+      { authorization: 'Bearer ' + bearer, 'content-type': 'application/json' },
+      JSON.stringify({ eventId: event.id, interrupt })
+    );
+  assert.equal((await replay(false, '')).status, 401);
+  const interrupted = await replay(true);
+  assert.equal(interrupted.status, 409);
+  assert.match((await interrupted.json()).error, /after saving preview destination receipt/);
+  assert.equal(await (await replay(false)).json(), null);
+
+  await delay(61000);
+  const resumed = await replay(false);
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(await resumed.json(), { eventId: event.id, receivedEpoch: epoch });
+  assert.equal(await (await replay(false)).json(), null);
+}
 console.log(
-  JSON.stringify({ event, epoch, deliveries: deliveries.length, rejectedAlteredBody: true })
+  JSON.stringify({
+    event,
+    epoch,
+    deliveries: deliveries.length,
+    rejectedAlteredBody: true,
+    ...(mode === '--replay' && { replayedAfterInterruption: true }),
+  })
 );

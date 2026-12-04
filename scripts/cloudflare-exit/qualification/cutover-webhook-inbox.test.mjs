@@ -50,6 +50,34 @@ test('the inbox keeps the first durable receipt and replays a stale lease with t
 
     const row = await db.prepare('SELECT epoch, delivery_proof FROM cutover_webhook_inbox').first();
     assert.deepEqual(row, { epoch: 2, delivery_proof: 'new receipt 2' });
+
+    const nextEvent = { id: 'evt_after_interrupted_delivery', type: 'invoice.paid' };
+    await inbox.enqueue(nextEvent, 3);
+    const destination = new Map();
+    const deliverWithLostResponse = async received => {
+      destination.set(received.id, received);
+      throw new Error('Destination committed before the response was lost');
+    };
+    await assert.rejects(
+      inbox.replayOne(deliverWithLostResponse, { now: 200_000, eventId: nextEvent.id }),
+      /response was lost/
+    );
+    assert.equal(await inbox.replayOne(deliverWithLostResponse, { now: 200_001 }), null);
+
+    const replayed = await inbox.replayOne(
+      async received => {
+        assert.deepEqual(destination.get(received.id), received);
+        return 'verified destination receipt: ' + received.id;
+      },
+      { now: 260_000 }
+    );
+    assert.deepEqual(replayed, { eventId: nextEvent.id, receivedEpoch: 3 });
+    assert.equal(destination.size, 1);
+    const acknowledged = await db
+      .prepare('SELECT delivery_proof FROM cutover_webhook_inbox WHERE event_id = ?')
+      .bind(nextEvent.id)
+      .first();
+    assert.equal(acknowledged.delivery_proof, 'verified destination receipt: ' + nextEvent.id);
   } finally {
     await mf.dispose();
   }

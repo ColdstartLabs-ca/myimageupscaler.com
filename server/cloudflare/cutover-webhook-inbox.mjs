@@ -17,7 +17,7 @@ export class CutoverWebhookInbox {
       .run();
   }
 
-  async claim(now = Date.now()) {
+  async claim(now = Date.now(), eventId) {
     const leaseId = crypto.randomUUID();
     const expiresAt = now + leaseDurationMs;
     const row = await this.db
@@ -26,10 +26,11 @@ export class CutoverWebhookInbox {
          WHERE event_id = (
            SELECT event_id FROM cutover_webhook_inbox
            WHERE delivered_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+           ${eventId ? 'AND event_id = ?' : ''}
            ORDER BY received_at, event_id LIMIT 1
          ) RETURNING payload, epoch`
       )
-      .bind(leaseId, expiresAt, now)
+      .bind(leaseId, expiresAt, now, ...(eventId ? [eventId] : []))
       .first();
 
     if (!row) return null;
@@ -46,5 +47,16 @@ export class CutoverWebhookInbox {
       .bind(Date.now(), proof, eventId, leaseId, proof)
       .run();
     return result.meta.changes === 1;
+  }
+
+  async replayOne(deliver, { now = Date.now(), eventId } = {}) {
+    const lease = await this.claim(now, eventId);
+    if (!lease) return null;
+
+    const proof = await deliver(lease.event, lease.receivedEpoch);
+    if (!(await this.acknowledge(lease.event.id, lease.leaseId, proof))) {
+      throw new Error('Webhook delivery lease changed before it could be acknowledged');
+    }
+    return { eventId: lease.event.id, receivedEpoch: lease.receivedEpoch };
   }
 }

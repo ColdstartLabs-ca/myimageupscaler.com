@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import application from '../../../worker.mjs';
+import { CutoverWebhookInbox } from '../../../server/cloudflare/cutover-webhook-inbox.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
 import { serveFixture } from './fixture.mjs';
@@ -174,6 +175,10 @@ export default {
         response = isPreviewOperator(request, env)
           ? await rollbackDrill(request, env)
           : new Response(null, { status: 401 });
+      } else if (path === '/__preview/replay-webhook' && request.method === 'POST') {
+        response = isPreviewOperator(request, env)
+          ? await replayWebhookFixture(request, env)
+          : new Response(null, { status: 401 });
       } else if (path === '/api/webhooks/stripe' && request.method === 'POST') {
         const control = env.CUTOVER_CONTROL.getByName('application');
         response = (await control.status()).fenced
@@ -255,6 +260,47 @@ async function rollbackDrill(request, env) {
     }
     const decision = await control.beginRollback(2);
     return Response.json({ decision, state: await control.status() });
+  } catch (error) {
+    return Response.json({ error: error.message }, { status: 409 });
+  }
+}
+
+async function replayWebhookFixture(request, env) {
+  const { eventId, interrupt } = await request.json();
+  if (
+    typeof eventId !== 'string' ||
+    !/^evt_preview_[a-f0-9-]{36}$/.test(eventId) ||
+    typeof interrupt !== 'boolean'
+  ) {
+    return new Response(null, { status: 400 });
+  }
+  const control = env.CUTOVER_CONTROL.getByName('application');
+  if (!(await control.status()).fenced) return new Response(null, { status: 409 });
+
+  const deliver = async event => {
+    if (event.id !== eventId || event.livemode !== false) throw new Error('Invalid preview event');
+    const received = new Date().toISOString();
+    const payload = JSON.stringify(event);
+    const [, receipt] = await env.APP_DB.batch([
+      env.APP_DB.prepare(
+        `INSERT INTO webhook_events (id, event_id, event_type, payload, status, completed_at)
+         VALUES (?, ?, ?, ?, 'completed', ?) ON CONFLICT(event_id) DO NOTHING`
+      ).bind(crypto.randomUUID(), event.id, event.type, payload, received),
+      env.APP_DB.prepare('SELECT id, payload, status FROM webhook_events WHERE event_id = ?').bind(
+        event.id
+      ),
+    ]);
+    const record = receipt.results[0];
+    if (record?.status !== 'completed' || record.payload !== payload) {
+      throw new Error('Preview destination receipt could not be verified');
+    }
+    if (interrupt) throw new Error('Interrupted after saving preview destination receipt');
+    return 'preview D1 receipt ' + record.id;
+  };
+  try {
+    return Response.json(
+      await new CutoverWebhookInbox(env.CUTOVER_INBOX).replayOne(deliver, { eventId })
+    );
   } catch (error) {
     return Response.json({ error: error.message }, { status: 409 });
   }
