@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getPlanByKey, resolvePriceId } from '@shared/config/subscription.utils';
 import { resolveCancellationRetentionOffer } from '@shared/config/cancellation-retention';
-import { postRetentionSubscriptionChange } from '@/app/api/subscription/change/route';
+import { postRetentionSubscriptionChange } from '@/app/api/subscription/change/handler';
 
 const schema = z
   .object({

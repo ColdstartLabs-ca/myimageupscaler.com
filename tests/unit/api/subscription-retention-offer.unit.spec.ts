@@ -23,8 +23,7 @@ const {
   getUser: vi.fn(),
   rolloutResult: vi.fn(),
 }));
-vi.mock('@/app/api/subscription/change/route', () => ({
-  POST: changeSubscription,
+vi.mock('@/app/api/subscription/change/handler', () => ({
   postRetentionSubscriptionChange: changeSubscription,
 }));
 vi.mock('@server/supabase/supabaseAdmin', () => ({

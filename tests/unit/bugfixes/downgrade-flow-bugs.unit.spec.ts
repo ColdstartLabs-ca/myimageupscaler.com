@@ -534,7 +534,7 @@ describe('Bug Fix: Orphaned Stripe schedule when user upgrades after scheduling 
     // Read the actual source to verify the schedule release is present
 
     const fs = require('fs');
-    const routeSource = fs.readFileSync('app/api/subscription/change/route.ts', 'utf-8');
+    const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
 
     // Split at the UPGRADE comment - schedule release should be BEFORE subscriptions.update
     const afterUpgradeComment = routeSource.split(
@@ -552,7 +552,7 @@ describe('Bug Fix: Orphaned Stripe schedule when user upgrades after scheduling 
 
   test('upgrade path handles schedule release failure gracefully', () => {
     const fs = require('fs');
-    const routeSource = fs.readFileSync('app/api/subscription/change/route.ts', 'utf-8');
+    const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
 
     // The schedule release in the upgrade path should be wrapped in try/catch
     const upgradeSection = routeSource.split('// UPGRADE: Release any existing Stripe schedule')[1];
@@ -566,7 +566,7 @@ describe('Bug Fix: Orphaned Stripe schedule when user upgrades after scheduling 
 
   test('both downgrade and upgrade paths release schedules consistently', () => {
     const fs = require('fs');
-    const routeSource = fs.readFileSync('app/api/subscription/change/route.ts', 'utf-8');
+    const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
 
     // Count occurrences of subscriptionSchedules.release in the route
     const releaseMatches = routeSource.match(/subscriptionSchedules\.release/g);
