@@ -43,6 +43,20 @@ function localLegacyAuth(): { database: NativeAuthDatabase; secret: string } | n
   }
 }
 
+const LEGACY_AUTH_COOKIE = /^sb-[\w-]+-auth-token(?:\.\d+)?$/;
+
+/**
+ * After cutover, a request that carries a legacy Supabase cookie but no native session cookie must
+ * pass through handlePageAuth once, whatever page it asks for, or the customer looks signed out.
+ */
+export function legacyExchangePending(req: NextRequest): boolean {
+  return (
+    localLegacyAuth() !== null &&
+    !req.cookies.has(nativeSessionCookieName(serverEnv.BASE_URL)) &&
+    req.cookies.getAll().some(({ name }) => LEGACY_AUTH_COOKIE.test(name))
+  );
+}
+
 async function legacySessionIsBlocked(userId: string): Promise<boolean> {
   let env: {
     APP_DB?: NativeAuthDatabase;
@@ -468,8 +482,15 @@ async function handleLocalPageAuth(
   const setCookies = exchange.headers.getSetCookie();
   for (const cookie of setCookies) response.headers.append('set-cookie', cookie);
   for (const { name } of req.cookies.getAll()) {
-    if (/^sb-[\w-]+-auth-token(?:\.\d+)?$/.test(name))
+    if (LEGACY_AUTH_COOKIE.test(name)) {
       response.headers.append('set-cookie', `${name}=; Path=/; Max-Age=0`);
+      req.cookies.delete(name);
+    }
+  }
+  // Later handlers in this request see the minted session, so none of them spends the token again.
+  for (const cookie of setCookies) {
+    const [name, ...value] = cookie.split(';')[0].split('=');
+    req.cookies.set(name, decodeURIComponent(value.join('=')));
   }
   const issued = setCookies.map(cookie => cookie.split(';')[0]).join('; ');
   const user = await getRequestNativeUser(
