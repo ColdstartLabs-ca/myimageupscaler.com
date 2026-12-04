@@ -80,7 +80,8 @@ export async function writeD1Subscription(
   db: IAccountDatabase,
   observed: IObservedSubscription,
   subscription: Stripe.Subscription,
-  resolved: { priceId: string; plan: { key: string }; start: string; end: string }
+  resolved: { priceId: string; plan: { key: string }; start: string; end: string },
+  clearSchedule = false
 ): Promise<boolean> {
   const customerId =
     typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
@@ -109,9 +110,9 @@ export async function writeD1Subscription(
          current_period_start = excluded.current_period_start, current_period_end = excluded.current_period_end,
          trial_end = excluded.trial_end, canceled_at = excluded.canceled_at,
          cancel_at_period_end = excluded.cancel_at_period_end, updated_at = excluded.updated_at,
-         scheduled_price_id = CASE WHEN excluded.cancel_at_period_end = 1 OR excluded.status = 'canceled'
+         scheduled_price_id = CASE WHEN ? = 1 OR excluded.cancel_at_period_end = 1 OR excluded.status = 'canceled'
            THEN NULL ELSE subscriptions.scheduled_price_id END,
-         scheduled_change_date = CASE WHEN excluded.cancel_at_period_end = 1 OR excluded.status = 'canceled'
+         scheduled_change_date = CASE WHEN ? = 1 OR excluded.cancel_at_period_end = 1 OR excluded.status = 'canceled'
            THEN NULL ELSE subscriptions.scheduled_change_date END
        WHERE subscriptions.user_id = excluded.user_id
          AND subscriptions.status IS ? AND subscriptions.price_id IS ?
@@ -133,6 +134,8 @@ export async function writeD1Subscription(
         customerId,
         observed.id,
         observed.updated_at,
+        Number(clearSchedule),
+        Number(clearSchedule),
         observed.status,
         observed.price_id,
         observed.current_period_end
@@ -159,7 +162,8 @@ export async function writeD1Subscription(
        WHERE s.id = ? AND p.id = ? AND p.stripe_customer_id = ?
          AND s.status = ? AND s.price_id = ? AND julianday(s.current_period_start) = julianday(?)
          AND julianday(s.current_period_end) = julianday(?) AND s.cancel_at_period_end = ?
-         AND s.canceled_at IS ? AND s.trial_end IS ?`
+         AND s.canceled_at IS ? AND s.trial_end IS ?
+         AND (? = 0 OR (s.scheduled_price_id IS NULL AND s.scheduled_change_date IS NULL))`
       )
       .bind(
         observed.id,
@@ -171,7 +175,8 @@ export async function writeD1Subscription(
         resolved.end,
         Number(subscription.cancel_at_period_end),
         canceledAt,
-        trialEnd
+        trialEnd,
+        Number(clearSchedule)
       ),
   ]);
   if (!change.results.length && !saved.results.length)

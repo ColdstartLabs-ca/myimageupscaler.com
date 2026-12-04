@@ -1,3 +1,4 @@
+import type { CancellationReasonKey } from '@shared/config/cancellation-retention';
 import { fetchCurrentUser } from '@/client/utils/current-user';
 import { clientEnv } from '@shared/config/env';
 import type { ICurrentUserResponse } from '@shared/types/current-user';
@@ -467,6 +468,19 @@ export class StripeService {
     };
   }
 
+  static async requestRetentionOffer(
+    method: 'POST' | 'PUT',
+    reason: CancellationReasonKey,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    return fetch('/api/subscriptions/retention-offer', {
+      method,
+      headers: await getBillingMutationHeaders(),
+      body: JSON.stringify({ reason }),
+      signal,
+    });
+  }
+
   static async requestAutoTopUpSettings(method: 'GET' | 'PUT' = 'GET'): Promise<Response> {
     return fetch('/api/auto-top-up/settings', {
       method,
@@ -600,21 +614,9 @@ export class StripeService {
    * @returns Subscription change result
    */
   static async changeSubscription(targetPriceId: string): Promise<ISubscriptionChangeResponse> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscription/change', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify({ targetPriceId }),
     });
 

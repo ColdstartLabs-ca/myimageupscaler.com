@@ -12,6 +12,7 @@ import {
   invoiceRenewal,
   makePreviewInvoice,
 } from './invoice-fixture.mjs';
+import { planChangeFixture } from './subscription-plan-change-fixture.mjs';
 import { lifecycleSubscription, lifecycleInvoice } from './subscription-lifecycle-fixture.mjs';
 import {
   acceptPreviewUpload,
@@ -172,6 +173,8 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    const planChange = await planChangeFixture(request, url.pathname, env.PREVIEW_R2);
+    if (planChange) return planChange;
     if (request.method === 'GET') {
       const lifecycle =
         /^\/v1\/(subscriptions\/sub|invoices\/in)_preview_lifecycle_(created|upgrade|failure)$/.exec(
@@ -1115,11 +1118,14 @@ export default {
           '/api/portal',
           '/api/checkout/offer',
           '/api/subscription/preview-change',
+          '/api/subscription/change',
           '/api/subscription/cancel-scheduled',
           '/api/subscriptions/cancel',
+          '/api/subscriptions/retention-offer',
         ].includes(path) &&
           request.method === 'POST') ||
-        (path === '/api/email/preferences' && request.method === 'PATCH')
+        (path === '/api/email/preferences' && request.method === 'PATCH') ||
+        (path === '/api/subscriptions/retention-offer' && request.method === 'PUT')
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (path === '/api/admin/recovery-cohorts/import' && request.method === 'POST') {

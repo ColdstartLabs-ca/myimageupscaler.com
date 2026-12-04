@@ -110,14 +110,17 @@ export async function verifyApiAuth(
         '/api/checkout',
         '/api/checkout/offer',
         '/api/subscription/preview-change',
+        '/api/subscription/change',
         '/api/subscription/cancel-scheduled',
         '/api/subscriptions/cancel',
+        '/api/subscriptions/retention-offer',
         '/api/analyze-image',
         '/api/analytics/event',
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
     (req.method === 'PATCH' && pathname === '/api/email/preferences') ||
-    (req.method === 'PUT' && pathname === '/api/auto-top-up/settings') ||
+    (req.method === 'PUT' &&
+      ['/api/auto-top-up/settings', '/api/subscriptions/retention-offer'].includes(pathname)) ||
     (['PATCH', 'DELETE'].includes(req.method) && pathname === '/api/protected/example');
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
     try {

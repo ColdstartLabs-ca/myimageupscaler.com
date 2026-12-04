@@ -8,7 +8,7 @@ import type {
   CancellationReasonKey,
   RetentionPlanKey,
 } from '@shared/config/cancellation-retention';
-import { supabase } from '@server/supabase/supabaseClient';
+import { StripeService } from '@client/services/stripeService';
 import { ModalHeader } from './ModalHeader';
 
 interface ICancelSubscriptionModalProps {
@@ -145,16 +145,7 @@ export function CancelSubscriptionModal({
     setOfferLoading(true);
     busyRef.current = true;
     try {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session?.access_token) throw new Error('User not authenticated');
-      const response = await fetch('/api/subscriptions/retention-offer', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${data.session.access_token}`,
-        },
-        body: JSON.stringify({ reason: selectedReasonKey }),
-      });
+      const response = await StripeService.requestRetentionOffer('POST', selectedReasonKey);
       const result = await response.json();
       if (sequence !== requestSequence.current) return;
       const offer = response.ok ? result.data?.offer : null;
@@ -200,17 +191,11 @@ export function CancelSubscriptionModal({
     retentionAbortController.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 10_000);
     try {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session?.access_token) throw new Error('User not authenticated');
-      const response = await fetch('/api/subscriptions/retention-offer', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${data.session.access_token}`,
-        },
-        body: JSON.stringify({ reason: selectedReasonKey }),
-        signal: controller.signal,
-      });
+      const response = await StripeService.requestRetentionOffer(
+        'PUT',
+        selectedReasonKey,
+        controller.signal
+      );
       if (sequence !== retentionSequence.current) return;
       if (!response.ok) throw new Error('Failed to schedule retention downgrade');
       await onAcceptRetentionOffer?.();

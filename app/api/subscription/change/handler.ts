@@ -6,6 +6,12 @@ import { SubscriptionCreditsService } from '@server/services/SubscriptionCredits
 import { serverEnv } from '@shared/config/env';
 import { getPlanForPriceId, assertKnownPriceId } from '@shared/config/stripe';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
+import { verifyApiAuth } from '@/lib/middleware/auth';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  changeD1Subscription,
+  D1PlanChangeConflict,
+} from '@server/cloudflare/subscription-plan-change';
 
 // SECURITY FIX: Zod schema for request body validation
 const subscriptionChangeSchema = z.object({
@@ -32,8 +38,11 @@ async function handleSubscriptionChange(
 ) {
   try {
     // 1. Authenticate user
+    const database = configuredApplicationDatabase('SUBSCRIPTION_PLAN_CHANGE_ON_D1');
+    const auth = database ? await verifyApiAuth(request) : null;
+    if (auth && 'error' in auth) return auth.error;
     const authHeader = request.headers.get('authorization');
-    if (!authHeader) {
+    if (!auth && !authHeader) {
       return NextResponse.json(
         {
           success: false,
@@ -46,11 +55,12 @@ async function handleSubscriptionChange(
       );
     }
 
-    const token = authHeader.replace('Bearer ', '');
     const {
       data: { user },
       error: authError,
-    } = await supabaseAdmin.auth.getUser(token);
+    } = auth
+      ? { data: auth, error: null }
+      : await supabaseAdmin.auth.getUser(authHeader!.replace('Bearer ', ''));
 
     if (authError || !user) {
       return NextResponse.json(
@@ -135,6 +145,19 @@ async function handleSubscriptionChange(
         },
         { status: 500 }
       );
+    }
+
+    if (database) {
+      try {
+        const data = await changeD1Subscription(database, user.id, targetPlan, body.targetPriceId);
+        return NextResponse.json({ success: true, data });
+      } catch (error) {
+        if (!(error instanceof D1PlanChangeConflict)) throw error;
+        return NextResponse.json(
+          { success: false, error: { code: error.code, message: error.message } },
+          { status: error.status }
+        );
+      }
     }
 
     // 4. Get user's current subscription

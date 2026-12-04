@@ -5,6 +5,7 @@ interface IActiveSubscription {
   stripe_customer_id: string | null;
   updated_at: string;
   price_id: string;
+  cancel_at_period_end: number;
   scheduled_price_id: string | null;
   scheduled_change_date: string | null;
 }
@@ -17,7 +18,7 @@ export async function readD1ActiveSubscription(
     database
       .prepare(
         `SELECT s.id, s.price_id, s.scheduled_price_id, s.scheduled_change_date, s.updated_at,
-         p.stripe_customer_id
+         p.stripe_customer_id,s.cancel_at_period_end
        FROM subscriptions s JOIN profiles p ON p.id = s.user_id
        WHERE s.user_id = ? AND s.status IN ('active', 'trialing')
        ORDER BY s.created_at DESC, s.id DESC LIMIT 1`
