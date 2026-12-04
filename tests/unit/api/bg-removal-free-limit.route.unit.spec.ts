@@ -3,12 +3,14 @@ import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
   deductCredits: vi.fn(),
+  context: vi.fn(),
   ensureProfile: vi.fn(),
   from: vi.fn(),
   rateLimit: vi.fn(),
   setupPending: vi.fn(),
 }));
 
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.context }));
 vi.mock('@server/monitoring/logger', () => ({
   createLogger: () => ({ error: vi.fn(), flush: vi.fn(), info: vi.fn(), warn: vi.fn() }),
 }));
@@ -63,6 +65,7 @@ function profile(overrides: Record<string, unknown> = {}) {
 describe('POST /api/bg-removal/deduct free limit errors', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.context.mockReturnValue(undefined);
     mocks.rateLimit.mockResolvedValue({ success: true });
     mocks.setupPending.mockReturnValue(false);
     mocks.from.mockImplementation(() => ({
@@ -74,6 +77,26 @@ describe('POST /api/bg-removal/deduct free limit errors', () => {
       }),
     }));
     mocks.ensureProfile.mockImplementation((_req, _userId, rawProfile) => rawProfile);
+  });
+
+  it('uses the D1 grant and credit profile for the authenticated owner', async () => {
+    const bind = vi.fn().mockReturnValue('statement');
+    const prepare = vi.fn().mockReturnValue({ bind });
+    const batch = vi
+      .fn()
+      .mockResolvedValue([
+        { results: [{ user_id: 'user-1' }] },
+        { results: [profile({ subscription_credits_balance: 3, is_flagged_freeloader: 0 })] },
+      ]);
+    mocks.context.mockReturnValue({
+      env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { batch, prepare } },
+    });
+    mocks.deductCredits.mockResolvedValue({ newBalance: 2 });
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ creditsUsed: 1, creditsRemaining: 2 });
+    expect(bind.mock.calls).toEqual([['user-1'], ['user-1']]);
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it('does not deduct while the welcome grant decision is pending', async () => {

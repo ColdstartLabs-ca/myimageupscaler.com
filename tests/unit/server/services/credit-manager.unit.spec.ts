@@ -93,6 +93,42 @@ describe('CreditManager durable reservations', () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
+  it('uses the Durable Object for configured background removal debits', async () => {
+    const consumeCredits = vi.fn().mockResolvedValue({
+      new_total_balance: 3,
+      consumed_subscription: 1,
+      consumed_purchased: 0,
+    });
+    mocks.getCloudflareContext.mockReturnValue({
+      env: {
+        BG_REMOVAL_WRITES_ON_DO: '1',
+        CREDIT_AUTHORITY_NAME: 'billing',
+        CREDIT_AUTHORITY: { getByName: () => ({ consumeCredits }) },
+      },
+    });
+    const jobId = '11111111-1111-4111-8111-111111111111';
+    const result = await new CreditManager().deductCredits('owner', 1, 'bg-removal', jobId);
+    expect(result).toEqual({
+      amount: 1,
+      newBalance: 3,
+      jobId,
+      subscriptionAmount: 1,
+      purchasedAmount: 0,
+    });
+    expect(consumeCredits).toHaveBeenCalledWith(
+      'owner',
+      1,
+      jobId,
+      expect.stringContaining('bg-removal')
+    );
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.queueLowCreditAlert).toHaveBeenCalledWith({
+      userId: 'owner',
+      creditsRemaining: 3,
+      reason: 'low',
+    });
+  });
+
   it('atomically debits against the caller-owned job reservation', async () => {
     mocks.rpc.mockResolvedValue({
       data: [

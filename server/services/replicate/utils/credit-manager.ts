@@ -55,6 +55,21 @@ interface IAsyncDeliveryAuthority {
   ): Promise<boolean>;
 }
 
+interface ICreditDeductionBalances {
+  new_total_balance?: number;
+  consumed_subscription?: number;
+  consumed_purchased?: number;
+}
+
+interface ISynchronousCreditAuthority {
+  consumeCredits(
+    userId: string,
+    amount: number,
+    jobId: string,
+    description: string
+  ): Promise<ICreditDeductionBalances>;
+}
+
 /**
  * Credit Manager for Replicate Service
  *
@@ -79,29 +94,36 @@ export class CreditManager {
   ): Promise<ICreditDeduction> {
     const jobId = requestedJobId ?? randomUUID();
 
-    const { data: balanceResult, error: creditError } = await supabaseAdmin.rpc(
-      'consume_credits_v3',
-      {
-        p_user_id: userId,
-        p_amount: amount,
-        p_job_id: jobId,
-        p_description: `Image processing via ${provider} (${amount} credits)`,
+    const description = `Image processing via ${provider} (${amount} credits)`;
+    const authority =
+      provider === 'bg-removal'
+        ? configuredCreditAuthority<ISynchronousCreditAuthority>('BG_REMOVAL_WRITES_ON_DO')
+            ?.authority
+        : undefined;
+    let result: ICreditDeductionBalances;
+    try {
+      if (authority) {
+        result = await authority.consumeCredits(userId, amount, jobId, description);
+      } else {
+        const { data, error } = await supabaseAdmin.rpc('consume_credits_v3', {
+          p_user_id: userId,
+          p_amount: amount,
+          p_job_id: jobId,
+          p_description: description,
+        });
+        if (error) throw new Error(error.message);
+        result = data?.[0] ?? {};
       }
-    );
-
-    if (creditError) {
-      if (creditError.message?.includes('Insufficient credits')) {
-        await this.queueInsufficientCreditAlert(userId, amount);
-        throw new InsufficientCreditsError(
-          creditError.message,
-          this.getAvailableCreditsFromError(creditError.message)
-        );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes('Insufficient credits')) {
+        const available = this.getAvailableCreditsFromError(message);
+        await this.queueInsufficientCreditAlert(userId, amount, authority ? available : undefined);
+        throw new InsufficientCreditsError(message, available);
       }
-      throw new Error(`Failed to deduct credits: ${creditError.message}`);
+      throw new Error(`Failed to deduct credits: ${message}`);
     }
 
-    // Extract total balance from result (returns array with single row)
-    const result = balanceResult?.[0] ?? {};
     const newBalance = result.new_total_balance ?? 0;
     const subscriptionAmount = result.consumed_subscription ?? amount;
     const purchasedAmount = result.consumed_purchased ?? 0;
@@ -356,18 +378,21 @@ export class CreditManager {
 
   private async queueInsufficientCreditAlert(
     userId: string,
-    requiredCredits: number
+    requiredCredits: number,
+    creditsRemaining?: number
   ): Promise<void> {
     try {
-      const { data } = await supabaseAdmin
-        .from('profiles')
-        .select('credits_balance, subscription_credits_balance, purchased_credits_balance')
-        .eq('id', userId)
-        .maybeSingle();
-      const creditsRemaining =
-        Number(data?.credits_balance ?? 0) +
-        Number(data?.subscription_credits_balance ?? 0) +
-        Number(data?.purchased_credits_balance ?? 0);
+      if (creditsRemaining === undefined) {
+        const { data } = await supabaseAdmin
+          .from('profiles')
+          .select('credits_balance, subscription_credits_balance, purchased_credits_balance')
+          .eq('id', userId)
+          .maybeSingle();
+        creditsRemaining =
+          Number(data?.credits_balance ?? 0) +
+          Number(data?.subscription_credits_balance ?? 0) +
+          Number(data?.purchased_credits_balance ?? 0);
+      }
       await getEmailLifecycleService().queueLowCreditAlert({
         userId,
         creditsRemaining,

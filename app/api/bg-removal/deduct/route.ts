@@ -1,4 +1,5 @@
 import { isAccountSetupPending, isFreeleaderBlocked } from '@/lib/anti-freeloader/check-freeloader';
+import { readConfiguredUpscaleAccount } from '@server/cloudflare/upscale-account';
 import { createLogger } from '@server/monitoring/logger';
 import { upscaleRateLimit } from '@server/rateLimit';
 import { ensureAntiFreeloaderProfile } from '@server/services/anti-freeloader.service';
@@ -37,11 +38,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Read the durable grant decision first so a concurrent setup commit cannot
     // pair a stale zero-credit profile with a newly-created decision.
-    const { data: grantDecision, error: grantDecisionError } = await supabaseAdmin
-      .from('free_credit_grants')
-      .select('user_id')
-      .eq('user_id', userId)
-      .maybeSingle();
+    const cloudflareAccount = await readConfiguredUpscaleAccount(userId);
+    const { data: grantDecision, error: grantDecisionError } =
+      cloudflareAccount?.grant ??
+      (await supabaseAdmin
+        .from('free_credit_grants')
+        .select('user_id')
+        .eq('user_id', userId)
+        .maybeSingle());
 
     if (grantDecisionError) {
       const { body, status } = createErrorResponse(
@@ -53,13 +57,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     // Block flagged freeloaders before any credit-consuming work.
-    const { data: rawProfile, error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .select(
-        'is_flagged_freeloader, subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance, region_tier, signup_country, created_at'
-      )
-      .eq('id', userId)
-      .single();
+    const { data: rawProfile, error: profileError } =
+      cloudflareAccount?.profile ??
+      (await supabaseAdmin
+        .from('profiles')
+        .select(
+          'is_flagged_freeloader, subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance, region_tier, signup_country, created_at'
+        )
+        .eq('id', userId)
+        .single());
 
     if (profileError) {
       const { body, status } = createErrorResponse(

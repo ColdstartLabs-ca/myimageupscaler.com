@@ -292,6 +292,7 @@ export default {
           '/api/upscale/output',
           '/api/upscale/failure-observation',
           '/api/credit-estimate',
+          '/api/bg-removal/deduct',
         ].includes(path) &&
         request.method === 'POST'
       ) {

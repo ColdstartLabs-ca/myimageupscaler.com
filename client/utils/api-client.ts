@@ -659,13 +659,13 @@ export const processImage = async (
     if (config.qualityTier === 'bg-removal') {
       // Pre-deduct credit before processing
       const accessToken = await getAccessToken();
-      if (!accessToken) {
+      if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
         throw new Error('Authentication required for background removal');
       }
 
       const deductRes = await fetch('/api/bg-removal/deduct', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}` },
+        ...(accessToken && { headers: { Authorization: `Bearer ${accessToken}` } }),
       });
 
       if (!deductRes.ok) {

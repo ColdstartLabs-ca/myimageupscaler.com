@@ -73,6 +73,7 @@ export async function verifyApiAuth(
         '/api/gallery',
         '/api/credit-estimate',
         '/api/users/setup',
+        '/api/bg-removal/deduct',
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname));
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
