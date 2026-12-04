@@ -82,6 +82,12 @@
       "database_name": "miu-exit-app-staging-20261204",
       "database_id": "68488efa-6131-4933-8139-fe1cda8524b7",
       "migrations_dir": "../../../d1/migrations"
+    },
+    {
+      "binding": "CUTOVER_INBOX",
+      "database_name": "miu-exit-inbox-staging-20261204",
+      "database_id": "49516a3b-0879-4e8a-8965-13b47b80aa5d",
+      "migrations_dir": "../../../d1/inbox-migrations"
     }
   ]
 }

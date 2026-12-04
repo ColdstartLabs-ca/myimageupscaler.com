@@ -79,9 +79,25 @@ test('credit grants preserve source references, pool balances and durable projec
       call('addSubscriptionCredits', id, 2147483647, 'in_overflow', null),
       /constraint/i
     );
+    const historical = { userId: id, amount: 7, reference: 'pi_historical' };
+    await call('importPurchaseReferences', [historical]);
+    await call('importPurchaseReferences', [historical]);
+    assert.equal(await call('addPurchasedCredits', id, 7, historical.reference), 24);
+    await assert.rejects(
+      call('importPurchaseReferences', [{ ...historical, amount: 8 }]),
+      /different/
+    );
     assert.equal(await call('addPurchasedCredits', id, 40, 'in_fixture', 'Credit pack'), 64);
-    assert.equal(await call('addPurchasedCredits', id, 40, 'in_fixture', 'Credit pack'), 104);
-    await assert.rejects(call('addPurchasedCredits', id, 2147483647), /constraint/i);
+    const purchases = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        call('addPurchasedCredits', id, 40, 'in_fixture', 'Credit pack')
+      )
+    );
+    assert.ok(purchases.every(balance => balance === 64));
+    await assert.rejects(call('addPurchasedCredits', id, 8, 'in_fixture'), /different/);
+    await assert.rejects(call('addPurchasedCredits', other, 40, 'in_fixture'), /different/);
+    await assert.rejects(call('addPurchasedCredits', id, 2147483647, 'in_overflow'), /constraint/i);
+    await assert.rejects(call('addPurchasedCredits', id, 1), /reference/);
 
     await sink
       .prepare(
@@ -102,7 +118,7 @@ test('credit grants preserve source references, pool balances and durable projec
         'SELECT id, user_id, amount, type, reference_id, description FROM credit_transactions ORDER BY amount DESC'
       )
       .all();
-    assert.equal(new Set(results.map(result => result.id)).size, 4);
+    assert.equal(new Set(results.map(result => result.id)).size, 3);
     assert.deepEqual(
       results.map(({ id: _id, ...record }) => record),
       [
@@ -112,13 +128,6 @@ test('credit grants preserve source references, pool balances and durable projec
           type: 'subscription',
           reference_id: 'in_fixture',
           description: 'Subscription renewal',
-        },
-        {
-          user_id: id,
-          amount: 40,
-          type: 'purchase',
-          reference_id: 'in_fixture',
-          description: 'Credit pack',
         },
         {
           user_id: id,
@@ -141,7 +150,7 @@ test('credit grants preserve source references, pool balances and durable projec
         .prepare('SELECT subscription, purchased FROM credit_balance_projection WHERE user_id = ?')
         .bind(id)
         .first(),
-      { subscription: 105, purchased: 104 }
+      { subscription: 105, purchased: 64 }
     );
   } finally {
     await runtime.dispose();

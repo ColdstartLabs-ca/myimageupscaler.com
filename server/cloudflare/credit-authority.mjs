@@ -28,6 +28,13 @@ const schema = `
   CREATE TABLE IF NOT EXISTS subscription_grant_history (
     reference_id TEXT PRIMARY KEY NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS purchase_grant_history (
+    reference_id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    amount INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS purchase_grant_reference
+    ON credit_ledger(reference_id) WHERE type = 'purchase' AND reference_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pending_credit_ledger ON credit_ledger(seq) WHERE projected = 0;
 `;
 
@@ -85,8 +92,58 @@ export class CreditAuthority extends DurableObject {
     return this.#grant('subscription', userId, amount, reference, description);
   }
 
+  importPurchaseReferences(purchases) {
+    if (
+      !Array.isArray(purchases) ||
+      purchases.length > 128 ||
+      purchases.some(
+        purchase =>
+          !purchase ||
+          !validUserId(purchase.userId) ||
+          !Number.isInteger(purchase.amount) ||
+          purchase.amount <= 0 ||
+          purchase.amount > maxCredits ||
+          typeof purchase.reference !== 'string' ||
+          !purchase.reference.trim()
+      )
+    ) {
+      throw new Error('Invalid historical purchases');
+    }
+    this.storage.transactionSync(() => {
+      for (const { userId, amount, reference } of purchases) {
+        if (this.#purchaseRecorded(userId, amount, reference)) continue;
+        this.storage.sql.exec(
+          'INSERT INTO purchase_grant_history VALUES (?, ?, ?)',
+          reference,
+          userId,
+          amount
+        );
+      }
+    });
+  }
+
   addPurchasedCredits(userId, amount, reference = null, description = null) {
+    if (typeof reference !== 'string' || !reference.trim()) {
+      throw new Error('A payment reference is required');
+    }
     return this.#grant('purchase', userId, amount, reference, description);
+  }
+
+  #purchaseRecorded(userId, amount, reference) {
+    const sql = this.storage.sql;
+    const [previous] = sql
+      .exec(
+        `SELECT user_id, amount FROM purchase_grant_history WHERE reference_id = ?
+         UNION ALL SELECT user_id, amount FROM credit_ledger
+           WHERE type = 'purchase' AND reference_id = ? LIMIT 1`,
+        reference,
+        reference
+      )
+      .toArray();
+    if (previous && (previous.user_id !== userId || previous.amount !== amount)) {
+      throw new Error('Payment reference belongs to a different purchase');
+    }
+    return Boolean(previous);
   }
 
   async #grant(type, userId, amount, reference, description) {
@@ -124,6 +181,9 @@ export class CreditAuthority extends DurableObject {
           .toArray().length
       )
         return account.subscription;
+      if (type === 'purchase' && this.#purchaseRecorded(userId, amount, reference)) {
+        return account.purchased;
+      }
 
       const pool = type === 'subscription' ? 'subscription' : 'purchased';
       account[pool] += amount;

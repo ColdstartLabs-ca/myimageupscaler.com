@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+
+const [
+  operatorFile,
+  signingFile,
+  origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev',
+] = process.argv.slice(2);
+const operator = (await readFile(operatorFile, 'utf8')).trim();
+const secret = (await readFile(signingFile, 'utf8')).trim();
+const request = (path, headers, body) =>
+  fetch(origin + path, { method: 'POST', headers, body, signal: AbortSignal.timeout(25_000) });
+
+const forbidden = await request('/__preview/fence');
+assert.equal(forbidden.status, 401);
+const fence = await request('/__preview/fence', { authorization: 'Bearer ' + operator });
+assert.equal(fence.status, 200);
+const { fenced, epoch } = await fence.json();
+assert.equal(fenced, true);
+
+const now = Math.floor(Date.now() / 1000);
+const event = {
+  id: 'evt_preview_' + randomUUID(),
+  object: 'event',
+  type: 'checkout.session.completed',
+  created: now,
+  livemode: false,
+  data: { object: { id: 'cs_test_preview_' + randomUUID(), payment_status: 'paid' } },
+};
+const payload = JSON.stringify(event);
+const digest = createHmac('sha256', secret)
+  .update(now + '.' + payload)
+  .digest('hex');
+const signature = 't=' + now + ',v1=' + digest;
+const send = body =>
+  request(
+    '/api/webhooks/stripe',
+    { 'stripe-signature': signature, 'content-type': 'application/json' },
+    body
+  );
+
+const altered = await send(payload.replace(event.id, event.id + '_altered'));
+assert.equal(altered.status, 400);
+const deliveries = await Promise.all(Array.from({ length: 8 }, () => send(payload)));
+for (const delivery of deliveries) {
+  assert.equal(delivery.status, 200, await delivery.clone().text());
+  assert.deepEqual(await delivery.json(), { received: true, queued: true });
+}
+console.log(
+  JSON.stringify({ event, epoch, deliveries: deliveries.length, rejectedAlteredBody: true })
+);

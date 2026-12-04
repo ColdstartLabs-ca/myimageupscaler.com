@@ -51,7 +51,9 @@ try {
   const reader = await database.connect();
   try {
     await replication.connect();
-    const { rows: [slot] } = await replication.query(
+    const {
+      rows: [slot],
+    } = await replication.query(
       "CREATE_REPLICATION_SLOT miu_receipt_fixture LOGICAL wal2json (SNAPSHOT 'export')"
     );
     assert.match(slot.snapshot_name, /^[0-9A-F-]+$/i);

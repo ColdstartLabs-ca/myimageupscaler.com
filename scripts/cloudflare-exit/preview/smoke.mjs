@@ -34,7 +34,9 @@ assert.equal(homepage.status, 200);
 assert.equal(homepage.headers.get('x-robots-tag'), 'noindex, nofollow');
 assert.equal(unauthorized.status, 401);
 assert.equal(ownAccount.status, 200);
-assert.equal((await ownAccount.json()).userId, owner.user.id);
+const own = await ownAccount.json();
+assert.equal(own.userId, owner.user.id);
+assert.equal(own.profile.subscription_credits_balance + own.profile.purchased_credits_balance, 65);
 assert.equal(forged.status, 200);
 assert.equal((await forged.json()).userId, owner.user.id);
 assert.equal(ownImage.status, 200);
@@ -56,7 +58,7 @@ try {
   });
   page.on('pageerror', error => errors.push(error.message));
 
-  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  await page.goto(origin);
   await page
     .getByRole('button', { name: /^sign in$/i })
     .filter({ visible: true })
@@ -69,9 +71,9 @@ try {
     response => new URL(response.url()).pathname === '/api/me' && response.status() === 200
   );
   await dialog.getByRole('button', { name: /^sign in$/i }).click();
-  const { profile } = await (await accountRead).json();
-  assert.equal(profile.subscription_credits_balance + profile.purchased_credits_balance, 65);
+  await accountRead;
   await page.waitForURL('**/dashboard');
+  await page.getByText('65', { exact: true }).first().waitFor({ state: 'visible' });
   assert.deepEqual(directReads, []);
   assert.deepEqual(errors, []);
   console.log('Preview browser sign-in, account isolation and R2 object bytes passed.');

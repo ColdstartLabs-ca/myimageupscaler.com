@@ -41,6 +41,19 @@ export default {
         response = await serveFixture(request, env);
       } else if (path === '/__preview/credit-authority' && request.method === 'POST') {
         response = await creditAuthorityProbe(request, env);
+      } else if (path === '/__preview/fence' && request.method === 'POST') {
+        if (isPreviewOperator(request, env)) {
+          const control = env.CUTOVER_CONTROL.getByName('application');
+          const { epoch } = await control.status();
+          response = Response.json(await control.fence(epoch));
+        } else {
+          response = new Response(null, { status: 401 });
+        }
+      } else if (path === '/api/webhooks/stripe' && request.method === 'POST') {
+        const control = env.CUTOVER_CONTROL.getByName('application');
+        response = (await control.status()).fenced
+          ? await application.fetch(request, env, ctx)
+          : new Response(null, { status: 503 });
       } else if (path === '/api/users/setup' && request.method === 'POST') {
         const user = await serveFixture(
           new Request(new URL(fixturePrefix + '/auth/v1/user', request.url), {
@@ -69,11 +82,15 @@ export default {
   },
 };
 
+function isPreviewOperator(request, env) {
+  return (
+    env.PREVIEW_OPERATOR_TOKEN &&
+    request.headers.get('authorization') === 'Bearer ' + env.PREVIEW_OPERATOR_TOKEN
+  );
+}
+
 async function creditAuthorityProbe(request, env) {
-  if (
-    !env.PREVIEW_OPERATOR_TOKEN ||
-    request.headers.get('authorization') !== 'Bearer ' + env.PREVIEW_OPERATOR_TOKEN
-  ) {
+  if (!isPreviewOperator(request, env)) {
     return new Response(null, { status: 401 });
   }
   const body = await request.json();
@@ -81,6 +98,7 @@ async function creditAuthorityProbe(request, env) {
     ![
       'importBalances',
       'importSubscriptionReferences',
+      'importPurchaseReferences',
       'addSubscriptionCredits',
       'addPurchasedCredits',
       'flush',
