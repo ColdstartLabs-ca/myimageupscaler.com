@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import application from '../../../worker.mjs';
 import { handleTailEvents } from '../../../workers/upscale-refund-tail/index.ts';
 import { CutoverWebhookInbox } from '../../../server/cloudflare/cutover-webhook-inbox.mjs';
+import { operateCutover } from '../../../server/cloudflare/cutover-operator.mjs';
 import {
   applyAccountBatch,
   applyFinanceBatch,
@@ -1457,7 +1458,7 @@ function isPreviewOperator(request, env) {
 }
 
 async function rollbackDrill(request, env) {
-  const { id, scenario, step, leaseId, proof: suppliedProof } = await request.json();
+  const { id, scenario, step, leaseId, epoch, proof: suppliedProof } = await request.json();
   if (
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? '') ||
     !['pre-write', 'confirmed', 'ambiguous'].includes(scenario) ||
@@ -1496,18 +1497,8 @@ async function rollbackDrill(request, env) {
       await inbox.enqueue(event, 2);
       return Response.json(await control.status());
     }
-    if (step === 'reopen') {
-      return Response.json(await control.activate('supabase', 2, 'Synthetic preview reopen'));
-    }
-    if (step === 'recover-forward') {
-      if (typeof suppliedProof !== 'string' || !suppliedProof.trim() || suppliedProof.length > 200)
-        throw new Error('Recovery proof is required');
-      // The operator verified the uncertain write, so it settles as committed before reopening.
-      if ((await control.status()).unsettled > 0)
-        await control.finishWrite(id, 'committed', suppliedProof);
-      return Response.json(
-        await control.activate('cloudflare', 2, 'Recovered forward: ' + suppliedProof)
-      );
+    if (['reopen', 'recover-forward'].includes(step)) {
+      return Response.json(await operateCutover(control, { step, epoch, proof: suppliedProof }));
     }
     if (['replay', 'claim-postgres', 'confirm-postgres'].includes(step)) {
       const state = await control.status();
@@ -1564,8 +1555,7 @@ async function rollbackDrill(request, env) {
         throw new Error('Rollback inbox delivery is incomplete');
       return Response.json({ eventId: event.id, receivedEpoch: 2, proof });
     }
-    const decision = await control.beginRollback(2);
-    return Response.json({ decision, state: await control.status() });
+    return Response.json(await operateCutover(control, { step: 'begin', epoch }));
   } catch (error) {
     return Response.json({ error: error.message }, { status: 409 });
   }

@@ -3,10 +3,14 @@ import handler from './.open-next/worker.js';
 export * from './.open-next/worker.js';
 export { CreditAuthority } from './server/cloudflare/credit-authority.mjs';
 export { CutoverControl } from './server/cloudflare/cutover-control.mjs';
+import { handleCutoverOperator } from './server/cloudflare/cutover-operator.mjs';
 import { gateApplicationWrite } from './server/cloudflare/cutover-request-gate.mjs';
 
 export default {
   async fetch(request, env, ctx) {
+    // Outside the request gate on purpose: the operator must act while writes are fenced.
+    if (new URL(request.url).pathname === '/__operator/cutover')
+      return handleCutoverOperator(request, env);
     const response = await gateApplicationWrite(request, env, ctx, (...args) =>
       handler.fetch(...args)
     );
