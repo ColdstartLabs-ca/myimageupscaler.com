@@ -73,6 +73,85 @@ const tables = {
       retention_claimed_at: timestamp.nullable(),
     },
   },
+  credit_transactions: {
+    cursorType: 'uuid',
+    partialUpdates: true,
+    shape: {
+      id: uuid,
+      user_id: uuid,
+      amount: integer,
+      type: z.enum([
+        'purchase',
+        'subscription',
+        'usage',
+        'refund',
+        'bonus',
+        'plan_upgrade',
+        'plan_downgrade',
+        'trial',
+        'expiration',
+        'clawback',
+      ]),
+      reference_id: text.nullable(),
+      description: text.nullable(),
+      created_at: timestamp,
+    },
+  },
+  processing_credit_reservations: {
+    cursorType: 'uuid',
+    key: 'job_id',
+    partialUpdates: true,
+    shape: {
+      job_id: uuid,
+      user_id: uuid,
+      usage_transaction_id: uuid,
+      refund_transaction_id: uuid.nullable(),
+      amount: integer.positive(),
+      consumed_subscription: integer.nonnegative(),
+      consumed_purchased: integer.nonnegative(),
+      status: z.enum(['processing', 'completed', 'refunded', 'quarantined']),
+      output_url: text.nullable(),
+      output_mime_type: text.nullable(),
+      output_expires_at: timestamp.nullable(),
+      failure_reason: text.nullable(),
+      created_at: timestamp,
+      completed_at: timestamp.nullable(),
+      refunded_at: timestamp.nullable(),
+      updated_at: timestamp,
+      execution_mode: z.literal('replicate_async_v1').nullable(),
+      request_fingerprint: text.nullable(),
+      input_storage_path: text.nullable(),
+      resolved_provider: text.nullable(),
+      resolved_model: text.nullable(),
+      quality_tier: text.nullable(),
+      result_context: jsonObject.nullable(),
+      attempt_id: uuid.nullable(),
+      attempt_started_at: timestamp.nullable(),
+      provider_phase: text.nullable(),
+      next_observation_at: timestamp.nullable(),
+      execution_deadline_at: timestamp.nullable(),
+      batch_window_start: timestamp.nullable(),
+      async_delivery_token: text.nullable(),
+      delivery_token_hash: text.nullable(),
+      provider_prediction_id: text.nullable(),
+      provider_completed_at: timestamp.nullable(),
+      delivery_deadline_at: timestamp.nullable(),
+      output_staged_at: timestamp.nullable(),
+      terminal_at: timestamp.nullable(),
+      failure_code: text.nullable(),
+      batch_slot_released_at: timestamp.nullable(),
+      provider_health_recorded_at: timestamp.nullable(),
+      delivery_attempted_at: timestamp.nullable(),
+      acknowledged_at: timestamp.nullable(),
+      recovery_count: z.number().int().min(0).max(1),
+      recovery_state: z.enum(['queued', 'submitting']).nullable(),
+      attempt_history: jsonArray,
+      terminal_effects_claimed_at: timestamp.nullable(),
+      observation_lease_expires_at: timestamp.nullable(),
+      hard_worker_outcome: text.nullable(),
+      hard_worker_observed_at: timestamp.nullable(),
+    },
+  },
   processing_jobs: {
     cursorType: 'uuid',
     shape: {
@@ -672,14 +751,29 @@ export function decodeAccountTransaction(transaction) {
 }
 
 export function applyAccountBatch(db, batch) {
-  return applyPostgresBatch(db, replicationSource, batch, (database, change, previous) => {
+  return applySnapshotBatch(db, replicationSource, batch);
+}
+
+export function applyFinanceBatch(db, batch) {
+  if (
+    !Array.isArray(batch.changes) ||
+    batch.changes.some(
+      change => !['credit_transactions', 'processing_credit_reservations'].includes(change.table)
+    )
+  )
+    throw new Error('Unexpected financial replication table');
+  return applySnapshotBatch(db, 'public.credit_state', batch);
+}
+
+function applySnapshotBatch(db, source, batch) {
+  return applyPostgresBatch(db, source, batch, (database, change, previous) => {
     const { table } = change;
     if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
     const { shape, key = 'id', partialUpdates } = tables[table];
     if (change.kind === 'delete') {
       return database
         .prepare(`DELETE FROM ${table} WHERE ${key} = ? AND ${atCheckpoint}`)
-        .bind(shape[key].parse(change.id), replicationSource, previous);
+        .bind(shape[key].parse(change.id), source, previous);
     }
     const patch = partialUpdates && change.kind === 'patch';
     if (!patch && change.kind !== 'upsert') {
@@ -709,7 +803,7 @@ export function applyAccountBatch(db, batch) {
       )
       .bind(
         ...columns.map(column => (useExisting(column) ? row[key] : row[column])),
-        replicationSource,
+        source,
         previous
       );
   });

@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import application from '../../../worker.mjs';
 import { CutoverWebhookInbox } from '../../../server/cloudflare/cutover-webhook-inbox.mjs';
-import { applyAccountBatch, importAccountSnapshotPage } from '../account-snapshot.mjs';
+import {
+  applyAccountBatch,
+  applyFinanceBatch,
+  importAccountSnapshotPage,
+} from '../account-snapshot.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
 import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
@@ -1021,12 +1025,17 @@ export default {
             response = Response.json({ error: error.message }, { status: 409 });
           }
         }
-      } else if (path === '/__preview/account-deltas' && request.method === 'POST') {
+      } else if (
+        (path === '/__preview/account-deltas' || path === '/__preview/credit-deltas') &&
+        request.method === 'POST'
+      ) {
         if (!isPreviewOperator(request, env)) {
           response = new Response(null, { status: 401 });
         } else {
           try {
-            const result = await applyAccountBatch(env.APP_DB, await request.json());
+            const apply =
+              path === '/__preview/credit-deltas' ? applyFinanceBatch : applyAccountBatch;
+            const result = await apply(env.APP_DB, await request.json());
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
