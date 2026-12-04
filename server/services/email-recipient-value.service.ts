@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getPricingRegion, type PricingRegion } from '@shared/config/pricing-regions';
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import { readLifecycleRecipientSignals } from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferencesForUsers } from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
@@ -547,7 +551,9 @@ function isActiveClaim(row: IQueueCandidate, now: Date): boolean {
   );
 }
 
-function hasDeliverabilityFailure(logs: readonly IEmailLogSignal[]): boolean {
+function hasDeliverabilityFailure(
+  logs: readonly Pick<IEmailLogSignal, 'provider_response'>[]
+): boolean {
   return logs.some(log => {
     const response = JSON.stringify(log.provider_response ?? {}).toLowerCase();
     return (
@@ -580,6 +586,44 @@ async function getRows<T>(
   const { data, error } = await query;
   if (error) throw new Error(error.message);
   return (data ?? []) as T[];
+}
+
+export async function classifyD1LifecycleRecipient(
+  database: IAccountDatabase,
+  userId: string,
+  campaign: ICampaignSignal,
+  scheduledFor: Date,
+  now: Date
+): Promise<IRecipientValueClassification> {
+  const signals = await readLifecycleRecipientSignals(database, userId, now);
+  const customer = signals?.customer;
+  const suppressedReason =
+    customer && campaign.preference_key && customer[campaign.preference_key] === 0
+      ? 'suppressed_preference'
+      : hasDeliverabilityFailure(signals?.failures ?? [])
+        ? 'suppressed_email_status'
+        : null;
+  return classifyRecipient({
+    emailType: campaign.email_type,
+    campaignKey: campaign.key,
+    campaignPriority: ensurePriority(campaign.priority),
+    campaignSortPriority: campaign.sort_priority,
+    priorPackPurchase: customer?.prior_pack_purchase === 1,
+    priorSubscriptionTransaction: customer?.prior_subscription_transaction === 1,
+    subscriptionStatus: customer?.subscription_status,
+    recentIntents: signals?.intents.map(intent => ({
+      audienceKey: intent.audience_key,
+      status: intent.status,
+      lastSeenAt: intent.last_seen_at,
+    })),
+    creditsConsumed: customer?.credits_consumed,
+    emailEngagedWithin90Days: customer?.email_engaged === 1,
+    country: customer?.signup_country,
+    createdAt: now,
+    scheduledFor,
+    suppressedReason,
+    now,
+  });
 }
 
 export class EmailRecipientValueService {

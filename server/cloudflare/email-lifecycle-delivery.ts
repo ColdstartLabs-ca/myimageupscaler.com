@@ -399,6 +399,7 @@ export async function readLifecycleSuppressionHistory(
   timestamps: { cooldown: string; sevenDays: string; seventyTwoHours: string; ninetyDays: string }
 ): Promise<{
   same_campaign: number;
+  pending_campaign: number;
   all_marketing: number;
   revenue_recent: number;
   revenue_total: number;
@@ -409,6 +410,9 @@ export async function readLifecycleSuppressionHistory(
     database
       .prepare(
         `SELECT count(*) FILTER (WHERE q.campaign_key = ?1 AND julianday(q.created_at) >= julianday(?2)) AS same_campaign,
+         EXISTS (SELECT 1 FROM email_lifecycle_queue pending
+                 WHERE pending.user_id = ?5 AND pending.campaign_key = ?1 AND pending.status = 'pending'
+                   AND (?6 IS NULL OR pending.id <> ?6)) AS pending_campaign,
          count(*) FILTER (WHERE c.email_type = 'marketing' AND julianday(q.created_at) >= julianday(?3)) AS all_marketing,
          count(*) FILTER (WHERE c.email_type = 'marketing' AND c.priority = 'revenue_critical'
            AND julianday(q.created_at) >= julianday(?4)) AS revenue_recent,
@@ -439,6 +443,7 @@ export async function readLifecycleSuppressionHistory(
   const counts = history.results[0] as Record<string, number>;
   return {
     same_campaign: counts.same_campaign,
+    pending_campaign: counts.pending_campaign,
     all_marketing: counts.all_marketing,
     revenue_recent: counts.revenue_recent,
     revenue_total: counts.revenue_total,
@@ -447,4 +452,176 @@ export async function readLifecycleSuppressionHistory(
       row.provider_response === null ? null : JSON.parse(row.provider_response)
     ),
   };
+}
+
+interface ILifecycleRecipientSignals {
+  customer: {
+    signup_country: string | null;
+    subscription_status: string | null;
+    marketing_emails: number | null;
+    product_updates: number | null;
+    low_credit_alerts: number | null;
+    prior_pack_purchase: number;
+    prior_subscription_transaction: number;
+    credits_consumed: number;
+    email_engaged: number;
+  };
+  intents: Array<{ audience_key: string; status: string; last_seen_at: string }>;
+  failures: Array<{ provider_response: string | null }>;
+}
+
+export async function readLifecycleRecipientSignals(
+  database: IAccountDatabase,
+  userId: string,
+  now: Date
+): Promise<ILifecycleRecipientSignals | null> {
+  const cutoff = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+  const [customers, intents, failures] = await database.batch([
+    database
+      .prepare(
+        `WITH charges AS (
+           SELECT COALESCE(max(type = 'purchase'), 0) AS prior_pack_purchase,
+             COALESCE(max(type = 'subscription'), 0) AS prior_subscription_transaction,
+             COALESCE(sum(-amount) FILTER (WHERE type = 'usage' AND amount < 0), 0) AS credits_consumed
+           FROM credit_transactions WHERE user_id = ?1
+         )
+         SELECT u.signup_country, u.subscription_status, p.marketing_emails, p.product_updates,
+           p.low_credit_alerts, charges.*, EXISTS (
+             SELECT 1 FROM email_lifecycle_events WHERE user_id = ?1
+               AND event_type IN ('clicked', 'returned') AND occurred_at >= ?2
+           ) AS email_engaged
+         FROM profiles u CROSS JOIN charges LEFT JOIN email_preferences p ON p.user_id = u.id
+         WHERE u.id = ?1`
+      )
+      .bind(userId, cutoff(90)),
+    database
+      .prepare(
+        `SELECT audience_key, status, last_seen_at FROM revenue_recovery_intents
+         WHERE user_id = ? AND status IN ('active', 'queued') AND last_seen_at >= ?
+         ORDER BY last_seen_at DESC LIMIT 100`
+      )
+      .bind(userId, cutoff(14)),
+    database
+      .prepare(
+        `SELECT provider_response FROM email_logs WHERE user_id = ? AND status = 'failed' AND sent_at >= ?
+         ORDER BY sent_at DESC LIMIT 100`
+      )
+      .bind(userId, cutoff(90)),
+  ]);
+  const customer = customers.results[0] as ILifecycleRecipientSignals['customer'] | undefined;
+  if (!customer) return null;
+  return {
+    customer,
+    intents: intents.results as ILifecycleRecipientSignals['intents'],
+    failures: failures.results as ILifecycleRecipientSignals['failures'],
+  };
+}
+
+interface ILifecycleEnqueueInput {
+  userId: string;
+  recipient: string;
+  campaign: string;
+  scheduledFor: Date;
+  templateData: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  subscriptionId?: string;
+  reason: string | null;
+  classification: {
+    score: number;
+    band: string;
+    decision: string;
+    reasons: readonly string[];
+    policyVersion: string;
+  } | null;
+}
+
+interface ILifecycleEnqueueRow {
+  id: string;
+  status: 'pending' | 'skipped';
+  reason: string | null;
+}
+
+export async function enqueueLifecycleDelivery(
+  database: IAccountDatabase,
+  input: ILifecycleEnqueueInput,
+  now: Date
+): Promise<(ILifecycleEnqueueRow & { created: boolean }) | null> {
+  const id = crypto.randomUUID();
+  const timestamp = now.toISOString();
+  const classification = input.classification;
+  const decision = `WITH decision AS (
+    SELECT CASE WHEN c.email_type = 'marketing' AND (
+      p.marketing_emails = 0 OR (CASE c.preference_key
+        WHEN 'product_updates' THEN p.product_updates
+        WHEN 'low_credit_alerts' THEN p.low_credit_alerts
+      END) = 0
+    ) THEN 'suppressed_preference' ELSE ?3 END AS reason
+    FROM email_lifecycle_campaigns c
+    JOIN "user" u ON u.id = ?2 AND u.email = ?5 AND u.emailVerified = 1
+    LEFT JOIN email_preferences p ON p.user_id = u.id
+    WHERE c.key = ?1 AND c.enabled = 1
+  )`;
+  const existing = `SELECT q.id, q.status, q.reason FROM email_lifecycle_queue q CROSS JOIN decision d
+    WHERE q.user_id = ?2 AND q.campaign_key = ?1 AND (
+      (d.reason IS NULL AND q.status = 'pending') OR
+      (d.reason IS NOT NULL AND q.status = 'skipped' AND q.reason = d.reason
+       AND julianday(q.created_at) >= julianday(?4, '-1 day'))
+    )`;
+  const [inserted, , previous] = await database.batch([
+    database
+      .prepare(
+        decision +
+          ` INSERT INTO email_lifecycle_queue (
+            id, campaign_key, user_id, recipient_email, status, reason, scheduled_for, created_at,
+            updated_at, template_data, metadata, subscription_id, recipient_value_score,
+            recipient_value_band, recipient_value_decision, recipient_value_reasons,
+            recipient_value_policy_version, recipient_value_classified_at
+          )
+          SELECT ?6, ?1, ?2, ?5, CASE WHEN d.reason IS NULL THEN 'pending' ELSE 'skipped' END,
+            d.reason, ?7, ?4, ?4, ?8, ?9, ?10, CASE WHEN d.reason IS NULL THEN ?11 END,
+            CASE WHEN d.reason IS NULL THEN ?12 END, CASE WHEN d.reason IS NULL THEN ?13 END,
+            CASE WHEN d.reason IS NULL THEN ?14 ELSE '[]' END, CASE WHEN d.reason IS NULL THEN ?15 END,
+            CASE WHEN d.reason IS NULL AND ?15 IS NOT NULL THEN ?4 END
+          FROM decision d WHERE NOT EXISTS (${existing})
+          ON CONFLICT(user_id, campaign_key) WHERE status = 'pending' DO NOTHING
+          RETURNING id, status, reason`
+      )
+      .bind(
+        input.campaign,
+        input.userId,
+        input.reason,
+        timestamp,
+        input.recipient,
+        id,
+        input.scheduledFor.toISOString(),
+        JSON.stringify(input.templateData),
+        JSON.stringify(input.metadata),
+        input.subscriptionId ?? null,
+        classification?.score ?? null,
+        classification?.band ?? null,
+        classification?.decision ?? null,
+        JSON.stringify(classification?.reasons ?? []),
+        classification?.policyVersion ?? null
+      ),
+    database
+      .prepare(
+        `INSERT INTO email_lifecycle_events (id, queue_id, user_id, event_type, campaign_key, metadata, occurred_at)
+         SELECT ?, id, user_id,
+           CASE WHEN status = 'pending' THEN 'queued'
+                WHEN reason = 'suppressed_preference' THEN 'suppressed_preference'
+                ELSE 'suppressed_frequency_cap' END,
+           campaign_key,
+           CASE WHEN status = 'pending' THEN json_object('scheduledFor', scheduled_for)
+                ELSE json_object('reason', reason) END, ?
+         FROM email_lifecycle_queue WHERE id = ?`
+      )
+      .bind(crypto.randomUUID(), timestamp, id),
+    database
+      .prepare(decision + ' ' + existing + ' ORDER BY q.created_at DESC, q.id DESC LIMIT 1')
+      .bind(input.campaign, input.userId, input.reason, timestamp, input.recipient),
+  ]);
+  const created = inserted.results[0] as ILifecycleEnqueueRow | undefined;
+  if (created) return { ...created, created: true };
+  const duplicate = previous.results[0] as ILifecycleEnqueueRow | undefined;
+  return duplicate ? { ...duplicate, created: false } : null;
 }
