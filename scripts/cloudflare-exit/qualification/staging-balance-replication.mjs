@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { decodeCreditBalanceTransaction } from '../credit-balance-replication.mjs';
-import { startPostgresControl } from './postgres-control.ts';
+import * as postgres from './postgres-control.ts';
 
 const [schemaArchive, operatorFile] = process.argv.slice(2);
 assert(schemaArchive, 'Pass a verified pg_dump archive for a disposable schema-only restore');
@@ -15,6 +15,7 @@ const operator = operatorFile && (await readFile(operatorFile, 'utf8')).trim();
 const preview =
   'https://miu-supabase-exit-preview.jfurtado141.workers.dev/__preview/credit-balances';
 const run = promisify(execFile);
+const { startPostgresControl } = postgres.default ?? postgres;
 const fixture = await startPostgresControl(schemaArchive, true);
 const { database } = fixture;
 const [firstUser, removedUser, laterUser] = [randomUUID(), randomUUID(), randomUUID()];

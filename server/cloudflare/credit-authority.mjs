@@ -136,6 +136,14 @@ const schema = `
     count INTEGER NOT NULL CHECK (count > 0),
     PRIMARY KEY (user_id, window_start)
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS legacy_quota_checkpoint (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    position TEXT NOT NULL,
+    digest TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS native_quota_accounts (
+    user_id TEXT PRIMARY KEY NOT NULL
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS provider_health_state (
     provider TEXT PRIMARY KEY NOT NULL,
     status TEXT NOT NULL DEFAULT 'closed' CHECK (status IN ('closed', 'open', 'half_open')),
@@ -222,27 +230,12 @@ export class CreditAuthority extends DurableObject {
       )
     )
       throw new Error('Invalid replication balance batch');
-    const offset = lsn => {
-      if (
-        typeof lsn !== 'string' ||
-        !/^(?:0|[1-9A-F][0-9A-F]{0,7})\/(?:0|[1-9A-F][0-9A-F]{0,7})$/.test(lsn)
-      )
-        throw new Error('Invalid replication balance position');
-      const [high, low] = lsn.split('/').map(part => BigInt('0x' + part));
-      return (high << 32n) + low;
-    };
-    if (offset(position) <= offset(previousPosition))
-      throw new Error('Replication balance position must advance');
-    const digest = await sha256Hex(JSON.stringify([previousPosition, position, changes]));
-    return this.storage.transactionSync(() => {
-      const sql = this.storage.sql;
-      const [checkpoint] = sql
-        .exec('SELECT position,digest FROM legacy_balance_checkpoint')
-        .toArray();
-      if (checkpoint?.position === position && checkpoint.digest === digest) return 'replayed';
-      if ((checkpoint?.position ?? '0/0') !== previousPosition)
-        throw new Error('Legacy balance authority checkpoint mismatch');
-      for (const { userId, subscription, purchased } of changes) {
+    return this.#reconcileLegacyChanges(
+      'legacy_balance_checkpoint',
+      previousPosition,
+      position,
+      changes,
+      (sql, { userId, subscription, purchased }) => {
         const [changed] = sql
           .exec(
             `SELECT 1 FROM retired_credit_accounts WHERE user_id=?
@@ -264,8 +257,31 @@ export class CreditAuthority extends DurableObject {
           );
         }
       }
+    );
+  }
+
+  async #reconcileLegacyChanges(table, previousPosition, position, changes, apply) {
+    const offset = lsn => {
+      if (
+        typeof lsn !== 'string' ||
+        !/^(?:0|[1-9A-F][0-9A-F]{0,7})\/(?:0|[1-9A-F][0-9A-F]{0,7})$/.test(lsn)
+      )
+        throw new Error('Invalid replication position');
+      const [high, low] = lsn.split('/').map(part => BigInt('0x' + part));
+      return (high << 32n) + low;
+    };
+    if (offset(position) <= offset(previousPosition))
+      throw new Error('Replication position must advance');
+    const digest = await sha256Hex(JSON.stringify([previousPosition, position, changes]));
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [checkpoint] = sql.exec(`SELECT position,digest FROM ${table}`).toArray();
+      if (checkpoint?.position === position && checkpoint.digest === digest) return 'replayed';
+      if ((checkpoint?.position ?? '0/0') !== previousPosition)
+        throw new Error('Legacy authority checkpoint mismatch');
+      for (const row of changes) apply(sql, row);
       sql.exec(
-        `INSERT INTO legacy_balance_checkpoint VALUES (1,?,?) ON CONFLICT(id) DO UPDATE
+        `INSERT INTO ${table} VALUES (1,?,?) ON CONFLICT(id) DO UPDATE
          SET position=excluded.position,digest=excluded.digest`,
         position,
         digest
@@ -322,6 +338,7 @@ export class CreditAuthority extends DurableObject {
       for (const table of [
         'credit_reservations',
         'batch_usage',
+        'native_quota_accounts',
         'free_signup_grants',
         'credit_ledger',
         'credit_accounts',
@@ -621,7 +638,16 @@ export class CreditAuthority extends DurableObject {
     }
     const start = Math.floor(Date.now() / hourMs) * hourMs;
     const reset = new Date(start + windowHours * hourMs).toISOString();
-    return this.storage.transactionSync(() => this.#incrementQuota(userId, limit, start, reset));
+    return this.storage.transactionSync(() => {
+      const result = this.#incrementQuota(userId, limit, start, reset);
+      if (result.allowed) {
+        this.storage.sql.exec(
+          'INSERT INTO native_quota_accounts VALUES (?) ON CONFLICT DO NOTHING',
+          userId
+        );
+      }
+      return result;
+    });
   }
 
   #incrementQuota(userId, limit, start, reset) {
@@ -642,6 +668,59 @@ export class CreditAuthority extends DurableObject {
         .exec('SELECT count FROM batch_usage WHERE user_id = ? AND window_start = ?', userId, start)
         .one();
     return { allowed: !!accepted, current_count: count, batch_limit: limit, reset_at: reset };
+  }
+
+  reconcileLegacyBatchUsage({ previousPosition, position, changes }) {
+    if (
+      !Array.isArray(changes) ||
+      changes.length > 64 ||
+      changes.some(
+        row =>
+          !validUserId(row?.userId) ||
+          !Number.isSafeInteger(row.windowStart) ||
+          row.windowStart % hourMs !== 0 ||
+          !(
+            row.count === null ||
+            (Number.isInteger(row.count) && row.count > 0 && row.count <= maxCredits)
+          )
+      ) ||
+      new Set(changes.map(row => row.userId + ':' + row.windowStart)).size !== changes.length
+    )
+      throw new Error('Invalid legacy quota batch');
+    return this.#reconcileLegacyChanges(
+      'legacy_quota_checkpoint',
+      previousPosition,
+      position,
+      changes,
+      (sql, { userId, windowStart, count }) => {
+        const [owned] = sql
+          .exec(
+            `SELECT 1 FROM retired_credit_accounts WHERE user_id=?
+           UNION ALL SELECT 1 FROM native_quota_accounts WHERE user_id=?
+           UNION ALL SELECT 1 FROM credit_ledger WHERE user_id=? AND type='usage' LIMIT 1`,
+            userId,
+            userId,
+            userId
+          )
+          .toArray();
+        if (owned) throw new Error('Cloudflare already owns this quota account');
+        if (count === null) {
+          sql.exec(
+            'DELETE FROM batch_usage WHERE user_id=? AND window_start=?',
+            userId,
+            windowStart
+          );
+        } else {
+          sql.exec(
+            `INSERT INTO batch_usage VALUES (?,?,?) ON CONFLICT(user_id,window_start)
+             DO UPDATE SET count=excluded.count`,
+            userId,
+            windowStart,
+            count
+          );
+        }
+      }
+    );
   }
 
   importBatchUsage(userId, windowStart, count) {

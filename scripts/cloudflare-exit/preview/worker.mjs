@@ -1856,6 +1856,23 @@ async function creditAuthorityProbe(request, env) {
     return new Response(null, { status: 401 });
   }
   const body = await request.json();
+  if (body.quotaFixture !== undefined) {
+    if (
+      !stripeWriterId.test(body.quotaFixture) ||
+      !['importBalances', 'reconcileLegacyBatchUsage', 'checkAndIncrementBatchLimit'].includes(
+        body.method
+      ) ||
+      !Array.isArray(body.args)
+    )
+      return new Response(null, { status: 400 });
+    try {
+      const authority = env.CREDIT_AUTHORITY.getByName('preview-quota:' + body.quotaFixture);
+      const result = await authority[body.method](...body.args);
+      return Response.json(result ?? null);
+    } catch (error) {
+      return Response.json({ error: error.message }, { status: 409 });
+    }
+  }
   if (
     ![
       'importBalances',

@@ -185,6 +185,26 @@ test('credit grants preserve source references, pool balances and durable projec
       batch_limit: 3,
       reset_at: quota[0].reset_at,
     });
+    const quotaOwner = randomUUID();
+    await call('importBalances', quotaOwner, 0, 8);
+    const quotaDelta = (previousPosition, position, count) => ({
+      previousPosition,
+      position,
+      changes: [{ userId: quotaOwner, windowStart: sourceWindow, count }],
+    });
+    assert.equal(await call('reconcileLegacyBatchUsage', quotaDelta('0/0', '0/1', 3)), 'applied');
+    assert.equal(await call('reconcileLegacyBatchUsage', quotaDelta('0/1', '0/2', 2)), 'applied');
+    assert.equal(await call('reconcileLegacyBatchUsage', quotaDelta('0/1', '0/2', 2)), 'replayed');
+    await assert.rejects(
+      call('reconcileLegacyBatchUsage', quotaDelta('0/1', '0/2', 1)),
+      /checkpoint/
+    );
+    assert.equal(
+      await call('reconcileLegacyBatchUsage', quotaDelta('0/2', '0/3', null)),
+      'applied'
+    );
+    assert.equal((await call('checkAndIncrementBatchLimit', quotaOwner, 3)).current_count, 1);
+    await assert.rejects(call('reconcileLegacyBatchUsage', quotaDelta('0/3', '0/4', 2)), /owns/);
     const provider = 'preview-image-processing';
     await call('recordProviderOutcome', provider, false, 'billing');
     assert.equal(await call('acquireProviderPermit', provider), false);
