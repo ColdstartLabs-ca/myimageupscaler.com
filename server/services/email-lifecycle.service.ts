@@ -1,6 +1,20 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { readLatestConfiguredProcessingJobs } from '@server/cloudflare/processing-jobs';
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import {
+  beginLifecycleDelivery,
+  cancelExpiredLifecycleRows,
+  claimLifecycleDelivery,
+  finishLifecycleDelivery,
+  lifecycleHealthStops,
+  readDueLifecycleRows,
+  readLifecycleQueueHealth,
+  readLifecycleSuppressionHistory,
+  retryLifecycleDelivery,
+} from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
@@ -617,7 +631,16 @@ export class EmailLifecycleService {
       holdoutReleased: 0,
     };
 
-    if (!dryRun) {
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    if (database && !dryRun) {
+      if (await lifecycleHealthStops(database, daysAgo(1))) {
+        result.stoppedByHealth = true;
+        return result;
+      }
+      result.expiredCancelled = await cancelExpiredLifecycleRows(database, new Date());
+    }
+
+    if (!database && !dryRun) {
       const { data: health, error: healthError } = await supabaseAdmin.rpc(
         'get_email_lifecycle_health',
         { p_since: daysAgo(1) }
@@ -635,7 +658,7 @@ export class EmailLifecycleService {
       }
     }
 
-    if (!dryRun) {
+    if (!database && !dryRun) {
       const { data: expired, error: expiredError } = await supabaseAdmin.rpc(
         'cancel_expired_email_lifecycle_queue'
       );
@@ -656,16 +679,17 @@ export class EmailLifecycleService {
       result.holdoutReleased = Number(released ?? 0);
     }
 
-    const { data, error } = await supabaseAdmin.rpc('get_due_email_lifecycle_queue', {
-      p_limit: scanLimit,
-      p_due_before: new Date().toISOString(),
-    });
-
-    if (error) {
-      throw new Error(`Failed to fetch lifecycle queue: ${error.message}`);
+    let rawRows: IQueueRow[];
+    if (database) {
+      rawRows = await readDueLifecycleRows<IQueueRow>(database, new Date(), scanLimit);
+    } else {
+      const { data, error } = await supabaseAdmin.rpc('get_due_email_lifecycle_queue', {
+        p_limit: scanLimit,
+        p_due_before: new Date().toISOString(),
+      });
+      if (error) throw new Error(`Failed to fetch lifecycle queue: ${error.message}`);
+      rawRows = (data || []) as IQueueRow[];
     }
-
-    const rawRows = (data || []) as IQueueRow[];
     result.unclassifiedDueReturned = rawRows.filter(
       row => row.campaign_email_type === 'marketing' && !row.recipient_value_decision
     ).length;
@@ -676,10 +700,44 @@ export class EmailLifecycleService {
     let providerSubmissions = 0;
 
     for (const row of rows) {
+      let claimId: string | null = null;
+      let submissionStarted = false;
+      const mark = async (
+        status: 'sent' | 'failed' | 'cancelled' | 'skipped',
+        reason?: string,
+        receipt?: Record<string, unknown>
+      ): Promise<boolean> => {
+        if (database) {
+          return finishLifecycleDelivery(
+            database,
+            row.id,
+            claimId,
+            status,
+            new Date(),
+            reason,
+            receipt
+          );
+        }
+        await this.markQueueRow(row.id, status, reason);
+        return true;
+      };
+      const reschedule = async (reason: string, category: string): Promise<boolean> => {
+        if (database && claimId) {
+          return retryLifecycleDelivery(
+            database,
+            row.id,
+            claimId,
+            `${category}:${reason}`,
+            new Date()
+          );
+        }
+        await this.rescheduleQueueRow(row.id, reason, category);
+        return true;
+      };
       result.recipientValueBandCounts[getQueueRowRecipientValueBand(row)]++;
       const campaign = this.getCampaignFromQueueRow(row);
       if (!campaign) {
-        await this.markQueueRow(row.id, 'skipped', 'campaign_missing');
+        if (!dryRun) await mark('skipped', 'campaign_missing');
         result.skipped++;
         continue;
       }
@@ -690,6 +748,7 @@ export class EmailLifecycleService {
           ? await this.getSuppressionReason(campaign, row.user_id, {
               historyMode: 'send',
               queueId: row.id,
+              database,
             })
           : null;
       } catch (error) {
@@ -702,17 +761,20 @@ export class EmailLifecycleService {
 
       if (suppression) {
         if (!dryRun) {
-          await this.markQueueRow(row.id, 'skipped', suppression);
-          await this.recordLifecycleEvent({
-            queueId: row.id,
-            userId: row.user_id,
-            campaignKey: row.campaign_key,
-            eventType:
-              suppression === 'suppressed_preference'
-                ? 'suppressed_preference'
-                : 'suppressed_frequency_cap',
-            metadata: { reason: suppression },
-          });
+          if (!(await mark('skipped', suppression))) continue;
+          await this.recordLifecycleEvent(
+            {
+              queueId: row.id,
+              userId: row.user_id,
+              campaignKey: row.campaign_key,
+              eventType:
+                suppression === 'suppressed_preference'
+                  ? 'suppressed_preference'
+                  : 'suppressed_frequency_cap',
+              metadata: { reason: suppression },
+            },
+            database
+          );
           await this.trackLifecycleAnalytics('email_lifecycle_skipped', row.user_id, campaign, {
             reason: suppression,
           });
@@ -727,7 +789,11 @@ export class EmailLifecycleService {
       }
 
       try {
-        const claimResult = await this.claimQueueRow(row.id);
+        const claim = database
+          ? await claimLifecycleDelivery(database, row.id, new Date())
+          : undefined;
+        if (claim?.status === 'claimed') claimId = claim.claimId;
+        const claimResult = claim?.status ?? (await this.claimQueueRow(row.id));
         if (claimResult === 'capacity_exhausted') {
           result.stoppedByProviderCapacity = true;
           break;
@@ -746,16 +812,12 @@ export class EmailLifecycleService {
           revalidation = await this.revalidateBalanceSensitiveCampaign(row);
         } catch (error) {
           console.error('[EMAIL_LIFECYCLE_BALANCE_REVALIDATION_FAILED]', error);
-          await this.rescheduleQueueRow(
-            row.id,
-            'balance_lookup_failed',
-            'balance_revalidation_failed'
-          );
-          result.rescheduled++;
+          if (await reschedule('balance_lookup_failed', 'balance_revalidation_failed'))
+            result.rescheduled++;
           continue;
         }
         if (revalidation.action === 'cancel') {
-          await this.markQueueRow(row.id, 'cancelled', revalidation.reason);
+          await mark('cancelled', revalidation.reason);
           result.skipped++;
           continue;
         }
@@ -764,6 +826,13 @@ export class EmailLifecycleService {
           { ...row, template_data: revalidation.templateData },
           campaign
         );
+        if (
+          database &&
+          (!claimId || !(await beginLifecycleDelivery(database, row.id, claimId, new Date())))
+        ) {
+          continue;
+        }
+        submissionStarted = true;
         providerStartedAt = Date.now();
         providerSubmissions++;
         const sendResult = await this.emailService.send({
@@ -772,28 +841,34 @@ export class EmailLifecycleService {
           type: campaign.email_type,
           userId: row.user_id ?? undefined,
           data: templateData,
+          ...(database && { singleProviderAttempt: true }),
         });
         result.providerIoMs += Date.now() - providerStartedAt;
         providerStartedAt = null;
 
         if (sendResult.skipped) {
-          await this.markQueueRow(row.id, 'skipped', 'provider_preference_skip');
+          await mark('skipped', 'provider_preference_skip');
           result.skipped++;
         } else {
-          await this.markQueueRow(row.id, 'sent');
-          await this.recordLifecycleEvent({
-            queueId: row.id,
-            userId: row.user_id,
-            campaignKey: row.campaign_key,
-            eventType: 'sent',
-            metadata: {
-              provider: sendResult.provider,
-              messageId: sendResult.messageId,
-              attemptedProviders: sendResult.attemptedProviders,
-              unavailableProviders: sendResult.unavailableProviders,
-              fallbackReasons: sendResult.fallbackReasons,
-            },
-          });
+          if (database && (!sendResult.success || !sendResult.messageId))
+            throw new Error('Email provider returned no delivery receipt');
+          const receipt = {
+            provider: sendResult.provider,
+            messageId: sendResult.messageId,
+            attemptedProviders: sendResult.attemptedProviders,
+            unavailableProviders: sendResult.unavailableProviders,
+            fallbackReasons: sendResult.fallbackReasons,
+          };
+          if (!(await mark('sent', undefined, receipt))) throw new Error('Delivery claim changed');
+          if (!database) {
+            await this.recordLifecycleEvent({
+              queueId: row.id,
+              userId: row.user_id,
+              campaignKey: row.campaign_key,
+              eventType: 'sent',
+              metadata: receipt,
+            });
+          }
           await this.trackLifecycleAnalytics('email_lifecycle_sent', row.user_id, campaign, {
             cta_destination: row.metadata?.cta_destination,
             blog_slug: row.metadata?.blog_slug,
@@ -818,8 +893,11 @@ export class EmailLifecycleService {
           const category = isCapacityStop
             ? 'provider_capacity_exhausted'
             : `provider_incident_${providerError.classification}`;
-          await this.rescheduleQueueRow(row.id, providerError.classification, category);
-          result.rescheduled++;
+          if (!database || providerError.attemptedProviders.length === 0) {
+            if (await reschedule(providerError.classification, category)) result.rescheduled++;
+          } else {
+            result.failed++;
+          }
           result.stoppedByProvider = true;
           result.stoppedByProviderCapacity = isCapacityStop;
           result.providerClassification = providerError.classification;
@@ -828,26 +906,29 @@ export class EmailLifecycleService {
           result.fallbackReasons = providerError.fallbackReasons.length
             ? [...providerError.fallbackReasons]
             : [providerError.classification];
-        } else {
-          await this.markQueueRow(row.id, 'failed', providerError?.classification ?? message);
+        } else if (!database || !submissionStarted || providerError?.scope === 'recipient') {
+          await mark('failed', providerError?.classification ?? message);
         }
-        await this.recordLifecycleEvent({
-          queueId: row.id,
-          userId: row.user_id,
-          campaignKey: row.campaign_key,
-          eventType: 'failed',
-          metadata: {
-            classification: providerError?.classification ?? 'application_error',
-            error: getLifecycleFailureAnalyticsSignal(
-              providerError?.classification ?? 'application_error'
-            ),
-            scope: providerError?.scope ?? 'recipient',
-            transient: providerError?.transient ?? false,
-            attemptedProviders: providerError?.attemptedProviders ?? [],
-            unavailableProviders: providerError?.unavailableProviders ?? [],
-            fallbackReasons: providerError?.fallbackReasons ?? [],
+        await this.recordLifecycleEvent(
+          {
+            queueId: row.id,
+            userId: row.user_id,
+            campaignKey: row.campaign_key,
+            eventType: 'failed',
+            metadata: {
+              classification: providerError?.classification ?? 'application_error',
+              error: getLifecycleFailureAnalyticsSignal(
+                providerError?.classification ?? 'application_error'
+              ),
+              scope: providerError?.scope ?? 'recipient',
+              transient: providerError?.transient ?? false,
+              attemptedProviders: providerError?.attemptedProviders ?? [],
+              unavailableProviders: providerError?.unavailableProviders ?? [],
+              fallbackReasons: providerError?.fallbackReasons ?? [],
+            },
           },
-        });
+          database
+        );
         await this.trackLifecycleAnalytics('email_lifecycle_skipped', row.user_id, campaign, {
           reason: 'failed',
           classification: providerError?.classification ?? 'application_error',
@@ -862,9 +943,12 @@ export class EmailLifecycleService {
   }
 
   async getQueueHealth(now: Date = new Date()): Promise<IEmailLifecycleQueueHealth> {
-    const { data, error } = await supabaseAdmin.rpc('get_email_lifecycle_queue_health', {
-      p_due_before: now.toISOString(),
-    });
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    const { data, error } = database
+      ? { data: [await readLifecycleQueueHealth(database, now)], error: null }
+      : await supabaseAdmin.rpc('get_email_lifecycle_queue_health', {
+          p_due_before: now.toISOString(),
+        });
     if (error) throw new Error(`Failed to load lifecycle queue health: ${error.message}`);
     const row = ((data ?? []) as Array<Record<string, unknown>>)[0] ?? {};
     const overdue = Number(row.overdue_count ?? 0);
@@ -1252,13 +1336,36 @@ export class EmailLifecycleService {
     );
   }
 
-  async recordLifecycleEvent(params: {
-    queueId?: string | null;
-    userId?: string | null;
-    eventType: LifecycleEventType;
-    campaignKey?: string | null;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
+  async recordLifecycleEvent(
+    params: {
+      queueId?: string | null;
+      userId?: string | null;
+      eventType: LifecycleEventType;
+      campaignKey?: string | null;
+      metadata?: Record<string, unknown>;
+    },
+    database?: IAccountDatabase
+  ): Promise<void> {
+    if (database) {
+      await database.batch([
+        database
+          .prepare(
+            `INSERT INTO email_lifecycle_events
+             (id, queue_id, user_id, event_type, campaign_key, metadata, occurred_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            crypto.randomUUID(),
+            params.queueId ?? null,
+            params.userId ?? null,
+            params.eventType,
+            params.campaignKey ?? null,
+            JSON.stringify(params.metadata ?? {}),
+            new Date().toISOString()
+          ),
+      ]);
+      return;
+    }
     const { error } = await supabaseAdmin.from('email_lifecycle_events').insert({
       queue_id: params.queueId ?? null,
       user_id: params.userId ?? null,
@@ -1354,11 +1461,31 @@ export class EmailLifecycleService {
       throw new Error('Balance-sensitive lifecycle row is missing a user ID');
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('profiles')
-      .select('subscription_credits_balance, purchased_credits_balance')
-      .eq('id', row.user_id)
-      .maybeSingle();
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    const { data, error } = database
+      ? {
+          data: (
+            await database.batch([
+              database
+                .prepare(
+                  `SELECT subscription AS subscription_credits_balance, purchased AS purchased_credits_balance
+               FROM credit_balance_projection WHERE user_id = ?`
+                )
+                .bind(row.user_id),
+            ])
+          )[0].results[0] as
+            | {
+                subscription_credits_balance: number;
+                purchased_credits_balance: number;
+              }
+            | undefined,
+          error: null,
+        }
+      : await supabaseAdmin
+          .from('profiles')
+          .select('subscription_credits_balance, purchased_credits_balance')
+          .eq('id', row.user_id)
+          .maybeSingle();
     if (error || !data) {
       throw new Error(
         `Failed to load current credit balance: ${error?.message ?? 'profile missing'}`
@@ -1406,6 +1533,18 @@ export class EmailLifecycleService {
 
   private async userPurchasedAfterClassification(row: IQueueRow): Promise<boolean> {
     if (!row.user_id || !row.recipient_value_classified_at) return false;
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    if (database) {
+      const [query] = await database.batch([
+        database
+          .prepare(
+            `SELECT id FROM credit_transactions WHERE user_id = ?
+           AND type IN ('purchase', 'subscription') AND julianday(created_at) >= julianday(?) LIMIT 1`
+          )
+          .bind(row.user_id, row.recipient_value_classified_at),
+      ]);
+      return query.results.length > 0;
+    }
     const { data, error } = await supabaseAdmin
       .from('credit_transactions')
       .select('id')
@@ -1592,17 +1731,49 @@ export class EmailLifecycleService {
       historyMode: LifecycleHistoryMode;
       forceFrequency?: boolean;
       queueId?: string;
+      database?: IAccountDatabase;
     }
   ): Promise<string | null> {
     if (campaign.email_type === 'transactional') return null;
 
     if (!campaign.enabled) return 'campaign_disabled';
 
+    if (options.database) {
+      const preferences = await readEmailPreferences(options.database, userId);
+      if (
+        preferences?.marketing_emails === false ||
+        (campaign.preference_key && preferences?.[campaign.preference_key] === false)
+      ) {
+        return 'suppressed_preference';
+      }
+
+      const history = await readLifecycleSuppressionHistory(
+        options.database,
+        userId,
+        campaign.key,
+        options.queueId,
+        {
+          cooldown: daysAgo(campaign.cooldown_days),
+          sevenDays: daysAgo(MARKETING_CAP_DAYS),
+          seventyTwoHours: daysAgo(REVENUE_CRITICAL_CAP_HOURS / 24),
+          ninetyDays: daysAgo(90),
+        }
+      );
+      if (history.failures.some(hasPermanentEmailFailureSignal)) return 'suppressed_email_status';
+      if (history.same_campaign > 0) return 'suppressed_campaign_cooldown';
+      return evaluateCampaignFrequencyCap({
+        priority: campaign.priority,
+        revenueCriticalLast72Hours: history.revenue_recent,
+        revenueCriticalLast7Days: history.revenue_total,
+        lifecycleEducationLast7Days: history.lifecycle_total,
+        allMarketingLast7Days: history.all_marketing,
+      });
+    }
+
     if (campaign.preference_key) {
       const allowed = await this.isPreferenceAllowed(userId, campaign.preference_key);
       if (!allowed) return 'suppressed_preference';
     }
-
     if (await this.hasBounceOrComplaintStatus(userId)) {
       return 'suppressed_email_status';
     }

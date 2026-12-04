@@ -489,6 +489,28 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
     response?: unknown;
   }): Promise<void> {
     try {
+      const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+      if (database) {
+        await database.batch([
+          database
+            .prepare(
+              `INSERT INTO email_logs
+               (id, user_id, email_type, template_name, recipient_email, status, provider_response, sent_at)
+             VALUES (?, (SELECT id FROM profiles WHERE id = ?), ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              crypto.randomUUID(),
+              params.userId ?? null,
+              params.type,
+              params.template,
+              params.to,
+              params.status,
+              JSON.stringify(params.response ?? null),
+              new Date().toISOString()
+            ),
+        ]);
+        return;
+      }
       await supabaseAdmin.from('email_logs').insert({
         user_id: params.userId || null,
         email_type: params.type,

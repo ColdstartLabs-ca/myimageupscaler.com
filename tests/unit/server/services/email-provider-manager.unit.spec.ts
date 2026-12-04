@@ -296,6 +296,14 @@ describe('EmailProviderManager', () => {
       expect(result.provider).toBe(EmailProvider.BREVO);
       expect(result.messageId).toBe('brevo-id');
       expect(brevo?.send).toHaveBeenCalledWith(mockEmailParams);
+
+      await expect(
+        manager.send({ ...mockEmailParams, singleProviderAttempt: true })
+      ).rejects.toMatchObject({
+        attemptedProviders: ['cloudflare'],
+        classification: 'provider_error',
+      });
+      expect(brevo?.send).toHaveBeenCalledTimes(1);
     });
 
     test('should throw error when all providers fail', async () => {

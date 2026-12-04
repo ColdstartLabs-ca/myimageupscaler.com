@@ -1,0 +1,362 @@
+import type { IAccountDatabase } from './account-database';
+
+type LifecycleDeliveryClaim =
+  | { status: 'claimed'; claimId: string }
+  | { status: 'not_claimed' | 'capacity_exhausted' };
+
+const eligibleQueuePolicy = `c.enabled = 1 AND q.delivery_started_at IS NULL
+  AND (q.processing_claim_id IS NULL OR julianday(q.processing_claimed_at) < julianday(?1, '-10 minutes'))
+  AND (c.email_type = 'transactional' OR (
+    q.recipient_value_policy_version = 'v1'
+    AND (q.recipient_value_decision IN ('protected', 'keep_high', 'keep_medium')
+      OR (q.recipient_value_decision = 'hold_experiment'
+          AND julianday(q.recipient_value_holdout_released_at) <= julianday(?1)))
+  ))`;
+
+const eligibleDelivery = `SELECT q.id, c.email_type
+  FROM email_lifecycle_queue q
+  JOIN email_lifecycle_campaigns c ON c.key = q.campaign_key
+  LEFT JOIN email_preferences p ON p.user_id = q.user_id
+  WHERE q.id = ?2 AND q.status = 'pending' AND c.enabled = 1
+    AND julianday(q.scheduled_for) <= julianday(?1) AND q.delivery_started_at IS NULL
+    AND COALESCE(CASE c.preference_key
+      WHEN 'marketing_emails' THEN p.marketing_emails
+      WHEN 'product_updates' THEN p.product_updates
+      WHEN 'low_credit_alerts' THEN p.low_credit_alerts
+    END, 1) = 1
+    AND (
+      c.email_type = 'transactional' OR (
+        COALESCE(p.marketing_emails, 1) = 1
+        AND q.recipient_value_policy_version = 'v1'
+        AND (q.recipient_value_decision IN ('protected', 'keep_high', 'keep_medium')
+          OR (q.recipient_value_decision = 'hold_experiment'
+              AND julianday(q.recipient_value_holdout_released_at) <= julianday(?1)))
+        AND julianday(q.scheduled_for) >= julianday(?1, CASE q.campaign_key
+          WHEN 'checkout-abandoned-24h' THEN '-72 hours'
+          WHEN 'first-result-followup' THEN '-7 days'
+          ELSE '-30 days'
+        END)
+      )
+    )`;
+
+const claimCandidate = `WITH clock(reserved_since, day_start) AS (
+  SELECT julianday(?1, '-10 minutes'), julianday(?1, 'start of day')
+), candidate AS (
+  ${eligibleDelivery}
+    AND (q.processing_claim_id IS NULL OR julianday(q.processing_claimed_at) < julianday(?1, '-10 minutes'))
+), decision AS (
+  SELECT id, CASE WHEN email_type = 'marketing' AND (
+    SELECT COUNT(*) FROM email_lifecycle_queue q
+    JOIN email_lifecycle_campaigns c ON c.key = q.campaign_key
+    CROSS JOIN clock
+    WHERE c.email_type = 'marketing' AND (
+      (q.status = 'sent' AND julianday(q.sent_at) >= clock.day_start)
+      OR (q.status = 'pending' AND q.processing_claim_id IS NOT NULL
+          AND julianday(q.processing_claimed_at) >= clock.reserved_since)
+      OR (q.status = 'pending' AND q.delivery_started_at IS NOT NULL
+          AND julianday(q.delivery_started_at) >= clock.day_start)
+    )
+  ) >= ?3 THEN 'capacity_exhausted' ELSE 'claimed' END AS status
+  FROM candidate
+)`;
+
+export async function claimLifecycleDelivery(
+  database: IAccountDatabase,
+  queueId: string,
+  now: Date,
+  marketingLimit = 200
+): Promise<LifecycleDeliveryClaim> {
+  const claimId = crypto.randomUUID();
+  const timestamp = now.toISOString();
+  const limit = Math.min(Math.max(1, Math.trunc(marketingLimit)), 200);
+  const [decision, reserved] = await database.batch([
+    database
+      .prepare(claimCandidate + ' SELECT status FROM decision')
+      .bind(timestamp, queueId, limit),
+    database
+      .prepare(
+        claimCandidate +
+          ` UPDATE email_lifecycle_queue
+            SET processing_claim_id = ?4, processing_claimed_at = ?1, updated_at = ?1
+            WHERE id IN (SELECT id FROM decision WHERE status = 'claimed')
+            RETURNING id`
+      )
+      .bind(timestamp, queueId, limit, claimId),
+  ]);
+  if (reserved.results.length) return { status: 'claimed', claimId };
+  const observed = decision.results[0] as { status: string } | undefined;
+  return {
+    status: observed?.status === 'capacity_exhausted' ? 'capacity_exhausted' : 'not_claimed',
+  };
+}
+
+export async function beginLifecycleDelivery(
+  database: IAccountDatabase,
+  queueId: string,
+  claimId: string,
+  now: Date
+): Promise<boolean> {
+  const [started] = await database.batch([
+    database
+      .prepare(
+        `UPDATE email_lifecycle_queue SET delivery_started_at = ?1, updated_at = ?1
+         WHERE id IN (SELECT eligible.id FROM (
+           ${eligibleDelivery} AND q.processing_claim_id = ?3
+             AND julianday(q.processing_claimed_at) >= julianday(?1, '-10 minutes')
+         ) AS eligible) RETURNING id`
+      )
+      .bind(now.toISOString(), queueId, claimId),
+  ]);
+  return started.results.length > 0;
+}
+
+export async function finishLifecycleDelivery(
+  database: IAccountDatabase,
+  queueId: string,
+  claimId: string | null,
+  status: 'sent' | 'failed' | 'cancelled' | 'skipped',
+  now: Date,
+  reason?: string,
+  sentMetadata?: Record<string, unknown>
+): Promise<boolean> {
+  const timestamp = now.toISOString();
+  const statements = [
+    database
+      .prepare(
+        `UPDATE email_lifecycle_queue SET status = ?, reason = COALESCE(?, reason), updated_at = ?,
+                                        sent_at = COALESCE(?, sent_at),
+                                        processing_claim_id = NULL, processing_claimed_at = NULL
+         WHERE id = ? AND status = 'pending'
+           AND (processing_claim_id = ? OR (? IS NULL AND delivery_started_at IS NULL AND
+             (processing_claim_id IS NULL OR julianday(processing_claimed_at) < julianday(?, '-10 minutes'))))
+           AND (? <> 'sent' OR delivery_started_at IS NOT NULL) RETURNING id`
+      )
+      .bind(
+        status,
+        reason ?? null,
+        timestamp,
+        status === 'sent' ? timestamp : null,
+        queueId,
+        claimId,
+        claimId,
+        timestamp,
+        status
+      ),
+  ];
+  if (status === 'sent' && claimId && sentMetadata) {
+    statements.push(
+      database
+        .prepare(
+          `INSERT INTO email_lifecycle_events (id, queue_id, user_id, event_type, campaign_key, metadata, occurred_at)
+           SELECT ?, id, user_id, 'sent', campaign_key, ?, ? FROM email_lifecycle_queue
+           WHERE id = ? AND changes() = 1`
+        )
+        .bind(claimId, JSON.stringify(sentMetadata), timestamp, queueId)
+    );
+  }
+  const [finished] = await database.batch(statements);
+  return finished.results.length > 0;
+}
+
+export async function readDueLifecycleRows<TRow>(
+  database: IAccountDatabase,
+  now: Date,
+  limit: number
+): Promise<TRow[]> {
+  const [query] = await database.batch([
+    database
+      .prepare(
+        `WITH eligible AS (
+           SELECT q.*, c.name AS campaign_name, c.category AS campaign_category,
+             c.template_name AS campaign_template_name, c.email_type AS campaign_email_type,
+             c.preference_key AS campaign_preference_key, c.enabled AS campaign_enabled,
+             c.cooldown_days AS campaign_cooldown_days, c.priority AS campaign_priority,
+             c.sort_priority AS campaign_sort_priority,
+             row_number() OVER(PARTITION BY q.campaign_key ORDER BY q.scheduled_for, q.id) AS position
+           FROM email_lifecycle_queue q JOIN email_lifecycle_campaigns c ON c.key = q.campaign_key
+           WHERE q.status = 'pending' AND julianday(q.scheduled_for) <= julianday(?1)
+             AND ${eligibleQueuePolicy}
+         )
+         SELECT * FROM eligible
+         ORDER BY position, CASE campaign_priority WHEN 'transactional' THEN 0
+           WHEN 'revenue_critical' THEN 1 WHEN 'lifecycle' THEN 2 WHEN 'education' THEN 3 ELSE 4 END,
+           scheduled_for, id
+         LIMIT ?2`
+      )
+      .bind(now.toISOString(), limit),
+  ]);
+  return query.results.map(row => {
+    const sql = row as { template_data: string; metadata: string; campaign_enabled: 0 | 1 };
+    return {
+      ...sql,
+      template_data: JSON.parse(sql.template_data),
+      metadata: JSON.parse(sql.metadata),
+      campaign_enabled: sql.campaign_enabled === 1,
+    } as TRow;
+  });
+}
+
+export async function readLifecycleQueueHealth(
+  database: IAccountDatabase,
+  now: Date
+): Promise<Record<string, unknown>> {
+  const [query] = await database.batch([
+    database
+      .prepare(
+        `SELECT count(*) AS pending_count,
+           count(*) FILTER (WHERE julianday(q.scheduled_for) <= julianday(?1)) AS overdue_count,
+           count(*) FILTER (WHERE julianday(q.scheduled_for) <= julianday(?1)
+             AND ${eligibleQueuePolicy}) AS eligible_count,
+           count(*) FILTER (WHERE q.recipient_value_decision = 'hold_experiment') AS held_count,
+           count(*) FILTER (WHERE c.email_type = 'marketing' AND (
+             q.recipient_value_decision IS NULL OR q.recipient_value_policy_version IS NULL
+           )) AS unclassified_count,
+           min(q.scheduled_for) AS oldest_pending_scheduled_for
+         FROM email_lifecycle_queue q JOIN email_lifecycle_campaigns c ON c.key = q.campaign_key
+         WHERE q.status = 'pending'`
+      )
+      .bind(now.toISOString()),
+  ]);
+  return (query.results[0] as Record<string, unknown> | undefined) ?? {};
+}
+
+export async function cancelExpiredLifecycleRows(
+  database: IAccountDatabase,
+  now: Date
+): Promise<number> {
+  const [updated] = await database.batch([
+    database
+      .prepare(
+        `UPDATE email_lifecycle_queue AS q
+         SET status = 'cancelled', processing_claim_id = NULL, processing_claimed_at = NULL,
+             updated_at = ?1, reason = CASE q.campaign_key
+               WHEN 'checkout-abandoned-24h' THEN 'stale_checkout_recovery'
+               WHEN 'first-result-followup' THEN 'stale_first_result_followup'
+               ELSE 'stale_lifecycle_trigger' END
+         WHERE q.status = 'pending' AND q.delivery_started_at IS NULL
+           AND (q.processing_claim_id IS NULL OR julianday(q.processing_claimed_at) < julianday(?1, '-10 minutes'))
+           AND EXISTS (SELECT 1 FROM email_lifecycle_campaigns c WHERE c.key = q.campaign_key AND c.email_type = 'marketing')
+           AND julianday(q.scheduled_for) < julianday(?1, CASE q.campaign_key
+               WHEN 'checkout-abandoned-24h' THEN '-72 hours'
+               WHEN 'first-result-followup' THEN '-7 days' ELSE '-30 days' END)
+         RETURNING id`
+      )
+      .bind(now.toISOString()),
+  ]);
+  return updated.results.length;
+}
+
+export async function lifecycleHealthStops(
+  database: IAccountDatabase,
+  since: string
+): Promise<boolean> {
+  const [query] = await database.batch([
+    database
+      .prepare(
+        `WITH metrics AS (
+           SELECT c.priority,
+             count(*) FILTER (WHERE e.event_type = 'sent') AS sent,
+             count(*) FILTER (WHERE e.event_type = 'failed') AS failed,
+             count(*) FILTER (WHERE e.event_type = 'failed'
+               AND json_extract(e.metadata, '$.error') = 'hard_bounce') AS bounced,
+             count(*) FILTER (WHERE e.event_type = 'failed'
+               AND json_extract(e.metadata, '$.error') = 'complaint') AS complaints
+           FROM email_lifecycle_campaigns c LEFT JOIN email_lifecycle_events e
+             ON e.campaign_key = c.key AND e.occurred_at >= ?1 GROUP BY c.priority
+         ), totals AS (
+           SELECT count(*) FILTER (WHERE e.event_type = 'sent' AND c.email_type = 'marketing') AS sent,
+             count(*) FILTER (WHERE e.event_type = 'unsubscribed') AS unsubscribed,
+             count(*) FILTER (WHERE e.event_type = 'failed'
+               AND json_extract(e.metadata, '$.classification') = 'provider_blocked') AS blocked
+           FROM email_lifecycle_events e LEFT JOIN email_lifecycle_campaigns c ON c.key = e.campaign_key
+           WHERE e.occurred_at >= ?1
+         )
+         SELECT (totals.blocked > 0 OR EXISTS (
+           SELECT 1 FROM metrics m WHERE m.sent + m.failed >= 500 AND (
+             1.0 * m.bounced / m.sent > 0.02 OR 1.0 * totals.unsubscribed / totals.sent > 0.03
+             OR 1.0 * m.complaints / m.sent > 0.001 OR 1.0 * m.failed / (m.sent + m.failed) > 0.05
+           )
+         )) AS stop FROM totals`
+      )
+      .bind(since),
+  ]);
+  return (query.results[0] as { stop: number } | undefined)?.stop === 1;
+}
+
+export async function retryLifecycleDelivery(
+  database: IAccountDatabase,
+  queueId: string,
+  claimId: string,
+  reason: string,
+  now: Date
+): Promise<boolean> {
+  const retryAt = new Date(now.getTime() + 10 * 60_000).toISOString();
+  const [rescheduled] = await database.batch([
+    database
+      .prepare(
+        `UPDATE email_lifecycle_queue SET reason = ?, scheduled_for = ?, updated_at = ?,
+           processing_claim_id = NULL, processing_claimed_at = NULL, delivery_started_at = NULL
+         WHERE id = ? AND status = 'pending' AND processing_claim_id = ? RETURNING id`
+      )
+      .bind(reason, retryAt, now.toISOString(), queueId, claimId),
+  ]);
+  return rescheduled.results.length > 0;
+}
+
+export async function readLifecycleSuppressionHistory(
+  database: IAccountDatabase,
+  userId: string,
+  campaignKey: string,
+  queueId: string | undefined,
+  timestamps: { cooldown: string; sevenDays: string; seventyTwoHours: string; ninetyDays: string }
+): Promise<{
+  same_campaign: number;
+  all_marketing: number;
+  revenue_recent: number;
+  revenue_total: number;
+  lifecycle_total: number;
+  failures: unknown[];
+}> {
+  const [history, failures] = await database.batch([
+    database
+      .prepare(
+        `SELECT count(*) FILTER (WHERE q.campaign_key = ?1 AND julianday(q.created_at) >= julianday(?2)) AS same_campaign,
+         count(*) FILTER (WHERE c.email_type = 'marketing' AND julianday(q.created_at) >= julianday(?3)) AS all_marketing,
+         count(*) FILTER (WHERE c.email_type = 'marketing' AND c.priority = 'revenue_critical'
+           AND julianday(q.created_at) >= julianday(?4)) AS revenue_recent,
+         count(*) FILTER (WHERE c.email_type = 'marketing' AND c.priority = 'revenue_critical'
+           AND julianday(q.created_at) >= julianday(?3)) AS revenue_total,
+         count(*) FILTER (WHERE c.email_type = 'marketing' AND c.priority IN ('lifecycle', 'education')
+           AND julianday(q.created_at) >= julianday(?3)) AS lifecycle_total
+       FROM email_lifecycle_queue q JOIN email_lifecycle_campaigns c ON c.key = q.campaign_key
+       WHERE q.user_id = ?5 AND q.status = 'sent'
+         AND julianday(q.created_at) >= min(julianday(?2), julianday(?3))
+         AND (?6 IS NULL OR q.id <> ?6)`
+      )
+      .bind(
+        campaignKey,
+        timestamps.cooldown,
+        timestamps.sevenDays,
+        timestamps.seventyTwoHours,
+        userId,
+        queueId ?? null
+      ),
+    database
+      .prepare(
+        `SELECT provider_response FROM email_logs WHERE user_id = ? AND status = 'failed'
+       AND julianday(sent_at) >= julianday(?) ORDER BY sent_at DESC LIMIT 20`
+      )
+      .bind(userId, timestamps.ninetyDays),
+  ]);
+  const counts = history.results[0] as Record<string, number>;
+  return {
+    same_campaign: counts.same_campaign,
+    all_marketing: counts.all_marketing,
+    revenue_recent: counts.revenue_recent,
+    revenue_total: counts.revenue_total,
+    lifecycle_total: counts.lifecycle_total,
+    failures: (failures.results as { provider_response: string | null }[]).map(row =>
+      row.provider_response === null ? null : JSON.parse(row.provider_response)
+    ),
+  };
+}

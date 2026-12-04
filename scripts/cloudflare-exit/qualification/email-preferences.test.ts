@@ -15,7 +15,11 @@ test('email opt-out preserves neighboring switches and cancels the exact owner q
   });
   try {
     const db = await runtime.getD1Database('APP_DB');
-    for (const file of ['0005_account_reads', '0025_email_lifecycle']) {
+    for (const file of [
+      '0005_account_reads',
+      '0025_email_lifecycle',
+      '0026_email_delivery_attempt',
+    ]) {
       const sql = await readFile(
         new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
         'utf8'

@@ -75,13 +75,20 @@ globalThis.fetch = async (input, init) => {
     ) {
       return new Response(null, { status: 401 });
     }
-    const { to, html } = await request.json();
+    const { to, html, subject } = await request.json();
     if (to === 'preview-reset@example.test') {
       const link = html?.match(/href="([^"]+\/auth\/reset-password#token=[a-zA-Z0-9]{24})"/)?.[1];
       if (!link || new URL(link).origin !== env.NEXT_PUBLIC_BASE_URL) {
         return new Response(null, { status: 400 });
       }
       await env.PREVIEW_R2.put(resetMailKey, link);
+    } else if (to === 'preview-lifecycle@example.test') {
+      if (typeof html !== 'string' || !html || typeof subject !== 'string' || !subject) {
+        return new Response(null, { status: 400 });
+      }
+      const messageId = 'preview-lifecycle-' + crypto.randomUUID();
+      await env.PREVIEW_R2.put('preview-mail/lifecycle/' + messageId, subject);
+      return Response.json({ success: true, result: { message_id: messageId } });
     } else if (previewRegistrationEmail.test(to)) {
       const link = html?.match(/href="([^"]+\/auth\/confirm#native=[a-zA-Z0-9_.-]+)"/)?.[1];
       if (!link || new URL(link).origin !== env.NEXT_PUBLIC_BASE_URL) {
@@ -339,7 +346,10 @@ export default {
         request.method === 'POST'
       ) {
         response = await application.fetch(request, env, ctx);
-      } else if (path === cronPath && request.method === 'POST') {
+      } else if (
+        [cronPath, '/api/cron/email-lifecycle'].includes(path) &&
+        request.method === 'POST'
+      ) {
         response = await application.fetch(request, env, ctx);
       } else if (path === '/api/auth/sign-up/email' && request.method === 'POST') {
         const body = await request

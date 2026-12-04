@@ -106,7 +106,7 @@ export async function patchEmailPreferences(
         .prepare(
           `UPDATE email_lifecycle_queue SET status = 'cancelled', reason = 'email_preference_opt_out',
                                              updated_at = ?
-           WHERE user_id = ? AND status = 'pending'`
+           WHERE user_id = ? AND status = 'pending' AND delivery_started_at IS NULL`
         )
         .bind(now, userId),
       database
