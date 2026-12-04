@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import application from '../../../worker.mjs';
+import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 import { serveFixture } from './fixture.mjs';
 
 export * from '../../../worker.mjs';
@@ -41,6 +42,21 @@ export default {
         response = await serveFixture(request, env);
       } else if (path === '/__preview/credit-authority' && request.method === 'POST') {
         response = await creditAuthorityProbe(request, env);
+      } else if (path === '/__preview/credit-snapshot' && request.method === 'POST') {
+        if (!isPreviewOperator(request, env)) {
+          response = new Response(null, { status: 401 });
+        } else {
+          try {
+            await importCreditSnapshotPage(
+              env.APP_DB,
+              env.CREDIT_AUTHORITY.getByName('preview-billing'),
+              await request.json()
+            );
+            response = new Response(null, { status: 204 });
+          } catch (error) {
+            response = Response.json({ error: error.message }, { status: 409 });
+          }
+        }
       } else if (path === '/__preview/fence' && request.method === 'POST') {
         if (isPreviewOperator(request, env)) {
           const control = env.CUTOVER_CONTROL.getByName('application');

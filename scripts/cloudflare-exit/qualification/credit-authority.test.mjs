@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
 
 const { outputFiles } = await build({
   stdin: {
@@ -253,6 +254,36 @@ test('credit grants preserve source references, pool balances and durable projec
       usage_transaction_id: usageId,
       refund_type: 'refund',
     });
+    const imported = {
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      user_id: id,
+      amount: 9,
+      type: 'purchase',
+      reference_id: 'pi_snapshot',
+      description: 'Snapshot fixture',
+      created_at: '2026-12-02T03:02:01.123456Z',
+    };
+    const authority = {
+      importPurchaseReferences: values => call('importPurchaseReferences', values),
+      importSubscriptionReferences: values => call('importSubscriptionReferences', values),
+    };
+    await importCreditSnapshotPage(sink, authority, [imported]);
+    await importCreditSnapshotPage(sink, authority, [imported]);
+    await assert.rejects(
+      importCreditSnapshotPage(sink, authority, [{ ...imported, amount: 10 }]),
+      /constraint/i
+    );
+    assert.equal(await call('addPurchasedCredits', id, 9, imported.reference_id), 64);
+    await call('flush');
+    assert.deepEqual(
+      (
+        await sink
+          .prepare('SELECT * FROM credit_transactions WHERE reference_id = ?')
+          .bind(imported.reference_id)
+          .all()
+      ).results,
+      [imported]
+    );
   } finally {
     await runtime.dispose();
   }
