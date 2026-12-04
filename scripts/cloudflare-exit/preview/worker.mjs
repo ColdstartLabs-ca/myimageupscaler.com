@@ -1381,11 +1381,11 @@ function isPreviewOperator(request, env) {
 }
 
 async function rollbackDrill(request, env) {
-  const { id, scenario, step } = await request.json();
+  const { id, scenario, step, leaseId, proof: suppliedProof } = await request.json();
   if (
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? '') ||
     !['pre-write', 'confirmed', 'ambiguous'].includes(scenario) ||
-    !['prepare', 'begin', 'reopen', 'replay'].includes(step)
+    !['prepare', 'begin', 'reopen', 'replay', 'claim-postgres', 'confirm-postgres'].includes(step)
   ) {
     return new Response(null, { status: 400 });
   }
@@ -1415,10 +1415,35 @@ async function rollbackDrill(request, env) {
     if (step === 'reopen') {
       return Response.json(await control.activate('supabase', 2, 'Synthetic preview reopen'));
     }
-    if (step === 'replay') {
+    if (['replay', 'claim-postgres', 'confirm-postgres'].includes(step)) {
       const state = await control.status();
       if (state.authority !== 'supabase' || state.epoch !== 3 || state.fenced)
         throw new Error('Legacy fixture is not the active authority');
+      if (step !== 'replay') {
+        const payload = JSON.stringify(event);
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+        const proof =
+          'postgres-fixture:' +
+          Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        const delivery = { eventId: event.id, receivedEpoch: 2, proof };
+        if (step === 'confirm-postgres') {
+          if (suppliedProof !== proof || typeof leaseId !== 'string')
+            throw new Error('Invalid PostgreSQL fixture proof');
+          if (!(await inbox.acknowledge(event.id, leaseId, proof)))
+            throw new Error('PostgreSQL fixture lease could not be acknowledged');
+          return Response.json(delivery);
+        }
+        const delivered = await env.CUTOVER_INBOX.prepare(
+          'SELECT delivery_proof FROM cutover_webhook_inbox WHERE event_id=? AND delivered_at IS NOT NULL'
+        )
+          .bind(event.id)
+          .first();
+        if (delivered?.delivery_proof === proof) return Response.json({ delivered: delivery });
+        const lease = await inbox.claim(Date.now(), event.id);
+        if (lease?.receivedEpoch !== 2 || JSON.stringify(lease.event) !== payload)
+          throw new Error('PostgreSQL fixture has no available matching lease');
+        return Response.json({ lease });
+      }
       const key = 'preview-rollback/legacy/' + event.id;
       const proof = 'preview legacy fixture saved ' + event.id;
       const payload = JSON.stringify(event);
