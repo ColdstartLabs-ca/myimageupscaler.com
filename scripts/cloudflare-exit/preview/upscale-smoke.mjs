@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import { identities } from './oauth-fixture.mjs';
 import { stripeWriterEvent } from './stripe-writer-fixture.mjs';
 
 const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
@@ -124,6 +126,78 @@ async function submit(payload, native = false, rehearsed = false) {
   return { response, body };
 }
 
+const galleryWrite = async () => {
+  const body = new FormData();
+  body.set('file', new File([expected], 'cutover-' + jobId + '.webp', { type: 'image/webp' }));
+  return fetch(origin + '/api/gallery', {
+    method: 'POST',
+    headers: { origin, cookie, authorization: 'Bearer ' + operator, ...scope },
+    body,
+    signal: AbortSignal.timeout(20_000),
+  });
+};
+
+async function duringBrowserFence(exercise) {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies(
+      cookie.split('; ').map(pair => {
+        const index = pair.indexOf('=');
+        return { name: pair.slice(0, index), value: pair.slice(index + 1), url: origin };
+      })
+    );
+    const tabs = await Promise.all([context.newPage(), context.newPage()]);
+    await Promise.all(
+      tabs.map(async tab => {
+        const response = await tab.goto(origin + '/pt/dashboard', {
+          waitUntil: 'domcontentloaded',
+        });
+        assert.equal(response.status(), 200);
+        assert.equal(new URL(tab.url()).pathname, '/pt/dashboard');
+      })
+    );
+    const oauth = await browser.newContext();
+    const start = await oauth.request.post(origin + '/api/auth/sign-in/social', {
+      headers: { origin },
+      data: { provider: 'google', returnTo: '/dashboard' },
+    });
+    assert.equal(start.status(), 200);
+    const { url } = await start.json();
+    const authorization = new URL(url).searchParams;
+    assert.ok(authorization.get('state'));
+    const params = new URLSearchParams({
+      state: authorization.get('state'),
+      code: 'fixture-allow.' + authorization.get('code_challenge') + '.',
+    });
+
+    return await exercise(async () => {
+      await Promise.all([
+        ...tabs.map(async tab => {
+          const account = await tab.evaluate(async () => {
+            const response = await fetch('/api/me');
+            return { status: response.status, userId: (await response.json()).userId };
+          });
+          assert.deepEqual(account, { status: 200, userId });
+          assert.equal(new URL(tab.url()).pathname, '/pt/dashboard');
+        }),
+        (async () => {
+          const response = await oauth.request.get(origin + '/api/auth/callback/google?' + params, {
+            maxRedirects: 0,
+          });
+          assert.equal(response.status(), 302);
+          assert.equal(response.headers().location, origin + '/dashboard');
+          const account = await oauth.request.get(origin + '/api/me');
+          assert.equal(account.status(), 200);
+          assert.equal((await account.json()).userId, identities.google.id);
+        })(),
+      ]);
+    });
+  } finally {
+    await browser.close();
+  }
+}
+
 let fenceMs;
 let heldEvent;
 if (scopeId) {
@@ -135,33 +209,43 @@ if (scopeId) {
     .update(created + '.' + JSON.stringify(heldEvent))
     .digest('hex');
 
-  const beganAt = performance.now();
-  await control('fence');
-  try {
-    const [blocked, payment, active, account] = await Promise.all([
-      submit(input, true, true),
-      request('/api/webhooks/stripe', operator, heldEvent, {
-        ...scope,
-        'stripe-signature': 't=' + created + ',v1=' + signature,
-      }),
-      request('/api/upscale?active=1', null, null, { cookie }),
-      request('/api/me', null, null, { cookie }),
-    ]);
-    assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
-    assert.equal(blocked.response.headers.get('retry-after'), '3');
-    assert.equal(payment.status, 200, await payment.clone().text());
-    assert.deepEqual(await payment.json(), { received: true, queued: true });
-    assert.equal(active.status, 200);
-    assert.ok(!(await active.json()).jobs.some(job => job.jobId === jobId));
-    assert.equal(account.status, 200);
-    const state = await control('state');
-    assert.equal(state.unsettled, 0);
-    assert.equal(state.firstCloudflareWrite, undefined);
-  } finally {
-    assert.equal((await control('resume')).epoch, 3);
-  }
-  fenceMs = Math.round(performance.now() - beganAt);
-  assert.ok(fenceMs < 10_000, 'Upscale fence exceeded 10 seconds: ' + fenceMs);
+  fenceMs = await duringBrowserFence(async checkSessions => {
+    const beganAt = performance.now();
+    await control('fence');
+    try {
+      const [blocked, payment, active, account, gallery, blog] = await Promise.all([
+        submit(input, true, true),
+        request('/api/webhooks/stripe', operator, heldEvent, {
+          ...scope,
+          'stripe-signature': 't=' + created + ',v1=' + signature,
+        }),
+        request('/api/upscale?active=1', null, null, { cookie }),
+        request('/api/me', null, null, { cookie }),
+        galleryWrite(),
+        request('/blog'),
+        checkSessions(),
+      ]);
+      assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
+      assert.equal(blocked.response.headers.get('retry-after'), '3');
+      assert.equal(payment.status, 200, await payment.clone().text());
+      assert.deepEqual(await payment.json(), { received: true, queued: true });
+      assert.equal(active.status, 200);
+      assert.ok(!(await active.json()).jobs.some(job => job.jobId === jobId));
+      assert.equal(account.status, 200);
+      assert.equal(gallery.status, 503, await gallery.clone().text());
+      assert.equal(gallery.headers.get('retry-after'), '3');
+      assert.equal(blog.status, 200);
+      assert.match(await blog.text(), /<title>[^<]*blog/i);
+      const state = await control('state');
+      assert.equal(state.unsettled, 0);
+      assert.equal(state.firstCloudflareWrite, undefined);
+    } finally {
+      assert.equal((await control('resume')).epoch, 3);
+    }
+    const elapsed = Math.round(performance.now() - beganAt);
+    assert.ok(elapsed < 10_000, 'Application fence exceeded 10 seconds: ' + elapsed);
+    return elapsed;
+  });
 }
 
 const starts = await Promise.all(
@@ -201,6 +285,23 @@ if (scopeId) {
   };
   await replay(1);
   await replay(0);
+
+  const save = await galleryWrite();
+  assert.equal(save.status, 201, await save.clone().text());
+  const { data: image } = await save.json();
+  try {
+    assert.equal(image.user_id, userId);
+    const asset = await request(image.signed_url, null, null, { cookie });
+    assert.equal(asset.status, 200);
+    assert.deepEqual(Buffer.from(await asset.arrayBuffer()), expected);
+  } finally {
+    const removed = await fetch(origin + '/api/gallery/' + image.id, {
+      method: 'DELETE',
+      headers: { origin, cookie, authorization: 'Bearer ' + operator, ...scope },
+      signal: AbortSignal.timeout(20_000),
+    });
+    assert.equal(removed.status, 200, await removed.clone().text());
+  }
 }
 
 const statusPath = '/api/upscale?jobId=' + jobId;
