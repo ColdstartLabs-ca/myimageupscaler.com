@@ -692,6 +692,58 @@ export class CreditAuthority extends DurableObject {
     return id;
   }
 
+  #ownedAsyncReservation(userId, jobId) {
+    const [context] = this.storage.sql
+      .exec(
+        `SELECT c.details FROM async_upscale_context c
+         JOIN credit_reservations r ON r.job_id = c.job_id
+         WHERE c.job_id = ? AND r.user_id = ?`,
+        jobId,
+        userId
+      )
+      .toArray();
+    return context ? JSON.parse(context.details) : null;
+  }
+
+  claimAsyncObservation(userId, jobId) {
+    return this.storage.transactionSync(() => {
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation) return { outcome: 'not_found', claimed: false };
+
+      const now = Date.now();
+      const observedAt = new Date(now).toISOString();
+      let token = null;
+      if (
+        reservation.status === 'processing' &&
+        reservation.next_observation_at !== null &&
+        reservation.next_observation_at <= observedAt &&
+        (!reservation.observation_lease_expires_at ||
+          reservation.observation_lease_expires_at <= observedAt) &&
+        (reservation.provider_prediction_id !== null ||
+          reservation.execution_deadline_at <= observedAt)
+      ) {
+        token = crypto.randomUUID();
+        reservation.observation_lease_token = token;
+        reservation.observation_lease_expires_at = new Date(now + 10_000).toISOString();
+        reservation.next_observation_at = new Date(now + 5_000).toISOString();
+        reservation.updated_at = observedAt;
+        this.storage.sql.exec(
+          'UPDATE async_upscale_context SET details = ? WHERE job_id = ?',
+          JSON.stringify(reservation),
+          jobId
+        );
+      }
+      const account = this.#account(userId);
+      return {
+        outcome: 'found',
+        claimed: token !== null,
+        observation_token: token,
+        reservation,
+        balance: { ...account, total: account.subscription + account.purchased },
+      };
+    });
+  }
+
   async recordAsyncPrediction(userId, jobId, attemptId, predictionId) {
     if (typeof predictionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(predictionId)) {
       throw new Error('Invalid provider prediction ID');
@@ -699,17 +751,8 @@ export class CreditAuthority extends DurableObject {
     await this.#scheduleProjection();
     return this.storage.transactionSync(() => {
       const sql = this.storage.sql;
-      const [context] = sql
-        .exec(
-          `SELECT c.details FROM async_upscale_context c
-         JOIN credit_reservations r ON r.job_id = c.job_id
-         WHERE c.job_id = ? AND r.user_id = ?`,
-          jobId,
-          userId
-        )
-        .toArray();
-      if (!context) return false;
-      const reservation = JSON.parse(context.details);
+      const reservation = this.#ownedAsyncReservation(userId, jobId);
+      if (!reservation) return false;
       if (reservation.attempt_id !== attemptId) return false;
       if (reservation.provider_prediction_id !== null) {
         return reservation.provider_prediction_id === predictionId;

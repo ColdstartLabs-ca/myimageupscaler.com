@@ -371,6 +371,13 @@ test('credit grants preserve source references, pool balances and durable projec
     await assert.rejects(call('refundReservation', asyncUser, asyncJob), /async/i);
     await call('flush');
     const attemptId = asyncAdmissions[0].reservation.attempt_id;
+    assert.deepEqual(await call('claimAsyncObservation', other, asyncJob), {
+      outcome: 'not_found',
+      claimed: false,
+    });
+    const submitting = await call('claimAsyncObservation', asyncUser, asyncJob);
+    assert.equal(submitting.claimed, false);
+    assert.equal(submitting.observation_token, null);
     assert.equal(
       await call('recordAsyncPrediction', other, asyncJob, attemptId, 'preview_prediction'),
       false
@@ -394,6 +401,21 @@ test('credit grants preserve source references, pool balances and durable projec
     const replay = await call('admitAsyncJob', input);
     assert.equal(replay.reservation.provider_prediction_id, 'preview_prediction');
     assert.equal(replay.reservation.provider_phase, 'processing');
+    const observers = await Promise.all(
+      Array.from({ length: 20 }, () => call('claimAsyncObservation', asyncUser, asyncJob))
+    );
+    const winners = observers.filter(result => result.claimed);
+    assert.equal(winners.length, 1);
+    const [winner] = winners;
+    assert.equal(winner.reservation.observation_lease_token, winner.observation_token);
+    assert.equal(winner.reservation.attempt_id, attemptId);
+    assert.deepEqual(winner.balance, replay.balance);
+    assert.equal(
+      Date.parse(winner.reservation.observation_lease_expires_at) -
+        Date.parse(winner.reservation.next_observation_at),
+      5_000
+    );
+    assert.equal(observers.filter(result => result.observation_token === null).length, 19);
     await sink
       .prepare(
         `CREATE TRIGGER fail_prediction_projection BEFORE UPDATE OF provider_prediction_id
