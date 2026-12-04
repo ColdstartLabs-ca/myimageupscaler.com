@@ -171,6 +171,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - Preview version `276945d7-4441-4aef-bef3-682577e3667f` authenticated `GET /api/me` using the signed first-party cookie and the live D1 session. The preceding version returned 401 for the same request. The updated route returned the cookie owner’s profile despite a forged user header and query parameter. A modified cookie, explicit invalid bearer token, and revoked session each returned 401. Two Workerd qualification checks, 49 targeted tests, `yarn verify`, both builds, Chromium account/R2 smoke and the signed Stripe inbox smoke passed. An independent D1 query also verified that the automatic cron still staged an unpolled upscale on this version. Before a production bridge soak, verify source-session eligibility and revocation in addition to bearer authentication. Other protected routes and automatic browser bridging remain open.
 
+- Preview version `514ff5ff-ebaa-417c-8579-fd31e6e11623` bound the native exchange to the verified legacy session UUID. Two concurrent exchanges issued the same cookie, and a refreshed legacy token kept that session. Both native and synthetic source sign-out revoked the linked cookie. The source sign-out blocked re-exchange. An independent D1 read confirmed one durable revocation record and zero native sessions for that source session. The preview used a synthetic GoTrue fixture. Production source revocation delivery and automatic browser exchange remain open. The focused tests, `yarn verify`, both builds, Chromium account/R2 smoke and signed Stripe inbox smoke passed.
+
 ### Phase 5: Full Staging Cutover Rehearsal & Rollback Drill
 
 **Status:** NOT STARTED

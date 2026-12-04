@@ -17,16 +17,20 @@ export type NativeAuthDatabase = Extract<
 const legacyBcrypt = /^\$2[aby]\$10\$[./0-9A-Za-z]{53}$/;
 const signInEmail = z.string().email().max(254);
 
-const legacySessionBridge = {
+const legacySessionBridge = (database: NativeAuthDatabase) => ({
   id: 'legacy-session-bridge',
   endpoints: {
     bridgeLegacySession: createAuthEndpoint.serverOnly(
       {
         method: 'POST',
-        body: z.object({ userId: z.string().uuid(), email: signInEmail }),
+        body: z.object({
+          userId: z.string().uuid(),
+          email: signInEmail,
+          legacySessionId: z.string().uuid(),
+        }),
       },
       async ctx => {
-        const { userId, email } = ctx.body;
+        const { userId, email, legacySessionId } = ctx.body;
         const { internalAdapter } = ctx.context;
         const user = await internalAdapter.findUserById(userId);
         if (!user?.emailVerified || user.email.toLowerCase() !== email.toLowerCase()) {
@@ -37,21 +41,44 @@ const legacySessionBridge = {
           disableCookieCache: true,
           disableRefresh: true,
         });
-        if (current?.user.id === userId) return new Response(null, { status: 204 });
-        if (current) {
+        if (current && current.user.id !== userId) {
           throw new APIError('CONFLICT', {
             message: 'Existing session belongs to another account',
           });
         }
 
-        const session = await internalAdapter.createSession(userId);
+        const findLinkedSession = async () => {
+          const {
+            results: [linked],
+          } = await database
+            .prepare('SELECT token FROM session WHERE legacySessionId = ? AND userId = ?')
+            .bind(legacySessionId, userId)
+            .all<{ token: string }>();
+          return linked ? (await internalAdapter.findSession(linked.token))?.session : undefined;
+        };
+        await database
+          .prepare(
+            'DELETE FROM session WHERE legacySessionId = ? AND userId = ? AND julianday(expiresAt) <= julianday(?)'
+          )
+          .bind(legacySessionId, userId, new Date().toISOString())
+          .all();
+        let session = await findLinkedSession();
+        if (!session) {
+          try {
+            session = await internalAdapter.createSession(userId, false, { legacySessionId }, true);
+          } catch (error) {
+            session = await findLinkedSession();
+            if (!session) throw error;
+          }
+        }
+        if (current?.session.id === session.id) return new Response(null, { status: 204 });
         await setSessionCookie(ctx, { session, user });
         return new Response(null, { status: 204 });
       }
     ),
   },
-};
-type NativeAuthOptions = BetterAuthOptions & { plugins: [typeof legacySessionBridge] };
+});
+type NativeAuthOptions = BetterAuthOptions & { plugins: [ReturnType<typeof legacySessionBridge>] };
 
 export function createNativeAuth(
   database: NativeAuthDatabase,
@@ -62,7 +89,12 @@ export function createNativeAuth(
     database,
     secret,
     baseURL: origin,
-    plugins: [legacySessionBridge],
+    plugins: [legacySessionBridge(database)],
+    session: {
+      additionalFields: {
+        legacySessionId: { type: 'string', required: false, input: false, returned: false },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       disableSignUp: true,

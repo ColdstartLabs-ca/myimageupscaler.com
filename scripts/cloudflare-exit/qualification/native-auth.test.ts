@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { hash } from 'bcryptjs';
 import { Miniflare } from 'miniflare';
+import { readVerifiedLegacySessionId } from '../../../server/cloudflare/legacy-auth';
 import { createNativeAuth } from '../../../server/cloudflare/native-auth';
 import { readNativeSessionUser } from '../../../server/cloudflare/native-session';
 
@@ -14,18 +15,30 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
   });
   try {
     const db = await runtime.getD1Database('APP_DB');
-    const schema = await readFile(
-      new URL('../../../d1/migrations/0012_native_auth.sql', import.meta.url),
-      'utf8'
+    const schema = await Promise.all(
+      ['0012_native_auth.sql', '0013_legacy_session_link.sql'].map(file =>
+        readFile(new URL('../../../d1/migrations/' + file, import.meta.url), 'utf8')
+      )
     );
     await db.batch(
       schema
+        .join('\n')
         .split(';')
         .map(sql => sql.trim())
         .filter(Boolean)
         .map(sql => db.prepare(sql))
     );
 
+    const revocations = await readFile(
+      new URL('../../../d1/migrations/0014_legacy_session_revocations.sql', import.meta.url),
+      'utf8'
+    );
+    await db.batch(
+      revocations
+        .trim()
+        .split('\n\n')
+        .map(sql => db.prepare(sql))
+    );
     const userId = crypto.randomUUID();
     const email = 'migrated@example.test';
     const password = 'fixture-password';
@@ -77,14 +90,20 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
     assert.equal((await login(password, origin, '192.0.2.3')).status, 200);
     assert.equal(await storedHash(), upgraded);
 
-    const bridged = await auth.api.bridgeLegacySession({
-      asResponse: true,
-      body: { userId, email },
-      headers: new Headers(),
-    });
+    const legacySessionId = crypto.randomUUID();
+    const source = { userId, email, legacySessionId };
+    const mint = () =>
+      auth.api.bridgeLegacySession({
+        asResponse: true,
+        body: source,
+        headers: new Headers(),
+      });
+    const [bridged, concurrent] = await Promise.all([mint(), mint()]);
     assert.equal(bridged.status, 204);
+    assert.equal(concurrent.status, 204);
     const bridgeCookie = bridged.headers.getSetCookie()[0]?.split(';')[0];
     assert.ok(bridgeCookie);
+    assert.equal(concurrent.headers.getSetCookie()[0]?.split(';')[0], bridgeCookie);
     const bridgeHeaders = new Headers({ cookie: bridgeCookie });
     const bridgeSession = await auth.api.getSession({ headers: bridgeHeaders });
     assert.equal(bridgeSession?.user.id, userId);
@@ -98,14 +117,14 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
     );
     const replay = await auth.api.bridgeLegacySession({
       asResponse: true,
-      body: { userId, email },
+      body: source,
       headers: bridgeHeaders,
     });
     assert.equal(replay.status, 204);
     assert.deepEqual(replay.headers.getSetCookie(), []);
     const mismatched = await auth.api.bridgeLegacySession({
       asResponse: true,
-      body: { userId, email: 'different@example.test' },
+      body: { ...source, email: 'different@example.test' },
       headers: new Headers(),
     });
     assert.equal(mismatched.status, 409);
@@ -114,7 +133,51 @@ test('Better Auth upgrades a migrated credential and preserves the UUID in its D
       .bind('2020-01-01T00:00:00.000Z', bridgeSession?.session.id)
       .run();
     assert.equal(await readNativeSessionUser(db, bridgeHeaders, origin, secret), null);
+    const renewed = await mint();
+    assert.equal(renewed.status, 204);
+    assert.notEqual(renewed.headers.getSetCookie()[0]?.split(';')[0], bridgeCookie);
+    assert.equal(
+      await db
+        .prepare('SELECT count(*) AS n FROM session WHERE legacySessionId = ?')
+        .bind(legacySessionId)
+        .first('n'),
+      1
+    );
+    const linkedCookie = renewed.headers.getSetCookie()[0]?.split(';')[0];
+    assert.ok(linkedCookie);
+    await db
+      .prepare('INSERT INTO legacy_session_revocations (session_id, revoked_at) VALUES (?, ?)')
+      .bind(legacySessionId, new Date().toISOString())
+      .run();
+    assert.equal(
+      await readNativeSessionUser(db, new Headers({ cookie: linkedCookie }), origin, secret),
+      null
+    );
+    await assert.rejects(
+      auth.api.bridgeLegacySession({ body: source, headers: new Headers() }),
+      /Legacy session revoked/
+    );
   } finally {
     await runtime.dispose();
   }
+});
+
+test('migration requires a source session on the already verified legacy identity', () => {
+  const sub = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const bearer = (claims: Record<string, string>) =>
+    'Bearer header.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
+  assert.equal(readVerifiedLegacySessionId(bearer({ sub, session_id: sessionId }), sub), sessionId);
+  assert.equal(
+    readVerifiedLegacySessionId(bearer({ sub, session_id: sessionId }), crypto.randomUUID()),
+    null
+  );
+  assert.equal(readVerifiedLegacySessionId(bearer({ sub }), sub), null);
+  assert.equal(
+    readVerifiedLegacySessionId(
+      bearer({ sub, session_id: '00000000-0000-0000-0000-000000000000' }),
+      sub
+    ),
+    null
+  );
 });

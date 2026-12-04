@@ -29,13 +29,15 @@ const bridge = (session, options = {}) =>
   });
 assert.equal((await bridge(null, { 'x-user-id': owner.user.id })).status, 401);
 assert.equal((await bridge(owner, { origin: 'https://another.example.test' })).status, 403);
-const response = await bridge(owner, {
-  'x-user-id': other.user.id,
-  'x-user-email': other.user.email,
-});
+const [response, concurrent] = await Promise.all([
+  bridge(owner, { 'x-user-id': other.user.id, 'x-user-email': other.user.email }),
+  bridge(owner),
+]);
 assert.equal(response.status, 204, await response.text());
+assert.equal(concurrent.status, 204, await concurrent.text());
 assert.equal(response.headers.get('cache-control'), 'private, no-store');
 const cookies = response.headers.getSetCookie();
+assert.deepEqual(concurrent.headers.getSetCookie(), cookies);
 assert.ok(cookies.some(cookie => /HttpOnly/i.test(cookie) && /Secure/i.test(cookie)));
 const cookie = cookies.map(value => value.split(';')[0]).join('; ');
 const session = await request('/api/auth/get-session', { headers: { cookie } });
@@ -59,6 +61,15 @@ assert.equal(
 const replay = await bridge(owner, { cookie });
 assert.equal(replay.status, 204);
 assert.deepEqual(replay.headers.getSetCookie(), []);
+const refreshed = await request('/__preview/supabase/auth/v1/token?grant_type=refresh_token', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ refresh_token: owner.refresh_token }),
+});
+assert.equal(refreshed.status, 200);
+const afterRefresh = await bridge(await refreshed.json());
+assert.equal(afterRefresh.status, 204);
+assert.deepEqual(afterRefresh.headers.getSetCookie(), cookies);
 const wrongSession = await bridge(other, { cookie });
 assert.equal(wrongSession.status, 409);
 assert.deepEqual(wrongSession.headers.getSetCookie(), []);
@@ -68,6 +79,20 @@ const signedOut = await request('/api/auth/sign-out', {
 });
 assert.equal(signedOut.status, 200);
 assert.equal((await request('/api/me', { headers: { cookie } })).status, 401);
-console.log(
-  'Native cookies preserved the account UUID, resisted forgery and stopped working after sign-out.'
-);
+
+const linkedAgain = await bridge(owner);
+assert.equal(linkedAgain.status, 204);
+const linkedCookie = linkedAgain.headers
+  .getSetCookie()
+  .map(value => value.split(';')[0])
+  .join('; ');
+assert.notEqual(linkedCookie, cookie);
+const sourceLogout = await request('/__preview/supabase/auth/v1/logout', {
+  method: 'POST',
+  headers: { authorization: 'Bearer ' + owner.access_token },
+});
+assert.equal(sourceLogout.status, 204);
+assert.equal((await request('/api/me', { headers: { cookie: linkedCookie } })).status, 401);
+assert.equal((await bridge(owner)).status, 401);
+const claims = JSON.parse(Buffer.from(owner.access_token.split('.')[1], 'base64url').toString());
+console.log(JSON.stringify({ userId: owner.user.id, revokedLegacySessionId: claims.session_id }));

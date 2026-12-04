@@ -1,4 +1,5 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { readVerifiedLegacySessionId } from '@server/cloudflare/legacy-auth';
 import { createNativeAuth, type NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { serverEnv } from '@shared/config/env';
 
@@ -29,7 +30,10 @@ async function handle(request: Request): Promise<Response> {
   if (bridge) {
     const userId = request.headers.get('x-user-id');
     const email = request.headers.get('x-user-email');
-    if (!userId || !email) {
+    const legacySessionId = userId
+      ? readVerifiedLegacySessionId(request.headers.get('authorization'), userId)
+      : null;
+    if (!userId || !email || !legacySessionId) {
       return Response.json(
         { error: 'Verified legacy identity required' },
         {
@@ -40,7 +44,7 @@ async function handle(request: Request): Promise<Response> {
     }
     response = await auth.api.bridgeLegacySession({
       asResponse: true,
-      body: { userId, email },
+      body: { userId, email, legacySessionId },
       headers: request.headers,
     });
   } else {

@@ -49,7 +49,7 @@ function user(id) {
     user_metadata: {},
   };
 }
-async function session(id, env) {
+async function session(id, env, legacySessionId = crypto.randomUUID()) {
   const now = Math.floor(Date.now() / 1000);
   const payload = {
     sub: id,
@@ -58,25 +58,41 @@ async function session(id, env) {
     role: 'authenticated',
     exp: now + 3600,
     iat: now,
+    session_id: legacySessionId,
   };
   const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode(payload);
   return {
     access_token: unsigned + '.' + (await signature(unsigned, env.PREVIEW_SESSION_KEY)),
-    refresh_token: id + '.' + (await signature('refresh:' + id, env.PREVIEW_SESSION_KEY)),
+    refresh_token:
+      id +
+      '.' +
+      legacySessionId +
+      '.' +
+      (await signature('refresh:' + id + ':' + legacySessionId, env.PREVIEW_SESSION_KEY)),
     token_type: 'bearer',
     expires_in: 3600,
     expires_at: now + 3600,
     user: user(id),
   };
 }
-async function getTokenUser(request, env) {
+function isRevokedFixtureSession(id, env) {
+  return env.APP_DB.prepare(
+    'SELECT session_id FROM legacy_session_revocations WHERE session_id = ?'
+  )
+    .bind(id)
+    .first();
+}
+
+async function getFixtureSession(request, env) {
   const token = request.headers.get('authorization')?.replace(/^Bearer /i, '') ?? '';
   const [header, payload, mac] = token.split('.');
   if (!mac || mac !== (await signature(header + '.' + payload, env.PREVIEW_SESSION_KEY)))
     return null;
   try {
     const decoded = JSON.parse(atob(payload.replaceAll('-', '+').replaceAll('_', '/')));
-    return decoded.exp > Date.now() / 1000 && accounts.has(decoded.sub) ? user(decoded.sub) : null;
+    if (decoded.exp <= Date.now() / 1000 || !accounts.has(decoded.sub)) return null;
+    if (decoded.session_id && (await isRevokedFixtureSession(decoded.session_id, env))) return null;
+    return { user: user(decoded.sub), legacySessionId: decoded.session_id };
   } catch {
     return null;
   }
@@ -94,10 +110,20 @@ export async function serveFixture(request, env) {
       if (id) return Response.json(await session(id, env));
     }
     if (grant === 'refresh_token' && typeof body.refresh_token === 'string') {
-      const [id, proof] = body.refresh_token.split('.');
+      const [id, legacySessionId, proof] = body.refresh_token.split('.');
       if (
         accounts.has(id) &&
-        proof === (await signature('refresh:' + id, env.PREVIEW_SESSION_KEY))
+        proof ===
+          (await signature('refresh:' + id + ':' + legacySessionId, env.PREVIEW_SESSION_KEY))
+      ) {
+        return (await isRevokedFixtureSession(legacySessionId, env))
+          ? unauthorized()
+          : Response.json(await session(id, env, legacySessionId));
+      }
+      if (
+        accounts.has(id) &&
+        !proof &&
+        legacySessionId === (await signature('refresh:' + id, env.PREVIEW_SESSION_KEY))
       ) {
         return Response.json(await session(id, env));
       }
@@ -106,11 +132,22 @@ export async function serveFixture(request, env) {
   }
   if (path === '/auth/v1/user' && request.method === 'GET') {
     if (!env.PREVIEW_SESSION_KEY) return unauthorized();
-    const current = await getTokenUser(request, env);
-    return current ? Response.json(current) : unauthorized();
+    const current = await getFixtureSession(request, env);
+    return current ? Response.json(current.user) : unauthorized();
   }
-  if (path === '/auth/v1/logout' && request.method === 'POST')
+  if (path === '/auth/v1/logout' && request.method === 'POST') {
+    if (!env.PREVIEW_SESSION_KEY) return unauthorized();
+    const current = await getFixtureSession(request, env);
+    if (!current) return unauthorized();
+    if (current.legacySessionId) {
+      await env.APP_DB.prepare(
+        'INSERT INTO legacy_session_revocations (session_id, revoked_at) VALUES (?, ?) ON CONFLICT DO NOTHING'
+      )
+        .bind(current.legacySessionId, new Date().toISOString())
+        .run();
+    }
     return new Response(null, { status: 204 });
+  }
   if (path === '/rest/v1/rpc/reconcile_stale_credit_reservations' && request.method === 'POST') {
     if (request.headers.get('apikey') !== 'preview-fixture-service-key') return unauthorized();
     return Response.json([{ refunded_count: 0, quarantined_count: 0 }]);
