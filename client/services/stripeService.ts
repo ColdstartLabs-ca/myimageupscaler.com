@@ -467,6 +467,14 @@ export class StripeService {
     };
   }
 
+  static async requestAutoTopUpSettings(method: 'GET' | 'PUT' = 'GET'): Promise<Response> {
+    return fetch('/api/auto-top-up/settings', {
+      method,
+      headers: await getBillingMutationHeaders(),
+      ...(method === 'PUT' ? { body: JSON.stringify({ enabled: false }) } : {}),
+    });
+  }
+
   /**
    * Get the current user's profile
    * @returns The user's profile with credits and subscription info

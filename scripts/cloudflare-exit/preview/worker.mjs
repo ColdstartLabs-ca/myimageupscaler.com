@@ -67,6 +67,24 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    if (request.method === 'GET' && url.pathname === '/v1/payment_intents/pi_preview_auto_top_up') {
+      return Response.json({
+        id: 'pi_preview_auto_top_up',
+        customer: 'cus_preview_auto_top_up',
+        status: 'requires_payment_method',
+      });
+    }
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/v1/payment_intents/pi_preview_auto_top_up/cancel' &&
+      request.headers.get('idempotency-key') === 'miu_disable_auto_top_up:pi_preview_auto_top_up'
+    ) {
+      return Response.json({
+        id: 'pi_preview_auto_top_up',
+        customer: 'cus_preview_auto_top_up',
+        status: 'canceled',
+      });
+    }
     const checkoutOwner = '63333333-3333-4333-8333-333333333333';
     const checkoutCustomer = 'cus_preview_checkout_admin';
     const checkoutPrice = 'price_preview_credit_pack_small';
@@ -739,6 +757,8 @@ export default {
           body?.cohortId === 'preview-recovery' && body?.audienceKey === 'checkout_abandoner'
             ? await application.fetch(request, env, ctx)
             : new Response(null, { status: 400 });
+      } else if (path === '/api/auto-top-up/settings' && request.method === 'PUT') {
+        response = await application.fetch(request, env, ctx);
       } else if (path === '/api/checkout' && request.method === 'POST') {
         const body = await request
           .clone()

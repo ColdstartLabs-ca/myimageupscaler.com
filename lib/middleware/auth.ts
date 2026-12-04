@@ -81,6 +81,7 @@ export async function verifyApiAuth(
       '/api/protected/example',
       '/api/upscale',
       '/api/credits/history',
+      '/api/auto-top-up/settings',
       '/api/email/preferences',
       '/api/gallery',
       '/api/models',
@@ -115,6 +116,7 @@ export async function verifyApiAuth(
       ].includes(pathname)) ||
     (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
     (req.method === 'PATCH' && pathname === '/api/email/preferences') ||
+    (req.method === 'PUT' && pathname === '/api/auto-top-up/settings') ||
     (['PATCH', 'DELETE'].includes(req.method) && pathname === '/api/protected/example');
   if (!req.headers.has('Authorization') && (nativeRead || nativeMutation)) {
     try {

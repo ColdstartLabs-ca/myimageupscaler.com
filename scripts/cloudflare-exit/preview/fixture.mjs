@@ -17,6 +17,7 @@ const accounts = new Map([
   ['65333333-3333-4333-8333-333333333333', 'preview-discount@example.test'],
   ['66333333-3333-4333-8333-333333333333', 'preview-prefs@example.test'],
   ['69333333-3333-4333-8333-333333333333', 'preview-plan-change@example.test'],
+  ['76333333-3333-4333-8333-333333333333', 'preview-auto-top-up@example.test'],
 ]);
 
 const textEncoder = new TextEncoder();

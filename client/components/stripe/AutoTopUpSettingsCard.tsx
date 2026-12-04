@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { supabase } from '@server/supabase/supabaseClient';
+import { StripeService } from '@client/services/stripeService';
 
 interface IAutoTopUpSettings {
   enabled: boolean;
@@ -33,16 +33,7 @@ export function AutoTopUpSettingsCard(): JSX.Element | null {
   const [error, setError] = useState<string | null>(null);
 
   const request = useCallback(async (method: 'GET' | 'PUT' = 'GET') => {
-    const { data } = await supabase.auth.getSession();
-    if (!data.session?.access_token) throw new Error('Authentication required');
-    const response = await fetch('/api/auto-top-up/settings', {
-      method,
-      headers: {
-        authorization: `Bearer ${data.session.access_token}`,
-        ...(method === 'PUT' ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(method === 'PUT' ? { body: JSON.stringify({ enabled: false }) } : {}),
-    });
+    const response = await StripeService.requestAutoTopUpSettings(method);
     if (!response.ok) throw new Error('Unable to update auto top-up');
     return (await response.json()).data as IAutoTopUpSettings | null;
   }, []);

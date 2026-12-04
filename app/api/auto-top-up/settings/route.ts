@@ -1,3 +1,9 @@
+import { verifyApiAuth } from '@/lib/middleware/auth';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  disableD1AutoTopUp,
+  readD1AutoTopUpSettings,
+} from '@server/cloudflare/auto-top-up-settings';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
@@ -14,8 +20,28 @@ async function authenticate(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
-  const user = await authenticate(request);
+  const database = configuredApplicationDatabase('AUTO_TOP_UP_SETTINGS_ON_D1');
+  const auth = database ? await verifyApiAuth(request) : null;
+  if (auth && 'error' in auth) return auth.error;
+  const user = auth?.user ?? (await authenticate(request));
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (database) {
+    try {
+      const [settings, autoTopUpEligible, repeatPurchaseEligible] = await Promise.all([
+        readD1AutoTopUpSettings(database, user.id),
+        isRevenueFeatureEligible(user.id, 'auto_top_up', database),
+        isRevenueFeatureEligible(user.id, 'repeat_purchase', database),
+      ]);
+      return NextResponse.json({
+        ...settings,
+        autoTopUpEligible,
+        repeatPurchaseEligible,
+        repeatPackKey: repeatPurchaseEligible ? settings.repeatPackKey : null,
+      });
+    } catch {
+      return NextResponse.json({ error: 'Unable to load settings' }, { status: 500 });
+    }
+  }
   const [settingsResult, autoTopUpEligible, repeatPurchaseEligible] = await Promise.all([
     supabaseAdmin
       .from('auto_top_up_settings')
@@ -50,11 +76,42 @@ export async function GET(request: NextRequest) {
 const disableSchema = z.object({ enabled: z.literal(false) }).strict();
 
 export async function PUT(request: NextRequest) {
-  const user = await authenticate(request);
+  const database = configuredApplicationDatabase('AUTO_TOP_UP_SETTINGS_ON_D1');
+  const auth = database ? await verifyApiAuth(request) : null;
+  if (auth && 'error' in auth) return auth.error;
+  const user = auth?.user ?? (await authenticate(request));
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const parsed = disableSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success)
     return NextResponse.json({ error: 'Invalid settings update' }, { status: 400 });
+  if (database) {
+    try {
+      const status = await disableD1AutoTopUp(database, user.id);
+      if (status === 'charge_pending') {
+        return NextResponse.json(
+          { error: 'Unable to safely cancel the active auto top-up charge' },
+          { status: 503 }
+        );
+      }
+      if (status === 'setting_changed') {
+        return NextResponse.json(
+          { error: 'Auto top-up settings changed. Refresh and retry.' },
+          { status: 409 }
+        );
+      }
+      await trackServerEvent(
+        'auto_top_up_disabled',
+        { cancelledAttempt: status === 'cancelled' },
+        {
+          apiKey: serverEnv.AMPLITUDE_API_KEY,
+          userId: user.id,
+        }
+      );
+      return NextResponse.json({ data: { enabled: false, pending_enabled: false } });
+    } catch {
+      return NextResponse.json({ error: 'Unable to disable auto top-up' }, { status: 500 });
+    }
+  }
   const { data: attempt, error: attemptError } = await supabaseAdmin
     .from('auto_top_up_attempts')
     .select('id, stripe_payment_intent_id')

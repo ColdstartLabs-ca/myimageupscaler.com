@@ -516,6 +516,32 @@ describe('POST /api/checkout price alignment', () => {
     expect(sessionCreateMock).not.toHaveBeenCalled();
   });
 
+  test('reads the native D1 auto top-up settings and recent purchase for the verified owner', async () => {
+    const bind = vi.fn();
+    const db = {
+      prepare: vi.fn(() => ({ bind })),
+      batch: vi.fn().mockResolvedValueOnce([
+        {
+          results: [{ enabled: 1, pending_enabled: 0, threshold_credits: 3, pack_key: 'small' }],
+        },
+        { results: [{ description: 'Credit pack purchase - small - fixture' }] },
+      ]),
+    };
+    contextMock.mockReturnValue({ env: { AUTO_TOP_UP_SETTINGS_ON_D1: '1', APP_DB: db } });
+    verifyAuthMock.mockResolvedValue({ user: { id: 'native-owner' } });
+    revenueFeatureEligibleMock.mockResolvedValue(true);
+    const response = await GETAutoTopUp(
+      new NextRequest('https://example.com/api/auto-top-up/settings')
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      repeatPackKey: 'small',
+      data: { enabled: true, pending_enabled: false, threshold_credits: 3, pack_key: 'small' },
+    });
+    expect(bind.mock.calls).toEqual([['native-owner'], ['native-owner']]);
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
   test('disables active and pending auto top-up immediately for the authenticated user', async () => {
     const response = await PUTAutoTopUp(
       new NextRequest('https://example.com/api/auto-top-up/settings', {
