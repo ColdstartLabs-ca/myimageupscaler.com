@@ -2,8 +2,11 @@ import { DurableObject } from 'cloudflare:workers';
 
 const maxCredits = 2_147_483_647;
 const projectionDelay = 1_000;
+const hourMs = 3_600_000;
+const halfOpenMs = 180_000;
 const validUserId = value =>
   typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const validProvider = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
 const schema = `
   CREATE TABLE IF NOT EXISTS credit_accounts (
     user_id TEXT PRIMARY KEY NOT NULL,
@@ -44,6 +47,29 @@ const schema = `
     consumed_purchased INTEGER NOT NULL CHECK (consumed_purchased >= 0),
     refund_transaction_id TEXT UNIQUE REFERENCES credit_ledger(transaction_id)
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS batch_usage (
+    user_id TEXT NOT NULL REFERENCES credit_accounts(user_id),
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL CHECK (count > 0),
+    PRIMARY KEY (user_id, window_start)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS provider_health_state (
+    provider TEXT PRIMARY KEY NOT NULL,
+    status TEXT NOT NULL DEFAULT 'closed' CHECK (status IN ('closed', 'open', 'half_open')),
+    consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    opened_until INTEGER,
+    half_open_since INTEGER,
+    last_success_at INTEGER,
+    last_failure_at INTEGER,
+    updated_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS provider_health_events (
+    id INTEGER PRIMARY KEY,
+    provider TEXT NOT NULL REFERENCES provider_health_state(provider),
+    success INTEGER NOT NULL CHECK (success IN (0, 1)),
+    failure_kind TEXT,
+    created_at INTEGER NOT NULL
+  );
 `;
 
 export class CreditAuthority extends DurableObject {
@@ -141,6 +167,162 @@ export class CreditAuthority extends DurableObject {
       throw new Error('A payment reference is required');
     }
     return this.#grant('purchase', userId, amount, reference, description);
+  }
+
+  checkAndIncrementBatchLimit(userId, limit, windowHours = 1) {
+    if (
+      !validUserId(userId) ||
+      !Number.isInteger(limit) ||
+      limit <= 0 ||
+      limit > maxCredits ||
+      !Number.isInteger(windowHours) ||
+      windowHours <= 0 ||
+      windowHours > maxCredits
+    ) {
+      throw new Error('Invalid batch usage limit');
+    }
+    const start = Math.floor(Date.now() / hourMs) * hourMs;
+    const reset = new Date(start + windowHours * hourMs).toISOString();
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const [accepted] = sql
+        .exec(
+          `INSERT INTO batch_usage VALUES (?, ?, 1)
+         ON CONFLICT(user_id, window_start) DO UPDATE SET count = batch_usage.count + 1
+         WHERE batch_usage.count < ? RETURNING count`,
+          userId,
+          start,
+          limit
+        )
+        .toArray();
+      const { count } =
+        accepted ??
+        sql
+          .exec(
+            'SELECT count FROM batch_usage WHERE user_id = ? AND window_start = ?',
+            userId,
+            start
+          )
+          .one();
+      return { allowed: !!accepted, current_count: count, batch_limit: limit, reset_at: reset };
+    });
+  }
+
+  importBatchUsage(userId, windowStart, count) {
+    if (
+      !validUserId(userId) ||
+      !Number.isSafeInteger(windowStart) ||
+      windowStart % hourMs !== 0 ||
+      !Number.isInteger(count) ||
+      count <= 0 ||
+      count > maxCredits
+    ) {
+      throw new Error('Invalid imported batch usage');
+    }
+    this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      sql.exec(
+        'INSERT INTO batch_usage VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+        userId,
+        windowStart,
+        count
+      );
+      const previous = sql
+        .exec(
+          'SELECT count FROM batch_usage WHERE user_id = ? AND window_start = ?',
+          userId,
+          windowStart
+        )
+        .one();
+      if (previous.count !== count)
+        throw new Error('Imported batch usage differs from current count');
+    });
+  }
+
+  acquireProviderPermit(provider) {
+    if (!validProvider(provider)) throw new Error('Invalid processing provider');
+    const now = Date.now();
+    return this.storage.transactionSync(() => {
+      const state = this.#providerState(provider, now);
+      if (state.status === 'open' && state.opened_until > now) return false;
+      if (state.status === 'half_open' && state.half_open_since > now - halfOpenMs) return false;
+      if (state.status !== 'closed') {
+        this.storage.sql.exec(
+          "UPDATE provider_health_state SET status = 'half_open', half_open_since = ?, updated_at = ? WHERE provider = ?",
+          now,
+          now,
+          provider
+        );
+      }
+      return true;
+    });
+  }
+
+  recordProviderOutcome(
+    provider,
+    success,
+    failureKind = null,
+    threshold = 5,
+    cooldownSeconds = 300
+  ) {
+    if (
+      !validProvider(provider) ||
+      typeof success !== 'boolean' ||
+      (failureKind !== null && typeof failureKind !== 'string') ||
+      !Number.isInteger(threshold) ||
+      threshold < 1 ||
+      threshold > maxCredits ||
+      !Number.isInteger(cooldownSeconds) ||
+      cooldownSeconds < 0 ||
+      cooldownSeconds > maxCredits
+    ) {
+      throw new Error('Invalid provider circuit outcome');
+    }
+    const now = Date.now();
+    this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const state = this.#providerState(provider, now);
+      sql.exec(
+        'INSERT INTO provider_health_events (provider, success, failure_kind, created_at) VALUES (?, ?, ?, ?)',
+        provider,
+        Number(success),
+        success ? null : failureKind,
+        now
+      );
+      if (success) {
+        sql.exec(
+          `UPDATE provider_health_state SET status = 'closed', consecutive_failures = 0,
+           opened_until = NULL, half_open_since = NULL, last_success_at = ?, updated_at = ? WHERE provider = ?`,
+          now,
+          now,
+          provider
+        );
+        return;
+      }
+      const failures = state.consecutive_failures + 1;
+      const open =
+        state.status === 'half_open' || failureKind === 'billing' || failures >= threshold;
+      sql.exec(
+        `UPDATE provider_health_state SET status = ?, consecutive_failures = ?, opened_until = ?,
+         half_open_since = NULL, last_failure_at = ?, updated_at = ? WHERE provider = ?`,
+        open ? 'open' : state.status,
+        failures,
+        open ? now + cooldownSeconds * 1000 : state.opened_until,
+        now,
+        now,
+        provider
+      );
+    });
+  }
+
+  #providerState(provider, now) {
+    const sql = this.storage.sql;
+    sql.exec(
+      'INSERT INTO provider_health_state (provider, updated_at) VALUES (?, ?) ON CONFLICT DO NOTHING',
+      provider,
+      now
+    );
+    return sql.exec('SELECT * FROM provider_health_state WHERE provider = ?', provider).one();
   }
 
   #purchaseRecorded(userId, amount, reference) {

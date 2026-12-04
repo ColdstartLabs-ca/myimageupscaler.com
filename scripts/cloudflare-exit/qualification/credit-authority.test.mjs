@@ -72,6 +72,38 @@ test('credit grants preserve source references, pool balances and durable projec
     await sink.prepare('DROP TRIGGER fixture_baseline_failure').run();
     await call('importBalances', id, 3, 24);
     await call('importBalances', other, 4, 2);
+    const quota = await Promise.all(
+      Array.from({ length: 20 }, () => call('checkAndIncrementBatchLimit', other, 3))
+    );
+    assert.deepEqual(
+      quota
+        .filter(result => result.allowed)
+        .map(result => result.current_count)
+        .sort(),
+      [1, 2, 3]
+    );
+    assert.ok(quota.filter(result => !result.allowed).every(result => result.current_count === 3));
+    assert.equal(new Set(quota.map(result => result.reset_at)).size, 1);
+    const sourceWindow = Date.parse(quota[0].reset_at) - 3_600_000;
+    await call('importBatchUsage', id, sourceWindow, 2);
+    await call('importBatchUsage', id, sourceWindow, 2);
+    await assert.rejects(call('importBatchUsage', id, sourceWindow, 1), /differs/);
+    assert.deepEqual(await call('checkAndIncrementBatchLimit', id, 3), {
+      allowed: true,
+      current_count: 3,
+      batch_limit: 3,
+      reset_at: quota[0].reset_at,
+    });
+    const provider = 'preview-image-processing';
+    await call('recordProviderOutcome', provider, false, 'billing');
+    assert.equal(await call('acquireProviderPermit', provider), false);
+    await call('recordProviderOutcome', provider, false, 'billing', 5, 0);
+    const permits = await Promise.all(
+      Array.from({ length: 20 }, () => call('acquireProviderPermit', provider))
+    );
+    assert.equal(permits.filter(Boolean).length, 1);
+    await call('recordProviderOutcome', provider, true);
+    assert.equal(await call('acquireProviderPermit', provider), true);
     await call('importBalances', id, 3, 24);
     assert.deepEqual(
       await sink
