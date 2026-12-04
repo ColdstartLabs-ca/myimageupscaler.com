@@ -660,21 +660,9 @@ export class StripeService {
     cancel_at_period_end: boolean;
     current_period_end: number;
   }> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscriptions/cancel', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify({ reason }),
     });
 

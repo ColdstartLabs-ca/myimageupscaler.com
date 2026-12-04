@@ -111,6 +111,7 @@ export async function verifyApiAuth(
         '/api/checkout/offer',
         '/api/subscription/preview-change',
         '/api/subscription/cancel-scheduled',
+        '/api/subscriptions/cancel',
         '/api/analyze-image',
         '/api/analytics/event',
       ].includes(pathname)) ||

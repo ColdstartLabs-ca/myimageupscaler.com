@@ -129,3 +129,26 @@ VALUES ('sub_preview_plan_change', '69333333-3333-4333-8333-333333333333', 'acti
         strftime('%Y-%m-%dT%H:%M:%fZ', 1800000000, 'unixepoch'), '2026-12-04T04:00:00.000Z',
         '2026-12-04T04:00:00.000Z')
 ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO profiles (id, stripe_customer_id, subscription_status, subscription_tier, created_at, updated_at)
+VALUES ('77333333-3333-4333-8333-333333333333', 'cus_preview_cancel_plan', 'active', 'pro',
+        '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
+VALUES ('77333333-3333-4333-8333-333333333333', 'Preview subscription cancellation',
+        'preview-cancel-plan@example.test', 1, '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO subscriptions (id, user_id, status, price_id, current_period_start, current_period_end,
+                           scheduled_price_id, scheduled_change_date, created_at, updated_at)
+VALUES ('sub_preview_cancel_plan', '77333333-3333-4333-8333-333333333333', 'active',
+        'price_preview_pro_monthly', strftime('%Y-%m-%dT%H:%M:%fZ', 1797408000, 'unixepoch'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 1800000000, 'unixepoch'), 'price_preview_hobby_monthly',
+        strftime('%Y-%m-%dT%H:%M:%fZ', 1800000000, 'unixepoch'), '2026-12-04T04:00:00.000Z',
+        '2026-12-04T04:00:00.000Z')
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO credit_balance_projection (user_id, seq, subscription, purchased)
+VALUES ('77333333-3333-4333-8333-333333333333', 0, 20, 5)
+ON CONFLICT(user_id) DO NOTHING;

@@ -179,6 +179,72 @@ globalThis.fetch = async (input, init) => {
         });
       }
     }
+    const cancelId = 'sub_preview_cancel_plan';
+    const cancelSchedule = 'sub_sched_preview_cancel_plan';
+    const cancelPath = '/v1/subscriptions/' + cancelId;
+    const cancelSchedulePath = '/v1/subscription_schedules/' + cancelSchedule;
+    const releaseKey = 'preview-stripe/cancellation/schedule-release';
+    const cancelKey = 'preview-stripe/cancellation/subscription-update';
+    const cancellation = (released, finalized) => ({
+      id: cancelId,
+      customer: 'cus_preview_cancel_plan',
+      status: 'active',
+      schedule: released ? null : cancelSchedule,
+      cancel_at_period_end: finalized,
+      items: {
+        data: [
+          {
+            price: { id: 'price_preview_pro_monthly' },
+            current_period_start: 1797408000,
+            current_period_end: 1800000000,
+          },
+        ],
+      },
+    });
+    if (url.pathname === cancelPath && request.method === 'GET') {
+      const [released, finalized] = await Promise.all([
+        env.PREVIEW_R2.head(releaseKey),
+        env.PREVIEW_R2.head(cancelKey),
+      ]);
+      return Response.json(cancellation(Boolean(released), Boolean(finalized)));
+    }
+    if (url.pathname === cancelSchedulePath && request.method === 'GET') {
+      const released = await env.PREVIEW_R2.head(releaseKey);
+      return Response.json({
+        id: cancelSchedule,
+        status: released ? 'released' : 'active',
+        subscription: released ? null : cancelId,
+        released_subscription: released ? cancelId : null,
+      });
+    }
+    if (url.pathname === cancelSchedulePath + '/release' && request.method === 'POST') {
+      const key = request.headers.get('idempotency-key');
+      const body = new URLSearchParams(await request.text());
+      if (
+        key !== 'cancel-plan-schedule:' + cancelSchedule ||
+        body.get('preserve_cancel_date') !== 'true'
+      )
+        return new Response(null, { status: 400 });
+      await env.PREVIEW_R2.put(releaseKey, key, { onlyIf: { etagDoesNotMatch: '*' } });
+      return Response.json({
+        id: cancelSchedule,
+        status: 'released',
+        released_subscription: cancelId,
+      });
+    }
+    if (url.pathname === cancelPath && request.method === 'POST') {
+      const key = request.headers.get('idempotency-key');
+      const body = new URLSearchParams(await request.text());
+      if (
+        key !== `cancel-subscription:${cancelId}:2026-12-04T04:00:00.000Z` ||
+        body.get('cancel_at_period_end') !== 'true' ||
+        !(await env.PREVIEW_R2.head(releaseKey))
+      ) {
+        return new Response(null, { status: 400 });
+      }
+      await env.PREVIEW_R2.put(cancelKey, key, { onlyIf: { etagDoesNotMatch: '*' } });
+      return Response.json(cancellation(true, true));
+    }
     const subscriptionId = 'sub_preview_plan_change';
     const scheduleId = 'sub_sched_preview_plan_change';
     const currentPrice = 'price_preview_pro_monthly';
@@ -743,6 +809,7 @@ export default {
           '/api/checkout/offer',
           '/api/subscription/preview-change',
           '/api/subscription/cancel-scheduled',
+          '/api/subscriptions/cancel',
         ].includes(path) &&
           request.method === 'POST') ||
         (path === '/api/email/preferences' && request.method === 'PATCH')
