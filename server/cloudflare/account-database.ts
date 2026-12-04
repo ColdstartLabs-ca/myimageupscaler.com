@@ -1,7 +1,7 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 interface IAccountStatement {
-  bind(...values: (string | number)[]): IAccountStatement;
+  bind(...values: (string | number | null)[]): IAccountStatement;
 }
 
 export interface IAccountDatabase {
@@ -9,16 +9,24 @@ export interface IAccountDatabase {
   batch(statements: IAccountStatement[]): Promise<{ results: unknown[] }[]>;
 }
 
-export function configuredAccountDatabase(): IAccountDatabase | undefined {
+type ApplicationDatabaseFlag = 'ACCOUNT_READS_ON_D1' | 'PROCESSING_JOBS_ON_D1' | 'APP_HEALTH_ON_D1';
+
+export function configuredApplicationDatabase(
+  feature: ApplicationDatabaseFlag
+): IAccountDatabase | undefined {
   let env;
   try {
     env = getCloudflareContext()?.env as
-      | { ACCOUNT_READS_ON_D1?: string; APP_DB?: IAccountDatabase }
+      | (Partial<Record<ApplicationDatabaseFlag, string>> & { APP_DB?: IAccountDatabase })
       | undefined;
   } catch {
     return;
   }
-  if (env?.ACCOUNT_READS_ON_D1 !== '1') return;
-  if (!env.APP_DB) throw new Error('D1 account database binding is unavailable');
+  if (env?.[feature] !== '1') return;
+  if (!env.APP_DB) throw new Error('D1 application database binding is unavailable');
   return env.APP_DB;
+}
+
+export function configuredAccountDatabase(): IAccountDatabase | undefined {
+  return configuredApplicationDatabase('ACCOUNT_READS_ON_D1');
 }

@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { serverEnv } from '@shared/config/env';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getCronJobHealth, type ICronJobHealth } from '@server/services/cronHealth.service';
@@ -14,6 +16,7 @@ interface IHealthCheckResult {
       status: 'pass' | 'fail';
       message: string;
       duration?: number;
+      backend?: 'cloudflare';
     };
     cron: {
       status: 'pass' | 'fail';
@@ -30,33 +33,38 @@ export async function GET(): Promise<NextResponse<IHealthCheckResult>> {
   };
 
   let overallStatus: IHealthCheckResult['status'] = 'healthy';
-  const region = serverEnv.CF_PAGES_URL ? 'Cloudflare' : 'Local';
+  let region = serverEnv.CF_PAGES_URL ? 'Cloudflare' : 'Local';
 
   // Check 1: Database connectivity
   try {
     const dbStart = Date.now();
-    const { error } = await supabaseAdmin.from('profiles').select('id').limit(1);
-    const dbDuration = Date.now() - dbStart;
-
-    if (error) {
-      checks.database = {
-        status: 'fail',
-        message: `Database error: ${error.message}`,
-        duration: dbDuration,
-      };
-      overallStatus = 'unhealthy';
+    const db = configuredApplicationDatabase('APP_HEALTH_ON_D1');
+    if (db) {
+      region = 'Cloudflare';
+      const credit = configuredCreditAuthority<{ health(): Promise<boolean> }>();
+      if (!credit) throw new Error('Credit authority is unconfigured');
+      const [, ready] = await Promise.all([
+        db.batch([
+          db.prepare(
+            'SELECT p.id, b.seq FROM profiles p LEFT JOIN credit_balance_projection b ON b.user_id = p.id LIMIT 1'
+          ),
+        ]),
+        credit.authority.health(),
+      ]);
+      if (!ready) throw new Error('Credit authority is unavailable');
     } else {
-      checks.database = {
-        status: 'pass',
-        message: 'Database connection successful',
-        duration: dbDuration,
-      };
+      const { error } = await supabaseAdmin.from('profiles').select('id').limit(1);
+      if (error) throw new Error(error.message);
     }
-  } catch (error) {
     checks.database = {
-      status: 'fail',
-      message: `Database check failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      status: 'pass',
+      message: 'Database connection successful',
+      duration: Date.now() - dbStart,
+      ...(db && { backend: 'cloudflare' }),
     };
+  } catch (error) {
+    console.error('Database health check failed:', error);
+    checks.database = { status: 'fail', message: 'Database check failed' };
     overallStatus = 'unhealthy';
   }
 
@@ -80,9 +88,10 @@ export async function GET(): Promise<NextResponse<IHealthCheckResult>> {
       overallStatus = 'degraded';
     }
   } catch (error) {
+    console.error('Cron health check failed:', error);
     checks.cron = {
       status: 'fail',
-      message: `Cron health check failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      message: 'Cron health check failed',
       jobs: [],
     };
     if (overallStatus === 'healthy') {

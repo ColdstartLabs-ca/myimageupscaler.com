@@ -1,4 +1,4 @@
-import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { configuredApplicationDatabase } from './account-database';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 interface IProcessingJobWrite {
@@ -19,31 +19,8 @@ interface IProcessingJobWrite {
   credits_charged: number;
 }
 
-interface IProcessingStatement {
-  bind(...values: (string | number | null)[]): IProcessingStatement;
-}
-
-interface IProcessingDatabase {
-  prepare(sql: string): IProcessingStatement;
-  batch(statements: IProcessingStatement[]): Promise<{ results: unknown[] }[]>;
-}
-
-function configuredProcessingDatabase(): IProcessingDatabase | undefined {
-  let env;
-  try {
-    env = getCloudflareContext()?.env as
-      | { PROCESSING_JOBS_ON_D1?: string; APP_DB?: IProcessingDatabase }
-      | undefined;
-  } catch {
-    return;
-  }
-  if (env?.PROCESSING_JOBS_ON_D1 !== '1') return;
-  if (!env.APP_DB) throw new Error('D1 processing jobs binding is unavailable');
-  return env.APP_DB;
-}
-
 export async function writeProcessingJob(row: IProcessingJobWrite): Promise<void> {
-  const db = configuredProcessingDatabase();
+  const db = configuredApplicationDatabase('PROCESSING_JOBS_ON_D1');
   if (!db) {
     const { error } = await supabaseAdmin.from('processing_jobs').insert(row);
     if (error) throw new Error(error.message, { cause: error });
@@ -85,7 +62,7 @@ export async function writeProcessingJob(row: IProcessingJobWrite): Promise<void
 export async function readLatestConfiguredProcessingJobs(
   userIds: string[]
 ): Promise<Record<string, unknown>[] | undefined> {
-  const db = configuredProcessingDatabase();
+  const db = configuredApplicationDatabase('PROCESSING_JOBS_ON_D1');
   if (!db) return;
   const [jobs] = await db.batch([
     db

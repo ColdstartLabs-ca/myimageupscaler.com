@@ -156,6 +156,11 @@ export class CreditAuthority extends DurableObject {
     this.storage.sql.exec(schema);
   }
 
+  health() {
+    this.storage.sql.exec('SELECT 1 FROM credit_accounts LIMIT 1').toArray();
+    return true;
+  }
+
   async importBalances(userId, subscription, purchased) {
     if (
       !validUserId(userId) ||

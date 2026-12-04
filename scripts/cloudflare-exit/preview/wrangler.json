@@ -78,6 +78,7 @@
     "SUPABASE_SERVICE_ROLE_KEY": "preview-fixture-service-key",
     "ACCOUNT_READS_ON_D1": "1",
     "PROCESSING_JOBS_ON_D1": "1",
+    "APP_HEALTH_ON_D1": "1",
     "AMPLITUDE_API_KEY": "test_amplitude_api_key_preview",
     "ENV": "production",
     "CLOUDFLARE_ACCOUNT_ID": "miu-supabase-exit-fixtures",
