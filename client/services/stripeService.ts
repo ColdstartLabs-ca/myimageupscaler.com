@@ -576,21 +576,9 @@ export class StripeService {
       effective_immediately: boolean;
     }
   > {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscription/preview-change', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify({ targetPriceId }),
     });
 
@@ -652,21 +640,9 @@ export class StripeService {
    * @returns Success message
    */
   static async cancelScheduledChange(): Promise<{ message: string }> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscription/cancel-scheduled', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
     });
 
     if (!response.ok) {

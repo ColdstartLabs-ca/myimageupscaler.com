@@ -11,6 +11,7 @@ export interface IAccountDatabase {
 
 type ApplicationDatabaseFlag =
   | 'ACCOUNT_READS_ON_D1'
+  | 'SUBSCRIPTION_MANAGEMENT_ON_D1'
   | 'ACCOUNT_SETUP_ON_D1'
   | 'ADMIN_CREDIT_WRITES_ON_DO'
   | 'PAYMENT_RECOVERY_ON_D1'

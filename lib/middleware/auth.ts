@@ -103,6 +103,8 @@ export async function verifyApiAuth(
         '/api/admin/credits/adjust',
         '/api/portal',
         '/api/checkout/offer',
+        '/api/subscription/preview-change',
+        '/api/subscription/cancel-scheduled',
         '/api/analyze-image',
         '/api/analytics/event',
       ].includes(pathname)) ||

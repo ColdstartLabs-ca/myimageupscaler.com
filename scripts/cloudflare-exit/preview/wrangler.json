@@ -1,6 +1,6 @@
 {
   "compatibility_date": "2024-12-30",
-  "compatibility_flags": ["nodejs_compat", "enable_request_signal", "fetch_redirect_error"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "durable_objects": {
     "bindings": [
       {
@@ -78,8 +78,10 @@
     "NEXT_PUBLIC_SUPABASE_ANON_KEY": "preview-fixture-public-key",
     "SUPABASE_SERVICE_ROLE_KEY": "preview-fixture-service-key",
     "NEXT_PUBLIC_STRIPE_PRICE_HOBBY": "price_preview_hobby_monthly",
+    "NEXT_PUBLIC_STRIPE_PRICE_PRO": "price_preview_pro_monthly",
     "NEXT_PUBLIC_STRIPE_PRICE_CREDITS_SMALL": "price_preview_credit_pack_small",
     "ACCOUNT_READS_ON_D1": "1",
+    "SUBSCRIPTION_MANAGEMENT_ON_D1": "1",
     "ACCOUNT_SETUP_ON_D1": "1",
     "ADMIN_CREDIT_WRITES_ON_DO": "1",
     "NATIVE_AUTH_RECOVERY_ON_D1": "1",

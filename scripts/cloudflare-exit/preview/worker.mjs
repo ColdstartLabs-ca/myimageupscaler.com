@@ -81,6 +81,43 @@ globalThis.fetch = async (input, init) => {
         });
       }
     }
+    const subscriptionId = 'sub_preview_plan_change';
+    const scheduleId = 'sub_sched_preview_plan_change';
+    const currentPrice = 'price_preview_pro_monthly';
+    const nextPrice = 'price_preview_hobby_monthly';
+    const endsAt = 1_800_000_000;
+    if (request.method === 'GET' && url.pathname === '/v1/subscriptions/' + subscriptionId) {
+      return Response.json({
+        id: subscriptionId,
+        status: 'active',
+        schedule: scheduleId,
+        current_period_start: endsAt - 2_592_000,
+        current_period_end: endsAt,
+        items: { data: [{ id: 'si_preview_plan_change', price: { id: currentPrice } }] },
+      });
+    }
+    const schedulePath = '/v1/subscription_schedules/' + scheduleId;
+    if (request.method === 'GET' && url.pathname === schedulePath) {
+      return Response.json({
+        id: scheduleId,
+        status: 'active',
+        subscription: subscriptionId,
+        phases: [{ start_date: endsAt, items: [{ price: nextPrice }] }],
+      });
+    }
+    if (request.method === 'POST' && url.pathname === schedulePath + '/release') {
+      const payload = new URLSearchParams(await request.text());
+      if (
+        request.headers.get('idempotency-key') === 'cancel-plan-schedule:' + scheduleId &&
+        payload.get('preserve_cancel_date') === 'true'
+      ) {
+        return Response.json({
+          id: scheduleId,
+          status: 'released',
+          released_subscription: subscriptionId,
+        });
+      }
+    }
     return new Response(null, { status: 404 });
   }
   if (url.hostname === 'oauth2.googleapis.com') {
@@ -575,7 +612,13 @@ export default {
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (
-        (['/api/users/setup', '/api/portal', '/api/checkout/offer'].includes(path) &&
+        ([
+          '/api/users/setup',
+          '/api/portal',
+          '/api/checkout/offer',
+          '/api/subscription/preview-change',
+          '/api/subscription/cancel-scheduled',
+        ].includes(path) &&
           request.method === 'POST') ||
         (path === '/api/email/preferences' && request.method === 'PATCH')
       ) {

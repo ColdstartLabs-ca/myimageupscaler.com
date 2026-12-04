@@ -103,6 +103,48 @@ for (const [account, priceId] of [
   assert.ok(claims.exp > Date.now());
 }
 
+const changeOwner = await session('preview-plan-change@example.test');
+const changeCookie = { cookie: changeOwner.cookie };
+const changePreview = '/api/subscription/preview-change';
+const cancelChange = '/api/subscription/cancel-scheduled';
+const expectedDate = new Date(1_800_000_000 * 1000).toISOString();
+const currentPrice = 'price_preview_pro_monthly';
+assert.equal((await request(changePreview, {}, { targetPriceId: hobby })).status, 401);
+assert.equal(
+  (await request(changePreview, changeCookie, { targetPriceId: currentPrice })).status,
+  400
+);
+assert.equal(
+  (await request(cancelChange, { cookie: free.cookie, 'X-User-Id': changeOwner.user.id })).status,
+  400
+);
+assert.equal(
+  (await request(cancelChange, { ...changeCookie, origin: 'https://foreign.example.test' })).status,
+  403
+);
+const change = await request(changePreview, changeCookie, { targetPriceId: hobby });
+assert.equal(change.status, 200, await change.clone().text());
+const { data: quotation } = await change.json();
+assert.equal(quotation.is_downgrade, true);
+assert.equal(quotation.effective_date, expectedDate);
+assert.equal(quotation.proration.amount_due, 0);
+const cancel = await request(cancelChange, changeCookie);
+assert.equal(cancel.status, 200, await cancel.clone().text());
+const { data: canceled } = await cancel.json();
+assert.equal(canceled.message, 'Scheduled change canceled successfully');
+assert.equal(canceled.mock, undefined);
+assert.equal((await request(cancelChange, changeCookie)).status, 400);
+const account = await fetch(origin + '/api/me', {
+  headers: changeCookie,
+  signal: AbortSignal.timeout(20_000),
+});
+assert.equal(account.status, 200);
+const afterCancel = (await account.json()).subscription;
+assert.equal(afterCancel.status, 'active');
+assert.equal(afterCancel.price_id, currentPrice);
+assert.equal(afterCancel.scheduled_price_id, null);
+assert.equal(afterCancel.scheduled_change_date, null);
+
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
@@ -129,5 +171,5 @@ try {
   await browser.close();
 }
 console.log(
-  'Native billing portal, browser redirect, ownership, offer eligibility and origin checks passed.'
+  'Native billing portal, browser redirect, offer eligibility and scheduled-change cancellation passed.'
 );
