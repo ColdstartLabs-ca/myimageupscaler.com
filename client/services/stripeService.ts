@@ -18,6 +18,21 @@ async function getSupabase() {
   return (await import('@server/supabase/supabaseClient')).supabase;
 }
 
+async function getBillingMutationHeaders(): Promise<Record<string, string>> {
+  const supabase = await getSupabase();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const accessToken = session?.access_token;
+  if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
+    throw new Error('User not authenticated');
+  }
+  return {
+    'Content-Type': 'application/json',
+    ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
+  };
+}
+
 async function getCurrentBillingAccount(): Promise<ICurrentUserResponse | null> {
   try {
     const supabase = await getSupabase();
@@ -365,23 +380,11 @@ export class StripeService {
   }
 
   static async createCheckoutRescueOffer(priceId: string): Promise<ICheckoutRescueOffer> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const request: ICheckoutRescueOfferRequest = { priceId };
 
     const response = await fetch('/api/checkout/offer', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify(request),
     });
 
@@ -497,21 +500,9 @@ export class StripeService {
    * @returns The portal URL to redirect the user to
    */
   static async createPortalSession(): Promise<{ url: string }> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/portal', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
     });
 
     if (!response.ok) {

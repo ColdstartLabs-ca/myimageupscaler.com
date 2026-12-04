@@ -77,6 +77,8 @@
     "NEXT_PUBLIC_SUPABASE_URL": "https://miu-supabase-exit-preview.jfurtado141.workers.dev/__preview/supabase",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY": "preview-fixture-public-key",
     "SUPABASE_SERVICE_ROLE_KEY": "preview-fixture-service-key",
+    "NEXT_PUBLIC_STRIPE_PRICE_HOBBY": "price_preview_hobby_monthly",
+    "NEXT_PUBLIC_STRIPE_PRICE_CREDITS_SMALL": "price_preview_credit_pack_small",
     "ACCOUNT_READS_ON_D1": "1",
     "ACCOUNT_SETUP_ON_D1": "1",
     "ADMIN_CREDIT_WRITES_ON_DO": "1",

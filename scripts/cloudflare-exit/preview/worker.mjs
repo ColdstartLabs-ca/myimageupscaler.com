@@ -65,7 +65,24 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === fixtureHost && url.pathname.startsWith(fixturePrefix)) {
     return serveFixture(new Request(input, init), env);
   }
-  if (url.hostname === 'api.stripe.com') return new Response(null, { status: 404 });
+  if (url.hostname === 'api.stripe.com') {
+    const request = new Request(input, init);
+    if (request.method === 'POST' && url.pathname === '/v1/billing_portal/sessions') {
+      const payload = new URLSearchParams(await request.text());
+      const billingUrl = new URL('/dashboard/billing', env.NEXT_PUBLIC_BASE_URL).href;
+      if (
+        payload.get('customer') === 'cus_preview_portal_alt' &&
+        payload.get('return_url') === billingUrl
+      ) {
+        return Response.json({
+          id: 'bps_preview_alt',
+          object: 'billing_portal.session',
+          url: billingUrl + '?previewPortal=1',
+        });
+      }
+    }
+    return new Response(null, { status: 404 });
+  }
   if (url.hostname === 'oauth2.googleapis.com') {
     const request = new Request(input, init);
     if (url.pathname !== '/token' || request.method !== 'POST')
@@ -558,7 +575,8 @@ export default {
       ) {
         response = await application.fetch(request, env, ctx);
       } else if (
-        (path === '/api/users/setup' && request.method === 'POST') ||
+        (['/api/users/setup', '/api/portal', '/api/checkout/offer'].includes(path) &&
+          request.method === 'POST') ||
         (path === '/api/email/preferences' && request.method === 'PATCH')
       ) {
         response = await application.fetch(request, env, ctx);

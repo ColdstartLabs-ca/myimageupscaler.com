@@ -4,6 +4,9 @@ VALUES
   ('77777777-7777-4777-8777-777777777777', 'trialing', 'preview', '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
 ON CONFLICT(id) DO NOTHING;
 
+UPDATE profiles SET stripe_customer_id = 'cus_preview_portal_alt'
+WHERE id = '77777777-7777-4777-8777-777777777777';
+
 INSERT INTO profiles (id, signup_country, region_tier, created_at, updated_at)
 VALUES ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'CA', 'standard',
         '2026-12-04T04:00:00.000Z', '2026-12-04T04:00:00.000Z')
