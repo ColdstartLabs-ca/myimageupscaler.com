@@ -6,6 +6,11 @@ import {
   activateD1AutoTopUpConsent,
   expireD1AutoTopUpConsent,
 } from '@server/cloudflare/auto-top-up-settings';
+import {
+  readD1BillingEmail,
+  settleD1AutoTopUpFailure,
+  settleD1AutoTopUpSuccess,
+} from '@server/cloudflare/auto-top-up-settlement';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
@@ -1302,32 +1307,10 @@ export class PaymentHandler {
     const userId = paymentIntent.metadata.auto_top_up_user_id;
     if (!attemptId || !userId) throw new Error('Invalid auto top-up PaymentIntent metadata');
 
-    const { data: attempt, error: attemptError } = await supabaseAdmin
-      .from('auto_top_up_attempts')
-      .select('amount_cents, currency, status, pack_key, credits')
-      .eq('id', attemptId)
-      .eq('user_id', userId)
-      .eq('stripe_payment_intent_id', paymentIntent.id)
-      .maybeSingle();
-    if (attemptError || !attempt) throw new Error('Unknown auto top-up attempt');
-    if (
-      attempt.amount_cents !== paymentIntent.amount_received ||
-      attempt.currency !== paymentIntent.currency
-    )
-      throw new Error('Auto top-up amount mismatch');
-
-    if (
-      !attempt.pack_key ||
-      !attempt.credits ||
-      attempt.pack_key !== paymentIntent.metadata.auto_top_up_pack_key
-    )
-      throw new Error('Invalid auto top-up pack');
-
-    const { data: finalized, error: finalizeError } = await supabaseAdmin.rpc(
-      'finalize_auto_top_up_attempt',
-      { p_attempt_id: attemptId, p_payment_intent_id: paymentIntent.id, p_credits: attempt.credits }
-    );
-    if (finalizeError || !finalized) throw new Error('Unable to finalize auto top-up attempt');
+    const database = configuredApplicationDatabase('AUTO_TOP_UP_SETTLEMENT_ON_D1');
+    const { attempt, fresh } = database
+      ? await settleD1AutoTopUpSuccess(database, paymentIntent, userId, attemptId)
+      : await this.settleLegacyAutoTopUpSuccess(paymentIntent, userId, attemptId);
     if (paymentIntent.amount_received > 0) {
       await trackPaymentRecovered({
         userId,
@@ -1339,7 +1322,7 @@ export class PaymentHandler {
         recoveryChannel: 'auto_top_up_retry',
       });
     }
-    if (attempt.status === 'succeeded') return;
+    if (!fresh) return;
     const billingAnalyticsOpts: IServerTrackOptions = {
       ...this.buildAmplitudeOptsFromMetadata(paymentIntent.metadata, userId),
       sourceObjectId: paymentIntent.id,
@@ -1386,8 +1369,9 @@ export class PaymentHandler {
       billingAnalyticsOpts
     );
 
-    const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(userId);
-    const email = authUser.user?.email;
+    const email = database
+      ? await readD1BillingEmail(database, userId)
+      : (await supabaseAdmin.auth.admin.getUserById(userId)).data.user?.email;
     if (email) {
       await getEmailService()
         .send({
@@ -1407,18 +1391,60 @@ export class PaymentHandler {
     }
   }
 
+  private static async settleLegacyAutoTopUpSuccess(
+    paymentIntent: Stripe.PaymentIntent,
+    userId: string,
+    attemptId: string
+  ) {
+    const { data: attempt, error: attemptError } = await supabaseAdmin
+      .from('auto_top_up_attempts')
+      .select('amount_cents, currency, status, pack_key, credits')
+      .eq('id', attemptId)
+      .eq('user_id', userId)
+      .eq('stripe_payment_intent_id', paymentIntent.id)
+      .maybeSingle();
+    if (attemptError || !attempt) throw new Error('Unknown auto top-up attempt');
+    if (
+      attempt.amount_cents !== paymentIntent.amount_received ||
+      attempt.currency !== paymentIntent.currency
+    )
+      throw new Error('Auto top-up amount mismatch');
+
+    if (
+      !attempt.pack_key ||
+      !attempt.credits ||
+      attempt.pack_key !== paymentIntent.metadata.auto_top_up_pack_key
+    )
+      throw new Error('Invalid auto top-up pack');
+
+    const { data: finalized, error: finalizeError } = await supabaseAdmin.rpc(
+      'finalize_auto_top_up_attempt',
+      { p_attempt_id: attemptId, p_payment_intent_id: paymentIntent.id, p_credits: attempt.credits }
+    );
+    if (finalizeError || !finalized) throw new Error('Unable to finalize auto top-up attempt');
+    return { attempt, fresh: attempt.status !== 'succeeded' };
+  }
+
   private static async failAutoTopUpAttempt(paymentIntent: Stripe.PaymentIntent): Promise<boolean> {
     if (paymentIntent.metadata?.auto_top_up !== 'true') return false;
     const attemptId = paymentIntent.metadata.auto_top_up_attempt_id;
     const userId = paymentIntent.metadata.auto_top_up_user_id;
     if (!attemptId || !userId) return true;
     const reason = paymentIntent.last_payment_error?.decline_code || 'payment_failed';
-    const { data: failures, error: failureError } = await supabaseAdmin.rpc(
-      'finalize_auto_top_up_failure',
-      { p_attempt_id: attemptId, p_payment_intent_id: paymentIntent.id, p_error_class: reason }
-    );
-    if (failureError)
-      throw new Error(`Unable to finalize auto top-up failure: ${failureError.message}`);
+    const database = configuredApplicationDatabase('AUTO_TOP_UP_SETTLEMENT_ON_D1');
+    let failures: number | null;
+    if (database) {
+      failures = await settleD1AutoTopUpFailure(database, paymentIntent, userId, attemptId, reason);
+      if (failures === null) return true;
+    } else {
+      const { data: legacyFailures, error: failureError } = await supabaseAdmin.rpc(
+        'finalize_auto_top_up_failure',
+        { p_attempt_id: attemptId, p_payment_intent_id: paymentIntent.id, p_error_class: reason }
+      );
+      if (failureError)
+        throw new Error(`Unable to finalize auto top-up failure: ${failureError.message}`);
+      failures = legacyFailures;
+    }
     await recordPaymentFailure({
       failureObjectId: paymentIntent.id,
       userId,
@@ -1435,7 +1461,7 @@ export class PaymentHandler {
       this.buildAmplitudeOptsFromMetadata(paymentIntent.metadata, userId)
     );
 
-    await notifyAutoTopUpFailure(userId, failures, attemptId).catch(error =>
+    await notifyAutoTopUpFailure(userId, failures, attemptId, database).catch(error =>
       console.error('[AUTO_TOP_UP_EMAIL_FAILED]', error)
     );
     return true;

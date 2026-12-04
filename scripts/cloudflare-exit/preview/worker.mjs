@@ -127,6 +127,17 @@ globalThis.fetch = async (input, init) => {
         metadata: {},
       });
     }
+    if (
+      request.method === 'POST' &&
+      url.pathname === '/v1/payment_intents/pi_preview_top_up_declined/cancel' &&
+      request.headers.get('idempotency-key') === 'auto-top-up-failed:pi_preview_top_up_declined'
+    ) {
+      return Response.json({
+        id: 'pi_preview_top_up_declined',
+        customer: 'cus_preview_top_up_declined',
+        status: 'canceled',
+      });
+    }
     const checkoutOwner = '63333333-3333-4333-8333-333333333333';
     const checkoutCustomer = 'cus_preview_checkout_admin';
     const checkoutPrice = 'price_preview_credit_pack_small';
@@ -542,6 +553,16 @@ globalThis.fetch = async (input, init) => {
       const messageId = 'preview-lifecycle-' + crypto.randomUUID();
       await env.PREVIEW_R2.put('preview-mail/lifecycle/latest.html', html);
       return Response.json({ success: true, result: { message_id: messageId } });
+    } else if (
+      ['preview-refill-paid@example.test', 'preview-refill-declined@example.test'].includes(to)
+    ) {
+      if (typeof html !== 'string' || !html || typeof subject !== 'string' || !subject) {
+        return new Response(null, { status: 400 });
+      }
+      const plan = to === 'preview-refill-paid@example.test' ? 'paid' : 'declined';
+      const id = 'preview-refill-' + crypto.randomUUID();
+      await env.PREVIEW_R2.put('preview-mail/refill/' + plan + '/' + id + '.html', html);
+      return Response.json({ success: true, result: { message_id: id } });
     } else if (previewRegistrationEmail.test(to)) {
       const link = html?.match(
         /href="([^"]+\/auth\/confirm#(?:native|change-email)=[a-zA-Z0-9_.-]+)"/
@@ -1041,8 +1062,36 @@ async function replayWebhookFixture(request, env, ctx) {
     const purchaseMode = session?.metadata?.preview_purchase;
     const topUpCheckout = purchaseMode === 'application_top_up';
     const refund = session?.metadata?.preview_refund === 'application';
-    const applicationPurchase = purchaseMode === 'application' || topUpCheckout || refund;
-    if (refund) {
+    const settlement = session?.metadata?.preview_refill === 'application';
+    const applicationPurchase =
+      purchaseMode === 'application' || topUpCheckout || refund || settlement;
+    if (settlement) {
+      const declined = event.type === 'payment_intent.payment_failed';
+      const variant = declined ? 'declined' : 'paid';
+      const owner = declined
+        ? '9ac4da2f-e299-4597-8ad4-571f6b5fc792'
+        : '2cc4191e-ef0d-47ca-b927-1281ee286ae6';
+      const attempt = declined
+        ? '30b68c59-dbfe-436d-aae7-789947d318a1'
+        : 'af659150-4181-454f-90da-a17a740a08d0';
+      if (
+        (!declined && event.type !== 'payment_intent.succeeded') ||
+        session.object !== 'payment_intent' ||
+        session.id !== 'pi_preview_top_up_' + variant ||
+        session.customer !== 'cus_preview_top_up_' + variant ||
+        session.status !== (declined ? 'requires_payment_method' : 'succeeded') ||
+        session.amount_received !== (declined ? 0 : 499) ||
+        session.amount !== 499 ||
+        session.currency !== 'usd' ||
+        session.metadata.auto_top_up !== 'true' ||
+        session.metadata.auto_top_up_user_id !== owner ||
+        session.metadata.auto_top_up_attempt_id !== attempt ||
+        session.metadata.auto_top_up_pack_key !== 'small'
+      ) {
+        throw new Error('Invalid preview auto top-up payment intent');
+      }
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (refund) {
       const charge =
         event.type === 'charge.refunded' &&
         session.object === 'charge' &&
