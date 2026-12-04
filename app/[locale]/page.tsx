@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { HomePageClient } from '@client/components/pages/HomePageClient';
 import { HeroSection } from '@client/components/landing/HeroSection';
-import { DeferredCreatorsSection } from '@client/components/landing/DeferredCreatorsSection';
+import { CreatorsSection } from '@client/components/features/landing/CreatorsSection';
 import { LandingHeroShell } from '@client/components/landing/LandingHeroShell';
 import { JsonLd } from '@client/components/seo/JsonLd';
 import { LandingBlogSection } from '@client/components/landing/LandingBlogSection';
@@ -114,7 +114,7 @@ export default async function LocaleHomePage({ params }: ILocaleHomePageProps) {
       <div className="flex-grow bg-main font-sans selection:bg-accent/20 selection:text-white">
         <LandingHeroShell>
           <HeroSection />
-          <DeferredCreatorsSection />
+          <CreatorsSection />
         </LandingHeroShell>
         {/* Below-fold interactive content */}
         <Suspense fallback={<div className="h-screen" />}>

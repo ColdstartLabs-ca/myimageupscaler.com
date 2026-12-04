@@ -284,13 +284,6 @@ export const NavBar = (): JSX.Element => {
                 >
                   {t('signIn')}
                 </button>
-                <button
-                  onClick={() => openAuthModal('register')}
-                  className="inline-flex items-center justify-center rounded-xl text-sm font-black transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 gradient-cta shine-effect text-white shadow-lg shadow-accent/20 h-10 px-3 sm:px-5 py-2"
-                >
-                  <span className="hidden sm:inline">{t('getStartedFree')}</span>
-                  <span className="sm:hidden">{t('getStarted')}</span>
-                </button>
               </>
             ) : (
               <>
@@ -410,6 +403,20 @@ export const NavBar = (): JSX.Element => {
                   )}
                 </div>
               </>
+            )}
+            {!isAuthenticated && (
+              <button
+                onClick={() => openAuthModal('register')}
+                disabled={isLoading}
+                className={cn(
+                  'inline-flex items-center justify-center rounded-xl text-sm font-black transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 gradient-cta shine-effect text-white shadow-lg shadow-accent/20 h-10 px-3 sm:px-5 py-2',
+                  // Reserve the translated button's width while mobile auth resolves.
+                  isLoading && 'invisible md:hidden'
+                )}
+              >
+                <span className="hidden sm:inline">{t('getStartedFree')}</span>
+                <span className="sm:hidden">{t('getStarted')}</span>
+              </button>
             )}
             <button
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}

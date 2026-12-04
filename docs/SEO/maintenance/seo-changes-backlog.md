@@ -10,6 +10,14 @@ Maintenance rules:
 - Full pre-rollup detail for 2026-05 → 2026-10-19 stays in git: `git show 3bdb8f1e:docs/SEO/maintenance/seo-changes-backlog.md`.
 - Link related reports, PRDs, or follow-up backlog files instead of pasting long analysis.
 
+## 2026-12-03
+
+### Mobile PageSpeed — server-render creator cards and simplify the phone backdrop
+
+- **Local change:** Render the creator cards once on the server with lazy images and their existing signup button. Removing the entrance animation avoids 41 KB of compressed JavaScript during the mobile load. Keep the homepage glow static on phones and animated on desktop. Reserve the translated navbar signup button's width while auth loads so the language selector stays in place.
+- **Validation:** Passed the production build, `yarn verify`, 82 focused unit tests, and five homepage browser tests. The navbar test reproduced a 118 px shift before the fix and confirms the selector stays in place afterward. Checked the hero comparison and both signup buttons at 360, 412, and 1280 px on the hosted preview.
+- **Preview:** Two distinct Google PSI mobile reports scored 92 (LCP 2.6–3.1 s, CLS 0–0.016). Chrome DevTools at 412 px reported CLS 0.00. The preview serves the production CDN image variants via a preview-only proxy because `workers.dev` reserves the original image path. Latest live mobile PSI also scored 92 twice. Earlier live runs ranged from 75 to 95.
+
 ## 2026-11-28
 
 ### PRD-TR-2026-11-04 — blog cache invalidation, tracked tool upsell, sitemap/test hygiene (deployed 2026-11-28)

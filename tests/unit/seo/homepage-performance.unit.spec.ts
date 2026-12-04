@@ -117,28 +117,18 @@ describe('Homepage Performance — Phase 1', () => {
       expect(source).not.toContain("t('heroSubtitle')");
     });
 
-    it('page.tsx should not statically import CreatorsSection', () => {
-      const pagePath = join(ROOT, 'app/[locale]/page.tsx');
-      const source = readFileSync(pagePath, 'utf-8');
-
-      expect(source).not.toMatch(/^import\s+CreatorsSection\s+from/m);
-      expect(source).not.toContain("from '@client/components/features/landing/CreatorsSection'");
-    });
-
-    it('page.tsx should render CreatorsSection through the deferred lazy path', () => {
-      const pagePath = join(ROOT, 'app/[locale]/page.tsx');
-      const source = readFileSync(pagePath, 'utf-8');
-      const wrapperPath = join(ROOT, 'client/components/landing/DeferredCreatorsSection.tsx');
-      const wrapper = readFileSync(wrapperPath, 'utf-8');
-
-      expect(source).toContain('<DeferredCreatorsSection />');
-      expect(wrapper).toMatch(/^['"]use client['"]/m);
-      expect(wrapper).toContain('DeferredSection');
-      expect(wrapper).toContain('lazy(');
-      expect(wrapper).toMatch(
-        /import\(\s*['"]@client\/components\/features\/landing\/CreatorsSection['"]\s*\)/
+    it('renders creator cards once on the server without loading an animation runtime', () => {
+      const page = readFileSync(join(ROOT, 'app/[locale]/page.tsx'), 'utf-8');
+      const creators = readFileSync(
+        join(ROOT, 'client/components/features/landing/CreatorsSection.tsx'),
+        'utf-8'
       );
-      expect(wrapper).toMatch(/fallback=\{<CreatorsFallback\s*\/>\}/);
+
+      expect(page).toContain('<CreatorsSection />');
+      expect(creators).not.toMatch(/^['"]use client['"]/m);
+      expect(creators).not.toMatch(/framer-motion|MotionWrappers/);
+      expect(creators).toContain('CREATOR_CARDS.map');
+      expect(creators).toContain('<SectionSignupCTA location="homepage_creators"');
     });
 
     it('page.tsx should render HeroSection outside of Suspense (immediately visible)', () => {
@@ -312,12 +302,12 @@ describe('Homepage Performance — Phase 5', () => {
       expect(source).not.toMatch(/fonts\.gstatic\.com[^>]*preconnect/);
     });
 
-    it('should use local Inter and DM Sans fonts (no build-time Google fetch)', () => {
+    it('should use the local Inter font only (no build-time Google fetch)', () => {
       const layoutPath = join(ROOT, 'app/[locale]/layout.tsx');
       const source = readFileSync(layoutPath, 'utf-8');
 
       expect(source).not.toContain('next/font/google');
-      expect(source).toContain("import { inter, dmSans } from '@client/styles/fonts'");
+      expect(source).toContain("import { inter } from '@client/styles/fonts'");
     });
   });
 });
@@ -346,6 +336,14 @@ describe('Homepage Performance — CWV remediation', () => {
     expect(sliderSource).toContain('renderAfterImage?: boolean');
     expect(sliderSource).toContain('imagePriority?: boolean');
     expect(sliderSource).toMatch(/\{renderAfterImage && \(\s*<Image/);
+  });
+});
+
+describe('Homepage Performance — hero credit subtext CLS', () => {
+  it('reserves two lines for the credit subtext on phones so the geo swap does not shift the hero', () => {
+    // Pre-geo "Free credits on signup • …" wraps to two lines at 412px; "5 free credits • …" fits one.
+    const source = readFileSync(join(ROOT, 'client/components/landing/HeroSection.tsx'), 'utf-8');
+    expect(source).toMatch(/<p className="[^"]*\bmin-h-8\b[^"]*\blg:min-h-0\b[^"]*">\s*<Check/);
   });
 });
 
@@ -426,12 +424,12 @@ describe('Homepage Performance — Phase 6 (Render-Blocking CSS)', () => {
       expect(source).not.toMatch(/fonts\.gstatic\.com[^>]*preconnect/);
     });
 
-    it('should use local Inter and DM Sans fonts (no build-time Google fetch)', () => {
+    it('should use the local Inter font only (no build-time Google fetch)', () => {
       const layoutPath = join(ROOT, 'app/(pseo)/layout.tsx');
       const source = readFileSync(layoutPath, 'utf-8');
 
       expect(source).not.toContain('next/font/google');
-      expect(source).toContain("import { inter, dmSans } from '@client/styles/fonts'");
+      expect(source).toContain("import { inter } from '@client/styles/fonts'");
     });
   });
 
@@ -596,7 +594,7 @@ describe('Homepage — hero section blend', () => {
 
     expect(source).toContain('LandingHeroShell');
     expect(source).toMatch(
-      /<LandingHeroShell>[\s\S]*<HeroSection \/>[\s\S]*<DeferredCreatorsSection \/>/
+      /<LandingHeroShell>[\s\S]*<HeroSection \/>[\s\S]*<CreatorsSection \/>/
     );
   });
 
@@ -661,12 +659,12 @@ describe('Homepage Performance — CLS Prevention', () => {
 });
 
 describe('Self-hosted fonts', () => {
-  it('should load Inter and DM Sans from committed woff2 files', () => {
+  it('should load Inter from a committed woff2 file', () => {
     const source = readFileSync(join(ROOT, 'client/styles/fonts.ts'), 'utf-8');
 
     expect(source).toContain("from 'next/font/local'");
     expect(source).not.toContain("from 'next/font/google'");
-    for (const file of ['inter-latin-wght.woff2', 'dm-sans-latin-wght.woff2']) {
+    for (const file of ['inter-latin-wght.woff2']) {
       expect(source).toContain(`./fonts/${file}`);
       expect(existsSync(join(ROOT, 'client/styles/fonts', file))).toBe(true);
     }
