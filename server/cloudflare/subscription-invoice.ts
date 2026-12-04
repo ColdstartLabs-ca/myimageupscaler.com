@@ -1,6 +1,11 @@
 import { stripe } from '@server/stripe';
 import type { IAccountDatabase } from './account-database';
 import { configuredCreditAuthority } from './credit-authority-binding';
+import {
+  observeD1Subscription,
+  resolveD1Subscription,
+  writeD1Subscription,
+} from './subscription-sync';
 
 interface IInvoiceAccount {
   id: string;
@@ -134,4 +139,25 @@ export async function recordD1RetentionRefund(
         'invoice_paid:' + invoiceId
       ),
   ]);
+}
+
+export async function applyD1InvoiceFailure(
+  db: IAccountDatabase,
+  customerId: string,
+  subscriptionId: string,
+  invoiceId: string
+): Promise<{ id: string } | undefined> {
+  const observed = await observeD1Subscription(db, subscriptionId, customerId);
+  const current = await stripe.subscriptions.retrieve(subscriptionId);
+  const currentCustomer =
+    typeof current.customer === 'string' ? current.customer : current.customer?.id;
+  if (current.id !== subscriptionId || currentCustomer !== customerId)
+    throw new Error('Failed Stripe invoice belongs to a different subscription or customer');
+  const currentInvoice =
+    typeof current.latest_invoice === 'string'
+      ? current.latest_invoice
+      : current.latest_invoice?.id;
+  if (currentInvoice !== invoiceId || !['past_due', 'unpaid'].includes(current.status)) return;
+  await writeD1Subscription(db, observed, current, resolveD1Subscription(current));
+  return { id: observed.user_id };
 }

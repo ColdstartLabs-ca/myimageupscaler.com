@@ -19,6 +19,7 @@ import {
 } from '@server/cloudflare/account-database';
 import {
   applyD1SubscriptionInvoice,
+  applyD1InvoiceFailure,
   readD1InvoiceAccount,
   recordD1RetentionBillingEvent,
 } from '@server/cloudflare/subscription-invoice';
@@ -575,7 +576,10 @@ export class InvoiceHandler {
     const planConfig = getPlanByPriceId(basePriceId);
     const expirationMode = planConfig?.creditsExpiration?.mode ?? 'never';
     let actualCreditsToAdd: number;
-    if (database) {
+    if (database && billingReason === 'subscription_update') {
+      // The subscription change applies the tier difference with its own durable reference.
+      actualCreditsToAdd = 0;
+    } else if (database) {
       actualCreditsToAdd = await applyD1SubscriptionInvoice(
         userId,
         invoice.id,
@@ -764,26 +768,38 @@ export class InvoiceHandler {
    * Handle failed invoice payment
    */
   static async handleInvoicePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
-    const customerId = invoice.customer as string;
-    const invoiceSubscription = (
-      invoice as Stripe.Invoice & {
-        subscription?: string | Stripe.Subscription | null;
-      }
-    ).subscription;
+    const database = configuredApplicationDatabase('SUBSCRIPTION_INVOICES_ON_D1');
+    const customerId =
+      typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+    const invoiceSubscription =
+      invoice.parent?.subscription_details?.subscription ??
+      (
+        invoice as Stripe.Invoice & {
+          subscription?: string | Stripe.Subscription | null;
+        }
+      ).subscription;
     const subscriptionId =
       typeof invoiceSubscription === 'string' ? invoiceSubscription : invoiceSubscription?.id;
-    await recordRetentionBillingEvent({
-      subscriptionId,
-      sourceId: invoice.id,
-      eventType: 'billing_error',
-    });
+    if (database && (!subscriptionId || !customerId)) return;
+    const d1Profile = database
+      ? await applyD1InvoiceFailure(database, customerId!, subscriptionId!, invoice.id)
+      : undefined;
+    if (database && !d1Profile) return;
+    await recordRetentionBillingEvent(
+      { subscriptionId, sourceId: invoice.id, eventType: 'billing_error' },
+      database
+    );
 
     // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile =
+      d1Profile ??
+      (
+        await supabaseAdmin
+          .from('profiles')
+          .select('id')
+          .eq('stripe_customer_id', customerId ?? '')
+          .maybeSingle()
+      ).data;
 
     // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
     // In production, throw error so Stripe will retry
@@ -820,22 +836,18 @@ export class InvoiceHandler {
     });
 
     // Update profile to indicate payment issue
-    const { error } = await supabaseAdmin
-      .from('profiles')
-      .update({
-        subscription_status: 'past_due',
-      })
-      .eq('id', userId);
-
-    if (error) {
-      console.error('Error updating profile for failed payment:', error);
-    } else {
-      console.log(`Marked user ${userId} subscription as past_due`);
+    if (!database) {
+      const { error } = await supabaseAdmin
+        .from('profiles')
+        .update({ subscription_status: 'past_due' })
+        .eq('id', userId);
+      if (error) console.error('Error updating profile for failed payment:', error);
+      else console.log(`Marked user ${userId} subscription as past_due`);
     }
 
     // Track payment failure analytics (fire-and-forget — don't risk webhook retry on analytics failure)
     const lines = (invoice.lines?.data ?? []) as IStripeInvoiceLineItemExtended[];
-    const linePrice = lines[0]?.price;
+    const linePrice = lines[0]?.pricing?.price_details?.price ?? lines[0]?.price;
     const priceId =
       typeof linePrice === 'object' && linePrice?.id
         ? linePrice.id

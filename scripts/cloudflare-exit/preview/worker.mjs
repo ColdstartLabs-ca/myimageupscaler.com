@@ -12,6 +12,7 @@ import {
   invoiceRenewal,
   makePreviewInvoice,
 } from './invoice-fixture.mjs';
+import { lifecycleSubscription, lifecycleInvoice } from './subscription-lifecycle-fixture.mjs';
 import {
   acceptPreviewUpload,
   issuePreviewUpload,
@@ -172,6 +173,17 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
     if (request.method === 'GET') {
+      const lifecycle =
+        /^\/v1\/(subscriptions\/sub|invoices\/in)_preview_lifecycle_(created|upgrade|failure)$/.exec(
+          url.pathname
+        );
+      if (lifecycle) {
+        return Response.json(
+          lifecycle[1].startsWith('sub')
+            ? lifecycleSubscription(lifecycle[2])
+            : lifecycleInvoice(lifecycle[2])
+        );
+      }
       if (url.pathname === '/v1/subscriptions/' + reconciliationDrift)
         return Response.json(reconciliationSubscription(reconciliationDrift));
       if (url.pathname === '/v1/subscriptions/' + reconciliationNew)
@@ -738,7 +750,10 @@ globalThis.fetch = async (input, init) => {
       await env.PREVIEW_R2.put('preview-mail/lifecycle/latest.html', html);
       return Response.json({ success: true, result: { message_id: messageId } });
     } else if (
-      to === 'preview-subscription-delete@example.test' &&
+      [
+        'preview-subscription-delete@example.test',
+        'preview-subscription-lifecycle-upgrade@example.test',
+      ].includes(to) &&
       typeof html === 'string' &&
       html
     ) {
@@ -1263,6 +1278,7 @@ async function replayWebhookFixture(request, env, ctx) {
     const settlement = session?.metadata?.preview_refill === 'application';
     const subscriptionDeletion = session?.metadata?.preview_subscription === 'delete';
     const subscriptionSchedule = session?.metadata?.preview_subscription === 'schedule';
+    const lifecycle = session?.metadata?.preview_subscription === 'lifecycle';
     const renewal =
       session?.metadata?.preview_subscription === 'invoice' ||
       (event.type === 'invoice_payment.paid' && session?.id === invoicePayment);
@@ -1273,8 +1289,27 @@ async function replayWebhookFixture(request, env, ctx) {
       settlement ||
       subscriptionDeletion ||
       subscriptionSchedule ||
+      lifecycle ||
       renewal;
-    if (renewal) {
+    if (lifecycle) {
+      const variant = session.metadata.variant;
+      const expected = {
+        'customer.subscription.created':
+          variant === 'created' ? lifecycleSubscription(variant) : undefined,
+        'customer.subscription.updated':
+          variant === 'upgrade' ? lifecycleSubscription(variant) : undefined,
+        'invoice.payment_succeeded': ['created', 'upgrade'].includes(variant)
+          ? lifecycleInvoice(variant)
+          : undefined,
+        'invoice.payment_failed':
+          variant === 'failure'
+            ? lifecycleInvoice(variant, session.id.endsWith('_stale'))
+            : undefined,
+      }[event.type];
+      if (!expected || JSON.stringify(session) !== JSON.stringify(expected))
+        throw new Error('Invalid preview subscription lifecycle event');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (renewal) {
       const direct =
         ['invoice.payment_succeeded', 'invoice.paid'].includes(event.type) &&
         [invoiceRenewal, invoiceCapped].includes(session.id) &&

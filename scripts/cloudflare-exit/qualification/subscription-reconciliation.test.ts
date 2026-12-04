@@ -10,6 +10,7 @@ import {
   writeD1Subscription,
 } from '../../../server/cloudflare/subscription-sync';
 import { stripe } from '../../../server/stripe';
+import { applyD1InvoiceFailure } from '../../../server/cloudflare/subscription-invoice';
 import { getSubscriptionConfig } from '../../../shared/config/subscription.config';
 import { getPriceIndex } from '../../../shared/config/subscription.utils';
 
@@ -129,8 +130,25 @@ test('D1 reconciliation fences parallel runs and preserves source ownership', as
     );
     const current = fixture('sub_drift', 'cus_drift');
     await assert.rejects(
-      writeD1Subscription(db, stale, current, resolveD1Subscription(current)),
+      writeD1Subscription(db, stale, current, {
+        ...resolveD1Subscription(current),
+        end: '2027-02-04T08:00:00.000Z',
+      }),
       /changed/
+    );
+    stripe.subscriptions.retrieve = async () =>
+      ({ ...current, status: 'past_due', latest_invoice: 'in_current' }) as never;
+    assert.equal(await applyD1InvoiceFailure(db, 'cus_drift', 'sub_drift', 'in_stale'), undefined);
+    assert.equal(
+      await db.prepare("SELECT status FROM subscriptions WHERE id = 'sub_drift'").first('status'),
+      'active'
+    );
+    assert.deepEqual(await applyD1InvoiceFailure(db, 'cus_drift', 'sub_drift', 'in_current'), {
+      id: 'drift',
+    });
+    assert.equal(
+      await db.prepare("SELECT status FROM subscriptions WHERE id = 'sub_drift'").first('status'),
+      'past_due'
     );
   } finally {
     stripe.subscriptions.list = list;

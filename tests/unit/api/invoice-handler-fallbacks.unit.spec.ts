@@ -52,6 +52,12 @@ vi.mock('@shared/config/pricing-regions', () => ({
   getBasePriceIdByPlanKey: vi.fn(),
 }));
 
+vi.mock('@server/cloudflare/subscription-sync', () => ({
+  observeD1Subscription: vi.fn(),
+  resolveD1Subscription: vi.fn(),
+  writeD1Subscription: vi.fn(),
+}));
+
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { isTest } from '@shared/config/env';
 import { trackServerEvent, trackRevenue } from '@server/analytics';

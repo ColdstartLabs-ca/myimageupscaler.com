@@ -14,22 +14,35 @@ export interface IObservedSubscription {
   updated_at: string | null;
 }
 
+interface IObservedLifecycle extends IObservedSubscription {
+  profile_status: string | null;
+  subscription_tier: string | null;
+  subscription_credits_balance: number | null;
+  purchased_credits_balance: number | null;
+  cancel_at_period_end: number | null;
+  cancellation_reason: string | null;
+}
+
 export async function observeD1Subscription(
   db: IAccountDatabase,
   subscriptionId: string,
   customerId: string
-): Promise<IObservedSubscription> {
+): Promise<IObservedLifecycle> {
   const [snapshot] = await db.batch([
     db
       .prepare(
         `SELECT ? AS id,p.id AS user_id,p.stripe_customer_id,s.status,s.price_id,s.current_period_end,
-          s.updated_at,s.user_id AS subscription_owner
-       FROM profiles p LEFT JOIN subscriptions s ON s.id = ? WHERE p.stripe_customer_id = ?`
+          s.updated_at,s.user_id AS subscription_owner,p.subscription_status AS profile_status,
+          p.subscription_tier,b.subscription AS subscription_credits_balance,
+          b.purchased AS purchased_credits_balance,s.cancel_at_period_end,s.cancellation_reason
+       FROM profiles p LEFT JOIN subscriptions s ON s.id = ?
+       LEFT JOIN credit_balance_projection b ON b.user_id = p.id
+       WHERE p.stripe_customer_id = ?`
       )
       .bind(subscriptionId, subscriptionId, customerId),
   ]);
   const row = snapshot.results[0] as
-    | (IObservedSubscription & {
+    | (IObservedLifecycle & {
         subscription_owner: string | null;
       })
     | undefined;
@@ -67,8 +80,8 @@ export async function writeD1Subscription(
   db: IAccountDatabase,
   observed: IObservedSubscription,
   subscription: Stripe.Subscription,
-  resolved: ReturnType<typeof resolveD1Subscription>
-): Promise<void> {
+  resolved: { priceId: string; plan: { key: string }; start: string; end: string }
+): Promise<boolean> {
   const customerId =
     typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
   if (subscription.id !== observed.id || customerId !== observed.stripe_customer_id)
@@ -83,7 +96,7 @@ export async function writeD1Subscription(
   const canceledAt = subscription.canceled_at
     ? new Date(subscription.canceled_at * 1000).toISOString()
     : null;
-  const [change] = await db.batch([
+  const [change, , saved] = await db.batch([
     db
       .prepare(
         `INSERT INTO subscriptions (id,user_id,status,price_id,current_period_start,current_period_end,
@@ -140,7 +153,28 @@ export async function writeD1Subscription(
         customerId,
         observed.id
       ),
+    db
+      .prepare(
+        `SELECT s.id FROM subscriptions s JOIN profiles p ON p.id = s.user_id
+       WHERE s.id = ? AND p.id = ? AND p.stripe_customer_id = ?
+         AND s.status = ? AND s.price_id = ? AND julianday(s.current_period_start) = julianday(?)
+         AND julianday(s.current_period_end) = julianday(?) AND s.cancel_at_period_end = ?
+         AND s.canceled_at IS ? AND s.trial_end IS ?`
+      )
+      .bind(
+        observed.id,
+        observed.user_id,
+        customerId,
+        subscription.status,
+        resolved.priceId,
+        resolved.start,
+        resolved.end,
+        Number(subscription.cancel_at_period_end),
+        canceledAt,
+        trialEnd
+      ),
   ]);
-  if (change.results.length !== 1)
+  if (!change.results.length && !saved.results.length)
     throw new Error('Stripe subscription changed before synchronization');
+  return change.results.length === 1;
 }
