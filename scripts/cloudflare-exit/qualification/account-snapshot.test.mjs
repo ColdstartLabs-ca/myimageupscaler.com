@@ -302,7 +302,7 @@ test('account snapshot preserves roles and scheduled subscription changes and re
   }
 });
 
-test('email snapshot imports preferences, queue lineage, and revokes consent through WAL', async () => {
+test('email snapshot imports preferences, recovery intent, queue lineage, and revokes consent through WAL', async () => {
   const runtime = new Miniflare({
     modules: true,
     script: 'export default {}',
@@ -316,6 +316,7 @@ test('email snapshot imports preferences, queue lineage, and revokes consent thr
       '0016_account_replication_checkpoint',
       '0025_email_lifecycle',
       '0026_email_delivery_attempt',
+      '0027_revenue_recovery_intents',
     ]) {
       const sql = await readFile(
         new URL(`../../../d1/migrations/${name}.sql`, import.meta.url),
@@ -470,6 +471,51 @@ test('email snapshot imports preferences, queue lineage, and revokes consent thr
     assert.equal(
       await db.prepare('SELECT run_id FROM email_queue_pruning_run_items').first('run_id'),
       run
+    );
+    const intent = {
+      id: randomUUID(),
+      user_id: user,
+      audience_key: 'checkout_abandoner',
+      source: 'checkout_session',
+      source_id: 'cs_test_snapshot',
+      price_id: null,
+      purchase_type: 'credit_pack',
+      selected_key: 'small',
+      trigger: null,
+      pricing_region: null,
+      credits_remaining: 0,
+      free_usage_count: 2,
+      context: { context_source: 'fixture' },
+      status: 'active',
+      first_seen_at: now,
+      last_seen_at: now,
+      queued_at: null,
+      converted_at: null,
+      created_at: now,
+      updated_at: now,
+      identity_verified_at: now,
+      consent_basis: 'email_preferences.marketing_emails',
+      source_surface: 'checkout_session',
+      expires_at: '2026-12-11T11:00:00.012345+01:00',
+    };
+    await importAccountSnapshotPage(db, 'revenue_recovery_intents', [intent]);
+    assert.deepEqual(
+      await db
+        .prepare(
+          `SELECT user_id, status, identity_verified_at, expires_at, consent_basis,
+                         json_extract(context, '$.context_source') AS source
+                  FROM revenue_recovery_intents WHERE id = ?`
+        )
+        .bind(intent.id)
+        .first(),
+      {
+        user_id: user,
+        status: 'active',
+        identity_verified_at: created,
+        expires_at: '2026-12-11T10:00:00.012345Z',
+        consent_basis: 'email_preferences.marketing_emails',
+        source: 'fixture',
+      }
     );
     const optOut = { ...preferences, marketing_emails: false };
     const changes = decodeAccountTransaction({
