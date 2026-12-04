@@ -48,17 +48,19 @@ test('credit grants preserve source references, pool balances and durable projec
   }
   try {
     const sink = await runtime.getD1Database('APP_DB');
-    const migration = await readFile(
-      new URL('../../../d1/migrations/0003_credit_projection.sql', import.meta.url),
-      'utf8'
-    );
-    await sink.batch(
-      migration
-        .split(';')
-        .map(sql => sql.trim())
-        .filter(Boolean)
-        .map(sql => sink.prepare(sql))
-    );
+    for (const file of ['0003_credit_projection', '0004_processing_credit_reservations']) {
+      const migration = await readFile(
+        new URL(`../../../d1/migrations/${file}.sql`, import.meta.url),
+        'utf8'
+      );
+      await sink.batch(
+        migration
+          .split(';')
+          .map(sql => sql.trim())
+          .filter(Boolean)
+          .map(sql => sink.prepare(sql))
+      );
+    }
     await sink
       .prepare(
         `CREATE TRIGGER fixture_baseline_failure BEFORE INSERT ON credit_balance_projection
@@ -193,10 +195,28 @@ test('credit grants preserve source references, pool balances and durable projec
       /Insufficient credits/
     );
     await assert.rejects(call('refundReservation', other, jobId), /not found/i);
+    const staleUsageId = results.find(record => record.type === 'purchase').id;
+    await sink
+      .prepare(
+        `INSERT INTO processing_credit_reservations
+       (job_id, user_id, usage_transaction_id, amount, consumed_subscription, consumed_purchased,
+        status, created_at, updated_at) VALUES (?, ?, ?, 110, 105, 5, 'processing', ?, ?)`
+      )
+      .bind(jobId, other, staleUsageId, '2026-12-03T00:00:00.000Z', '2026-12-03T00:00:00.000Z')
+      .run();
     const refunds = await Promise.all(
       Array.from({ length: 20 }, () => call('refundReservation', id, jobId))
     );
     assert.ok(refunds.every(Boolean));
+    await assert.rejects(call('flush'), /constraint/i);
+    assert.equal(
+      await sink.prepare('SELECT id FROM credit_transactions WHERE id = ?').bind(usageId).first(),
+      null
+    );
+    await sink
+      .prepare('DELETE FROM processing_credit_reservations WHERE job_id = ?')
+      .bind(jobId)
+      .run();
     await call('flush');
     const settlement = await sink
       .prepare(
@@ -215,6 +235,24 @@ test('credit grants preserve source references, pool balances and durable projec
         .first(),
       { subscription: 105, purchased: 64 }
     );
+    const durableReservation = await sink
+      .prepare(
+        `SELECT r.status, r.amount, r.consumed_subscription, r.consumed_purchased,
+           r.usage_transaction_id, c.type AS refund_type
+         FROM processing_credit_reservations r
+         JOIN credit_transactions c ON c.id = r.refund_transaction_id
+         WHERE r.job_id = ?`
+      )
+      .bind(jobId)
+      .first();
+    assert.deepEqual(durableReservation, {
+      status: 'refunded',
+      amount: 110,
+      consumed_subscription: 105,
+      consumed_purchased: 5,
+      usage_transaction_id: usageId,
+      refund_type: 'refund',
+    });
   } finally {
     await runtime.dispose();
   }

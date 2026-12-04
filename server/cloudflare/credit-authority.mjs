@@ -344,6 +344,61 @@ export class CreditAuthority extends DurableObject {
     await this.flush();
   }
 
+  #reservationProjection(db, row) {
+    if (row.type !== 'usage' && row.type !== 'refund') return [];
+    const refund = row.type === 'refund';
+    const column = refund ? 'refund_transaction_id' : 'usage_transaction_id';
+    const reservation = this.storage.sql
+      .exec(
+        `SELECT r.*, l.created_at FROM credit_reservations r
+         JOIN credit_ledger l ON l.transaction_id = r.usage_transaction_id
+         WHERE r.${column} = ?`,
+        row.transaction_id
+      )
+      .one();
+    const { consumed_subscription: subscription, consumed_purchased: purchased } = reservation;
+    const prefix = 'Automatic processing refund: ';
+    const suffix = ` (sub: ${subscription}, purchased: ${purchased})`;
+    const reason = refund ? row.description.slice(prefix.length, -suffix.length) : null;
+    return [
+      db
+        .prepare(
+          `INSERT INTO processing_credit_reservations
+           (job_id, user_id, usage_transaction_id, amount, consumed_subscription, consumed_purchased,
+            status, created_at, updated_at, refund_transaction_id, refunded_at, failure_reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(job_id) DO UPDATE SET
+             status = CASE
+               WHEN user_id <> excluded.user_id OR usage_transaction_id <> excluded.usage_transaction_id
+                 OR consumed_subscription <> excluded.consumed_subscription
+                 OR consumed_purchased <> excluded.consumed_purchased THEN NULL
+               WHEN excluded.status = 'processing' THEN processing_credit_reservations.status
+               WHEN processing_credit_reservations.status = 'processing'
+                 OR refund_transaction_id = excluded.refund_transaction_id THEN 'refunded'
+               ELSE NULL
+             END,
+             refund_transaction_id = COALESCE(refund_transaction_id, excluded.refund_transaction_id),
+             refunded_at = COALESCE(refunded_at, excluded.refunded_at),
+             failure_reason = COALESCE(failure_reason, excluded.failure_reason),
+             updated_at = MAX(updated_at, excluded.updated_at)`
+        )
+        .bind(
+          reservation.job_id,
+          row.user_id,
+          reservation.usage_transaction_id,
+          subscription + purchased,
+          subscription,
+          purchased,
+          refund ? 'refunded' : 'processing',
+          reservation.created_at,
+          row.created_at,
+          refund ? row.transaction_id : null,
+          refund ? row.created_at : null,
+          reason
+        ),
+    ];
+  }
+
   async flush() {
     const ledger = this.storage.sql
       .exec('SELECT * FROM credit_ledger WHERE projected = 0 ORDER BY seq LIMIT 32')
@@ -376,6 +431,7 @@ export class CreditAuthority extends DurableObject {
          WHERE excluded.seq > credit_balance_projection.seq`
           )
           .bind(row.user_id, row.seq, row.subscription, row.purchased),
+        ...this.#reservationProjection(db, row),
       ])
     );
     this.storage.sql.exec(
