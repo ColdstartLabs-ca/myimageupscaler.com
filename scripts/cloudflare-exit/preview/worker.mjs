@@ -1487,6 +1487,29 @@ async function prepareStripeWriter(request, env) {
   if (body.action === 'state') return Response.json(state);
   if (body.action === 'fence') return Response.json(await control.fence(state.epoch));
   if (body.action === 'rollback') return Response.json(await control.beginRollback(state.epoch));
+  if (body.action === 'resolve') {
+    if (!state.fenced || state.authority !== 'cloudflare' || state.epoch !== 2)
+      return new Response(null, { status: 409 });
+    const event = stripeWriterEvent(body.id, 0);
+    const payment = event.data.object.payment_intent;
+    const proof = 'Stripe receipt ' + event.id;
+    const receipt = await env.APP_DB.prepare(
+      `SELECT w.event_id
+       FROM webhook_events w JOIN credit_balance_projection b ON b.user_id=?
+       WHERE w.event_id=? AND w.status='completed' AND w.event_type='checkout.session.completed'
+         AND json_extract(w.payload,'$.data.object.payment_intent')=?
+         AND json_extract(w.payload,'$.data.object.metadata.user_id')=?
+         AND b.purchased=6 AND b.subscription=0
+         AND (SELECT count(*) FROM credit_transactions
+              WHERE user_id=b.user_id AND reference_id=? AND amount=6 AND type='purchase')=1`
+    )
+      .bind(body.id, event.id, payment, body.id, 'pi_' + payment)
+      .first();
+    if (!receipt || (state.unsettled !== 1 && state.firstCloudflareWrite?.proof !== proof))
+      return new Response(null, { status: 409 });
+    return Response.json(await control.finishWrite(body.id, 'committed', proof));
+  }
+  if (body.action === 'resume' && state.unsettled > 0) return new Response(null, { status: 409 });
   if (body.action === 'resume' && state.authority === 'cloudflare' && state.fenced)
     return Response.json(
       await control.activate(
@@ -1516,7 +1539,25 @@ async function deliverStripeWriterFixture(request, env, ctx, id) {
     JSON.stringify(event) !== JSON.stringify(stripeWriterEvent(id, event.created, held))
   )
     return new Response(null, { status: 400 });
-  return application.fetch(request, stripeWriterEnvironment(env, id), ctx);
+  const appEnv = stripeWriterEnvironment(env, id);
+  if (request.headers.get('x-miu-preview-ambiguous-write') !== '1')
+    return application.fetch(request, appEnv, ctx);
+  if (held) return new Response(null, { status: 400 });
+  const control = appEnv.CUTOVER_CONTROL.getByName('application');
+  appEnv.CUTOVER_CONTROL = {
+    getByName: () => ({
+      status: () => control.status(),
+      acquireWrite: (_operationId, authority, epoch) => control.acquireWrite(id, authority, epoch),
+      finishWrite: (_operationId, outcome, proof) =>
+        outcome === 'committed'
+          ? control.finishWrite(id, 'uncertain')
+          : control.finishWrite(id, outcome, proof),
+    }),
+  };
+  const response = await application.fetch(request, appEnv, ctx);
+  if (!response.ok) return response;
+  await response.body?.cancel();
+  return new Response(null, { status: 503 });
 }
 
 function deliverScopedPreviewWrite(request, env, ctx) {
