@@ -1,6 +1,7 @@
 import { trackServerEvent } from '@server/analytics';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
 import { cloudflareUpscaleStore } from '@server/cloudflare/async-upscale-store';
+import { beginCutoverWrite, CutoverWriteFencedError } from '@server/cloudflare/cutover-write';
 import { createLogger } from '@server/monitoring/logger';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { isGpuContentionError } from '@server/utils/retry';
@@ -187,13 +188,39 @@ function unavailable(jobId?: string, retryAfter = 5): AsyncUpscaleError {
 async function rpc<T>(name: string, args: Record<string, unknown>, jobId?: string): Promise<T> {
   try {
     const cloudflare = cloudflareUpscaleStore();
+    const finish =
+      name === 'admit_async_upscale_job' && jobId
+        ? await beginCutoverWrite(
+            'upscale-admission:' + jobId + ':' + crypto.randomUUID(),
+            cloudflare ? 'cloudflare' : 'supabase'
+          )
+        : undefined;
     const { data, error } = cloudflare
       ? { data: await cloudflare(name, args), error: null }
       : await supabaseAdmin.rpc(name, args);
     if (error || data === null || data === undefined) throw unavailable(jobId);
+    if (finish) {
+      const result = data as IJobResult;
+      if (result.outcome === 'admitted' && result.reservation?.job_id === jobId) {
+        await finish('committed', 'Upscale admission ' + jobId);
+      } else if (
+        [
+          'replay',
+          'not_found',
+          'conflict',
+          'batch_limit',
+          'provider_unavailable',
+          'insufficient_credits',
+        ].includes(result.outcome)
+      ) {
+        await finish('aborted', 'Upscale admission returned ' + result.outcome);
+      } else {
+        throw unavailable(jobId);
+      }
+    }
     return data as T;
-  } catch {
-    throw unavailable(jobId);
+  } catch (error) {
+    throw unavailable(jobId, error instanceof CutoverWriteFencedError ? 3 : 5);
   }
 }
 

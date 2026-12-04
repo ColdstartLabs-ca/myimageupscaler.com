@@ -1101,7 +1101,7 @@ export default {
       } else if (path === '/api/gallery' && ['GET', 'POST'].includes(request.method)) {
         response =
           request.method === 'POST'
-            ? await deliverGalleryWrite(request, env, ctx)
+            ? await deliverScopedPreviewWrite(request, env, ctx)
             : await application.fetch(request, env, ctx);
         if (response.ok) {
           const gallery = await response.json();
@@ -1113,7 +1113,7 @@ export default {
           response = Response.json(gallery, { status: response.status, headers });
         }
       } else if (request.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/.test(path)) {
-        response = await deliverGalleryWrite(request, env, ctx);
+        response = await deliverScopedPreviewWrite(request, env, ctx);
       } else if (path === '/api/upscale/upload' && request.method === 'POST') {
         const original = request.clone();
         response = await application.fetch(request, env, ctx);
@@ -1147,7 +1147,10 @@ export default {
         ].includes(path) &&
         request.method === 'POST'
       ) {
-        response = await application.fetch(request, env, ctx);
+        response =
+          path === '/api/upscale'
+            ? await deliverScopedPreviewWrite(request, env, ctx)
+            : await application.fetch(request, env, ctx);
       } else if (path === '/api/cron/recover-webhooks' && request.method === 'POST') {
         const rehearsal = request.headers.get('x-miu-preview-stripe-writer');
         if (!rehearsal) {
@@ -1438,7 +1441,7 @@ async function deliverStripeWriterFixture(request, env, ctx, id) {
   return application.fetch(request, stripeWriterEnvironment(env, id), ctx);
 }
 
-function deliverGalleryWrite(request, env, ctx) {
+function deliverScopedPreviewWrite(request, env, ctx) {
   const id = request.headers.get('x-miu-preview-stripe-writer');
   if (!id) return application.fetch(request, env, ctx);
   if (!stripeWriterId.test(id) || !isPreviewOperator(request, env))

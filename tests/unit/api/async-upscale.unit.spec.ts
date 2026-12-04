@@ -507,6 +507,9 @@ describe('authenticated async upscale contract', () => {
     const claimAsyncTerminalEffects = vi.fn().mockResolvedValue(false);
     const listBindings = vi.fn().mockReturnValue({ all: async () => ({ results: [] }) });
     const prepare = vi.fn().mockReturnValue({ bind: listBindings });
+    let fenced = true;
+    const acquireWrite = vi.fn();
+    const finishWrite = vi.fn();
     mocks.getCloudflareContext.mockReturnValue({
       env: {
         CREDIT_AUTHORITY_NAME: 'preview-billing',
@@ -521,9 +524,24 @@ describe('authenticated async upscale contract', () => {
           }),
         },
         APP_DB: { prepare },
+        CUTOVER_WRITE_LEASES: '1',
+        CUTOVER_CONTROL: {
+          getByName: () => ({
+            status: async () => ({ fenced, authority: 'cloudflare', epoch: 2 }),
+            acquireWrite,
+            finishWrite,
+          }),
+        },
       },
     });
 
+    const blocked = await route.POST(request());
+    expect(blocked.status).toBe(503);
+    expect(blocked.headers.get('retry-after')).toBe('3');
+    expect(acquireWrite).not.toHaveBeenCalled();
+    expect(admitAsyncJob).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    fenced = false;
     expect((await route.POST(request())).status).toBe(202);
     expect(admitAsyncJob).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -533,6 +551,15 @@ describe('authenticated async upscale contract', () => {
         storagePath: payload().storagePath,
       })
     );
+    expect(finishWrite).toHaveBeenCalledWith(
+      expect.stringContaining(JOB_ID),
+      'committed',
+      'Upscale admission ' + JOB_ID
+    );
+    expect(finishWrite.mock.invocationCallOrder[0]).toBeLessThan(
+      recordAsyncPrediction.mock.invocationCallOrder[0]
+    );
+    fenced = true;
     expect(recordAsyncPrediction).toHaveBeenCalledWith(OWNER, JOB_ID, ATTEMPT_ID, PREDICTION_ID);
     expect((await route.POST(request())).status).toBe(202);
     expect(admitAsyncJob).toHaveBeenCalledOnce();

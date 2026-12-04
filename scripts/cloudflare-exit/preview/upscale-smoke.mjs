@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { stripeWriterEvent } from './stripe-writer-fixture.mjs';
 
 const origin = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
 const operator = (await readFile(process.argv[2], 'utf8')).trim();
 const jobId = process.argv[3] ?? randomUUID();
+const rehearseFence = process.argv[4] === '--fence';
+const scopeId = rehearseFence ? randomUUID() : null;
+const scope = scopeId ? { 'x-miu-preview-stripe-writer': scopeId } : {};
+const control = async action => {
+  const response = await request('/__preview/stripe-writer', operator, { id: scopeId, action });
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json();
+};
 const request = (path, token, body, headers = {}) =>
   fetch(origin + path, {
     headers: {
@@ -104,18 +113,62 @@ assert.equal((await put('image/png')).status, 403);
 assert.equal((await put(input.mimeType)).status, 204);
 assert.equal((await put(input.mimeType)).status, 412);
 
-async function submit(payload, native = false) {
+async function submit(payload, native = false, rehearsed = false) {
   const response = await request(
     '/api/upscale',
-    native ? null : auth,
+    rehearsed ? operator : native ? null : auth,
     payload,
-    native ? { origin, cookie } : {}
+    native ? { origin, cookie, ...(rehearsed && scope) } : {}
   );
   const body = await response.json();
   return { response, body };
 }
 
-const starts = await Promise.all([submit(input), submit(input, true)]);
+let fenceMs;
+let heldEvent;
+if (scopeId) {
+  assert.equal((await control('activate')).epoch, 2);
+  const signingSecret = (await readFile(process.argv[5], 'utf8')).trim();
+  const created = Math.floor(Date.now() / 1000);
+  heldEvent = stripeWriterEvent(scopeId, created, true);
+  const signature = createHmac('sha256', signingSecret)
+    .update(created + '.' + JSON.stringify(heldEvent))
+    .digest('hex');
+
+  const beganAt = performance.now();
+  await control('fence');
+  try {
+    const [blocked, payment, active, account] = await Promise.all([
+      submit(input, true, true),
+      request('/api/webhooks/stripe', operator, heldEvent, {
+        ...scope,
+        'stripe-signature': 't=' + created + ',v1=' + signature,
+      }),
+      request('/api/upscale?active=1', null, null, { cookie }),
+      request('/api/me', null, null, { cookie }),
+    ]);
+    assert.equal(blocked.response.status, 503, JSON.stringify(blocked.body));
+    assert.equal(blocked.response.headers.get('retry-after'), '3');
+    assert.equal(payment.status, 200, await payment.clone().text());
+    assert.deepEqual(await payment.json(), { received: true, queued: true });
+    assert.equal(active.status, 200);
+    assert.ok(!(await active.json()).jobs.some(job => job.jobId === jobId));
+    assert.equal(account.status, 200);
+    const state = await control('state');
+    assert.equal(state.unsettled, 0);
+    assert.equal(state.firstCloudflareWrite, undefined);
+  } finally {
+    assert.equal((await control('resume')).epoch, 3);
+  }
+  fenceMs = Math.round(performance.now() - beganAt);
+  assert.ok(fenceMs < 10_000, 'Upscale fence exceeded 10 seconds: ' + fenceMs);
+}
+
+const starts = await Promise.all(
+  rehearseFence
+    ? [submit(input, true, true), submit(input, true, true)]
+    : [submit(input), submit(input, true)]
+);
 for (const start of starts) {
   assert.ok([200, 202].includes(start.response.status), JSON.stringify(start.body.error));
   assert.equal(start.body.jobId, jobId);
@@ -124,6 +177,31 @@ assert.equal(
   (await submit({ ...input, config: { ...input.config, scale: 4 } })).response.status,
   409
 );
+
+if (scopeId) {
+  const state = await control('state');
+  assert.equal(state.unsettled, 0);
+  assert.equal(state.firstCloudflareWrite.proof, 'Upscale admission ' + jobId);
+  assert.equal(state.firstCloudflareWrite.epoch, 3);
+  const cronSecret = (await readFile(process.argv[6], 'utf8')).trim();
+  const replay = async expectedCount => {
+    const response = await request(
+      '/api/cron/recover-webhooks?inboxEventId=' + heldEvent.id,
+      operator,
+      {},
+      {
+        ...scope,
+        'x-cron-secret': cronSecret,
+      }
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    const result = await response.json();
+    assert.equal(result.replayed, expectedCount, JSON.stringify(result));
+    assert.equal(result.inboxFailures, 0);
+  };
+  await replay(1);
+  await replay(0);
+}
 
 const statusPath = '/api/upscale?jobId=' + jobId;
 assert.equal((await request(statusPath, outsider.access_token)).status, 404);
@@ -175,4 +253,14 @@ assert.equal(foreignObservation.status, 403);
 const ownObservation = await request(observationPath, null, observation, { origin, cookie });
 assert.equal(ownObservation.status, 202);
 assert.deepEqual(await ownObservation.json(), { success: true });
-console.log(JSON.stringify({ userId, jobId, bytes: expected.byteLength, creditsUsed: 1 }));
+console.log(
+  JSON.stringify({
+    userId,
+    jobId,
+    bytes: expected.byteLength,
+    creditsUsed: 1,
+    scopeId,
+    fenceMs,
+    heldEventId: heldEvent?.id,
+  })
+);
