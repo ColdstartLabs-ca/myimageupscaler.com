@@ -9,6 +9,7 @@ const realFetch = globalThis.fetch.bind(globalThis);
 const fixtureHost = 'miu-supabase-exit-preview.jfurtado141.workers.dev';
 const fixturePrefix = '/__preview/supabase';
 const fixtureR2 = 'miu-supabase-exit-fixtures.r2.cloudflarestorage.com';
+const fixtureDelivery = 'miu-supabase-exit-preview.replicate.delivery';
 
 globalThis.fetch = async (input, init) => {
   const env = scope.getStore();
@@ -17,11 +18,10 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === fixtureHost && url.pathname.startsWith(fixturePrefix)) {
     return serveFixture(new Request(input, init), env);
   }
-  if (url.hostname === fixtureR2) {
-    if (
-      url.pathname !== '/miu-private/saved/preview/gallery.webp' ||
-      (init?.method ?? 'GET') !== 'GET'
-    ) {
+  if (url.hostname === fixtureR2 || url.hostname === fixtureDelivery) {
+    const fixturePath =
+      url.hostname === fixtureR2 ? '/miu-private/saved/preview/gallery.webp' : '/synthetic.webp';
+    if (url.pathname !== fixturePath || (init?.method ?? 'GET') !== 'GET') {
       return new Response(null, { status: 404 });
     }
     const object = await env.PREVIEW_R2.get('saved/preview/gallery.webp');
@@ -70,6 +70,8 @@ export default {
         response = (await control.status()).fenced
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
+      } else if (path === '/api/upscale/output' && request.method === 'POST') {
+        response = await application.fetch(request, env, ctx);
       } else if (path === '/api/users/setup' && request.method === 'POST') {
         const user = await serveFixture(
           new Request(new URL(fixturePrefix + '/auth/v1/user', request.url), {

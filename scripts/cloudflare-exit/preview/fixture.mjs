@@ -2,12 +2,14 @@ const prefix = '/__preview/supabase';
 const authPassword = 'PreviewOnly2026!';
 const previewId = '66666666-6666-4666-8666-666666666666';
 const alternateId = '77777777-7777-4777-8777-777777777777';
+const outputOwnerId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const created = '2026-12-04T04:00:00.000Z';
 const imageId = 'aaaabbbb-cccc-4ddd-8eee-ffffffffffff';
 const storagePath = 'preview/gallery.webp';
 const accounts = new Map([
   [previewId, 'preview@example.test'],
   [alternateId, 'preview-alt@example.test'],
+  [outputOwnerId, 'preview-output@example.test'],
 ]);
 
 const textEncoder = new TextEncoder();
@@ -123,7 +125,7 @@ export async function serveFixture(request, env) {
           id,
           stripe_customer_id: null,
           subscription_credits_balance: id === previewId ? 25 : 0,
-          purchased_credits_balance: id === previewId ? 40 : 8,
+          purchased_credits_balance: id === previewId ? 40 : id === alternateId ? 8 : 0,
           subscription_status: null,
           subscription_tier: null,
           role: 'user',

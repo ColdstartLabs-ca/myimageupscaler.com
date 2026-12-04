@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  getCloudflareContext: vi.fn(),
   queueLowCreditAlert: vi.fn(),
 }));
 
+vi.mock('@opennextjs/cloudflare', () => ({
+  getCloudflareContext: mocks.getCloudflareContext,
+}));
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
     rpc: mocks.rpc,
@@ -20,7 +24,73 @@ import { CreditManager } from '@server/services/replicate/utils/credit-manager';
 describe('CreditManager durable reservations', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getCloudflareContext.mockReturnValue({ env: {} });
     mocks.queueLowCreditAlert.mockResolvedValue(undefined);
+  });
+
+  it('claims, releases and settles Cloudflare delivery using the existing capability contract', async () => {
+    const claimAsyncDelivery = vi.fn().mockResolvedValue({
+      outcome: 'available',
+      output_url: 'https://fixture.replicate.delivery/image.webp',
+      output_mime_type: 'image/webp',
+      output_expires_at: '2026-12-04T00:00:00.000Z',
+      lease_token: 'lease',
+    });
+    const acknowledgeAsyncDelivery = vi.fn().mockResolvedValue({ outcome: 'acknowledged' });
+    const releaseAsyncDelivery = vi.fn().mockResolvedValue(true);
+    const getByName = vi.fn().mockReturnValue({
+      claimAsyncDelivery,
+      acknowledgeAsyncDelivery,
+      releaseAsyncDelivery,
+    });
+    mocks.getCloudflareContext.mockReturnValue({
+      env: { CREDIT_AUTHORITY_NAME: 'preview-billing', CREDIT_AUTHORITY: { getByName } },
+    });
+    const manager = new CreditManager();
+    const deliverable = await manager.retrieveDeliverableOutput('owner', 'job', 'secret-token');
+    expect(deliverable).toEqual({
+      imageUrl: 'https://fixture.replicate.delivery/image.webp',
+      mimeType: 'image/webp',
+      expiresAt: '2026-12-04T00:00:00.000Z',
+      leaseToken: 'lease',
+    });
+    const expectedHash = '930bbdc51b6aed5c2a5678fd6e28dee7a05e8a4b643cfc0b4427c3efb86c0d94';
+    expect(claimAsyncDelivery).toHaveBeenCalledWith('owner', 'job', expectedHash);
+    await expect(
+      manager.releaseDeliverableOutput('owner', 'job', 'secret-token', 'lease')
+    ).resolves.toBe(true);
+    await expect(
+      manager.acknowledgeReceipt('owner', 'job', {
+        imageUrl: deliverable!.imageUrl,
+        mimeType: deliverable!.mimeType,
+        expiresAt: deliverable!.expiresAt,
+        deliveryToken: 'secret-token',
+        leaseToken: 'lease',
+      })
+    ).resolves.toBe(true);
+    expect(releaseAsyncDelivery).toHaveBeenCalledWith('owner', 'job', expectedHash, 'lease');
+    expect(acknowledgeAsyncDelivery).toHaveBeenCalledWith('owner', 'job', expectedHash, 'lease', {
+      url: deliverable!.imageUrl,
+      mimeType: 'image/webp',
+      expiresAt: deliverable!.expiresAt,
+    });
+    expect(getByName).toHaveBeenCalledWith('preview-billing');
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps a Cloudflare capability miss out of the legacy store', async () => {
+    const claimAsyncDelivery = vi.fn().mockResolvedValue({ outcome: 'not_found' });
+    mocks.getCloudflareContext.mockReturnValue({
+      env: {
+        CREDIT_AUTHORITY_NAME: 'preview-billing',
+        CREDIT_AUTHORITY: { getByName: () => ({ claimAsyncDelivery }) },
+      },
+    });
+    await expect(
+      new CreditManager().retrieveDeliverableOutput('owner', 'job', 'token')
+    ).resolves.toBeNull();
+    expect(claimAsyncDelivery).toHaveBeenCalledOnce();
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
   it('atomically debits against the caller-owned job reservation', async () => {
