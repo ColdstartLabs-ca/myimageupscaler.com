@@ -212,47 +212,4 @@ test.describe('API: Security Fixes', () => {
       }
     });
   });
-
-  test.describe('High #10: Credits History Pagination Bounds', () => {
-    // Note: These tests require authenticated user. In test mode with mock tokens,
-    // if server isn't in test mode, they return 401.
-
-    test('should cap limit parameter to prevent DoS', async ({ request }) => {
-      const testUser = await ctx.createUser();
-
-      // Request with extremely large limit
-      const response = await request.get('/api/credits/history?limit=999999999', {
-        headers: {
-          Authorization: `Bearer ${testUser.token}`,
-        },
-      });
-
-      // 200 if auth works, 401 if test tokens not recognized
-      expect([200, 401]).toContain(response.status());
-
-      if (response.status() === 200) {
-        const data = await response.json();
-        // The limit should be capped (max 100)
-        expect(data.data.pagination.limit).toBeLessThanOrEqual(100);
-      }
-    });
-
-    test('should handle negative offset gracefully', async ({ request }) => {
-      const testUser = await ctx.createUser();
-
-      const response = await request.get('/api/credits/history?offset=-10', {
-        headers: {
-          Authorization: `Bearer ${testUser.token}`,
-        },
-      });
-
-      expect([200, 401]).toContain(response.status());
-
-      if (response.status() === 200) {
-        const data = await response.json();
-        // The offset should be clamped to 0
-        expect(data.data.pagination.offset).toBeGreaterThanOrEqual(0);
-      }
-    });
-  });
 });

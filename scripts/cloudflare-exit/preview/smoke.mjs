@@ -284,6 +284,15 @@ try {
         pagination: { limit: 1, offset, total: expected.pagination.total },
       });
     }
+    const boundedHistory = await billingContext.request.get(
+      origin + history + '?limit=999999999&offset=-10'
+    );
+    assert.equal(boundedHistory.status(), 200);
+    assert.deepEqual((await boundedHistory.json()).data.pagination, {
+      limit: 100,
+      offset: 0,
+      total: expected.pagination.total,
+    });
     const otherHistory = await fetchPreview(history, {
       headers: { ...auth(other), 'X-User-Id': billingOwner.user.id },
     });

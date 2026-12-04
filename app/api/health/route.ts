@@ -36,8 +36,8 @@ export async function GET(): Promise<NextResponse<IHealthCheckResult>> {
   let region = serverEnv.CF_PAGES_URL ? 'Cloudflare' : 'Local';
 
   // Check 1: Database connectivity
+  const dbStart = Date.now();
   try {
-    const dbStart = Date.now();
     const db = configuredApplicationDatabase('APP_HEALTH_ON_D1');
     if (db) {
       region = 'Cloudflare';
@@ -64,7 +64,11 @@ export async function GET(): Promise<NextResponse<IHealthCheckResult>> {
     };
   } catch (error) {
     console.error('Database health check failed:', error);
-    checks.database = { status: 'fail', message: 'Database check failed' };
+    checks.database = {
+      status: 'fail',
+      message: 'Database check failed',
+      duration: Date.now() - dbStart,
+    };
     overallStatus = 'unhealthy';
   }
 

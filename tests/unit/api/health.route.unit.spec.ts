@@ -53,7 +53,12 @@ describe('application health', () => {
     mocks.creditHealth.mockRejectedValue(new Error('private storage details'));
     const response = await GET();
     expect(response.status).toBe(503);
-    expect(await response.text()).not.toContain('private storage details');
+    const body = await response.text();
+    expect(body).not.toContain('private storage details');
+    expect(JSON.parse(body).checks.database).toMatchObject({
+      status: 'fail',
+      duration: expect.any(Number),
+    });
     expect(mocks.supabase).not.toHaveBeenCalled();
   });
 });
