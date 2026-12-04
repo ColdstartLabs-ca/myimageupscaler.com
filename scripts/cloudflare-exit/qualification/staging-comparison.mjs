@@ -9,6 +9,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { exerciseFinanceCycle } from './finance-workload.mjs';
 import { startPostgresControl } from './postgres-control.ts';
+import { installD1Finance } from './d1-only.mjs';
 
 const [schemaArchive] = process.argv.slice(2);
 assert(
@@ -33,7 +34,7 @@ const mf = new Miniflare({
   compatibilityDate: '2026-02-24',
   compatibilityFlags: ['nodejs_compat'],
   durableObjects: { FINANCE: { className: 'Finance', useSQLite: true } },
-  d1Databases: ['QUALIFICATION_DB'],
+  d1Databases: ['QUALIFICATION_DB', 'COMPARATOR_DB'],
   bindings: { QUALIFICATION_TOKEN: token },
 });
 let control;
@@ -49,6 +50,7 @@ try {
       .filter(Boolean)
       .map(sql => d1.prepare(sql))
   );
+  await installD1Finance(await mf.getD1Database('COMPARATOR_DB'));
   control = await startPostgresControl(schemaArchive);
   postgresServer = createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${token}` || request.method !== 'POST') {
@@ -72,12 +74,14 @@ try {
   await once(postgresServer, 'listening');
   const origins = {
     doD1: await mf.ready,
+    d1Only: await mf.ready,
     postgres: `http://127.0.0.1:${postgresServer.address().port}`,
   };
   const rounds = [];
   for (const order of [
-    ['doD1', 'postgres'],
-    ['postgres', 'doD1'],
+    ['doD1', 'd1Only', 'postgres'],
+    ['d1Only', 'postgres', 'doD1'],
+    ['postgres', 'doD1', 'd1Only'],
   ]) {
     const users = Array.from({ length: warmCycles }, () => randomUUID());
     const cycles = Array.from({ length: warmCycles + measuredCycles }, (_, index) => ({
@@ -93,13 +97,18 @@ try {
     rounds.push({ order, ...results });
   }
   const comparisons = Object.fromEntries(
-    Object.keys(rounds[0].doD1.timing).map(operation => [
-      operation,
-      rounds.map(round => ({
-        ratio: round.doD1.timing[operation].p95Ms / round.postgres.timing[operation].p95Ms,
-        within20Percent:
-          round.doD1.timing[operation].p95Ms <= round.postgres.timing[operation].p95Ms * 1.2,
-      })),
+    ['doD1', 'd1Only'].map(lane => [
+      lane,
+      Object.fromEntries(
+        Object.keys(rounds[0][lane].timing).map(operation => [
+          operation,
+          rounds.map(round => {
+            const ratio =
+              round[lane].timing[operation].p95Ms / round.postgres.timing[operation].p95Ms;
+            return { ratio, within20Percent: ratio <= 1.2 };
+          }),
+        ])
+      ),
     ])
   );
   console.log(JSON.stringify({ rounds, comparisons }, null, 2));
@@ -116,9 +125,10 @@ try {
 async function measure(lane, origin, users, cycles) {
   const runId = randomUUID();
   const timings = new Map();
+  const path = lane === 'd1Only' ? 'option-b' : 'finance';
   async function call(operation, body, timed = false) {
     const started = performance.now();
-    const response = await fetch(new URL(`/finance/${operation}`, origin), {
+    const response = await fetch(new URL(`/${path}/${operation}`, origin), {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ runId, ...body }),
@@ -174,17 +184,23 @@ async function measure(lane, origin, users, cycles) {
   await sleep(Math.max(0, started + durationMs - performance.now()));
   assert(maxLaunchDelayMs <= 100, `Missed the cycle launch by ${maxLaunchDelayMs} ms`);
 
-  if (lane === 'doD1') {
-    while ((await call('flush', {})).delivered) {}
+  if (lane !== 'postgres') {
+    if (lane === 'doD1') {
+      while ((await call('flush', {})).delivered) {}
+    }
     let after = 0;
     for (;;) {
       const { authoritative, projected, pending } = await call('audit', { after });
-      assert.equal(pending, 0);
-      assert.deepEqual(projected, authoritative);
+      if (lane === 'doD1') {
+        assert.equal(pending, 0);
+        assert.deepEqual(projected, authoritative);
+      }
       if (!authoritative.length) break;
       for (const { seq, payload } of authoritative) {
         const event = JSON.parse(payload);
-        assert.equal(seq, ++after);
+        assert.equal(event.runId, runId);
+        assert(lane === 'doD1' ? seq === after + 1 : seq > after);
+        after = seq;
         const key = `${event.operation}:${event.reference}`;
         const expectedEvent = expected.get(key);
         assert(expectedEvent, `Unexpected ledger event ${key}`);

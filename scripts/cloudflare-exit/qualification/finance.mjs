@@ -6,7 +6,7 @@ const credit = value => Number.isInteger(value) && value >= 0 && value <= 1_000_
 const stripeReference = value =>
   typeof value === 'string' && /^(pi|in|cs)_test_[a-z0-9_]{1,90}$/.test(value);
 
-function valid(operation, body) {
+export function validFinanceRequest(operation, body) {
   if (!uuid(body?.runId)) return false;
   if (operation === 'flush') return body.loseAck === undefined || typeof body.loseAck === 'boolean';
   if (operation === 'audit') return Number.isSafeInteger(body.after) && body.after >= 0;
@@ -97,7 +97,8 @@ export class Finance extends DurableObject {
   async fetch(request) {
     const operation = new URL(request.url).pathname.split('/').at(-1);
     const body = await request.json().catch(() => null);
-    if (!valid(operation, body)) return Response.json({ outcome: 'invalid' }, { status: 400 });
+    if (!validFinanceRequest(operation, body))
+      return Response.json({ outcome: 'invalid' }, { status: 400 });
     if (operation === 'flush') {
       try {
         return Response.json(await this.flush(body.loseAck));

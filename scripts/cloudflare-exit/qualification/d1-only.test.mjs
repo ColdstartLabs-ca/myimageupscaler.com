@@ -146,24 +146,7 @@ test('D1-only transactions serialize competing jobs, payment retries and termina
 
 test('compare both options on the same local replay-heavy workload', async t => {
   const { outputFiles } = await build({
-    stdin: {
-      resolveDir: import.meta.dirname,
-      contents: `
-        import worker from './worker.mjs';
-        import { createD1Finance } from './d1-only.mjs';
-        export { Finance } from './finance.mjs';
-        export default {
-          async fetch(request, env) {
-            const path = new URL(request.url).pathname;
-            if (!path.startsWith('/option-b/')) return worker.fetch(request, env);
-            const body = await request.json();
-            let d1Usage;
-            const call = createD1Finance(env.COMPARATOR_DB, body.runId, usage => { d1Usage = usage; });
-            return Response.json({ ...(await call(path.split('/').at(-1), body)), d1Usage });
-          },
-        };
-      `,
-    },
+    entryPoints: [new URL('worker.mjs', import.meta.url).pathname],
     bundle: true,
     write: false,
     platform: 'browser',
@@ -191,6 +174,16 @@ test('compare both options on the same local replay-heavy workload', async t => 
         .map(sql => doProjection.prepare(sql))
     );
     await installD1Finance(d1Only);
+    const unauthenticated = await mf.dispatchFetch('http://localhost/option-b/audit', {
+      method: 'POST',
+    });
+    assert.equal(unauthenticated.status, 401);
+    const invalid = await mf.dispatchFetch('http://localhost/option-b/audit', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token' },
+      body: '{}',
+    });
+    assert.equal(invalid.status, 400);
     const users = Array.from({ length: 8 }, () => randomUUID());
     const cycles = Array.from({ length: 32 }, (_, index) => ({
       userId: users[index % users.length],
@@ -256,10 +249,21 @@ test('compare both options on the same local replay-heavy workload', async t => 
         assert.equal(final.authoritative.length + last.authoritative.length, 136);
       } else {
         assert.deepEqual(final.results[0], { count: 136, subscription: 24, purchased: 192 });
+        const firstPage = await call('audit', { after: 0 });
+        const secondPage = await call('audit', { after: firstPage.authoritative.at(-1).seq });
+        const events = [...firstPage.authoritative, ...secondPage.authoritative].map(
+          ({ payload }) => JSON.parse(payload)
+        );
+        assert.equal(events.length, 136);
+        assert(events.every(event => event.runId === runId));
+        assert.equal(events.filter(event => event.operation === 'refund').length, 32);
+        assert(
+          events.filter(event => event.operation === 'refund').every(event => event.attemptId)
+        );
       }
       for (const userId of users) {
         const account = await call('account', { userId });
-        assert.deepEqual(projected ? account.account : account, {
+        assert.deepEqual(account.account, {
           subscription: 3,
           purchased: 24,
           batchCount: 0,

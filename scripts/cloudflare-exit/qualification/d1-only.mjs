@@ -41,6 +41,36 @@ export function installD1Finance(db) {
   return db.batch(schema.map(statement => db.prepare(statement)));
 }
 
+export async function readD1Ledger(db, runId, after) {
+  const { results, meta } = await db
+    .prepare(
+      `SELECT seq, operation, ref, user_id, subscription, purchased, attempt_id, status
+    FROM d1_only_ledger WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT 128`
+    )
+    .bind(runId, after)
+    .all();
+  return {
+    authoritative: results.map(row => ({
+      seq: row.seq,
+      payload: JSON.stringify({
+        runId,
+        userId: row.user_id,
+        operation:
+          row.operation === 'settle'
+            ? row.status === 'refunded'
+              ? 'refund'
+              : 'complete'
+            : row.operation,
+        reference: row.ref,
+        subscriptionDelta: row.subscription,
+        purchasedDelta: row.purchased,
+        attemptId: row.attempt_id,
+      }),
+    })),
+    d1Bytes: meta.size_after,
+  };
+}
+
 const write = {
   seed: `SELECT :run, :operation, :ref, :user, :subscription, :purchased, NULL, NULL, NULL, NULL`,
   grant: `SELECT :run, :operation, :ref, :user,

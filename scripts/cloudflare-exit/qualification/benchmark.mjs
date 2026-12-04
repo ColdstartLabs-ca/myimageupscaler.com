@@ -17,6 +17,7 @@ const { values: options } = parseArgs({
     'monthly-finance-requests': { type: 'string' },
     'd1-baseline-bytes': { type: 'string' },
     'growth-multiple': { type: 'string', default: '1' },
+    'd1-only': { type: 'boolean' },
   },
 });
 
@@ -62,6 +63,10 @@ const users = Array.from({ length: userCount }, () => randomUUID());
 const expected = new Map();
 const latencies = new Map();
 const doUsage = { rowsRead: 0, rowsWritten: 0 };
+const directD1Usage = { rowsRead: 0, rowsWritten: 0 };
+const d1Only = options['d1-only'];
+const finance = (operation, body, metric) =>
+  post(`${d1Only ? 'option-b' : 'finance'}/${operation}`, body, metric);
 const ts = () => new Date().toISOString();
 console.error(
   JSON.stringify({ runId, targetFinanceRps, durationSeconds: duration, userCount, authCount })
@@ -92,6 +97,10 @@ async function post(path, body, metric) {
       doUsage.rowsRead += value.doUsage.rowsRead;
       doUsage.rowsWritten += value.doUsage.rowsWritten;
     }
+    if (value.d1Usage) {
+      directD1Usage.rowsRead += value.d1Usage.rowsRead;
+      directD1Usage.rowsWritten += value.d1Usage.rowsWritten;
+    }
   }
   return value;
 }
@@ -99,8 +108,8 @@ async function post(path, body, metric) {
 async function waitForProjection(maxSeconds = 120) {
   const started = performance.now();
   while (performance.now() - started < maxSeconds * 1000) {
-    const audit = await post('finance/audit', { after: 0 });
-    if (audit.pending === 0) return { ...audit, waitMs: performance.now() - started };
+    const audit = await finance('audit', { after: 0 });
+    if (d1Only || audit.pending === 0) return { ...audit, waitMs: performance.now() - started };
     await sleep(1000);
   }
   throw new Error('Durable outbox did not drain automatically');
@@ -109,7 +118,7 @@ async function waitForProjection(maxSeconds = 120) {
 for (let offset = 0; offset < users.length; offset += 32) {
   await Promise.all(
     users.slice(offset, offset + 32).map(async userId => {
-      const seed = await post('finance/seed', { userId, ...sample });
+      const seed = await finance('seed', { userId, ...sample });
       assert.deepEqual(
         { outcome: seed.outcome, userId: seed.userId },
         { outcome: 'imported', userId }
@@ -143,7 +152,7 @@ async function exerciseAuth() {
 
 async function exerciseCycle(index) {
   const events = await exerciseFinanceCycle(
-    (operation, body) => post(`finance/${operation}`, body, operation),
+    (operation, body) => finance(operation, body, operation),
     {
       userId: users[index % users.length],
       reference: `pi_test_${index.toString(36)}`,
@@ -187,15 +196,19 @@ const endedAt = ts();
 const final = await waitForProjection();
 
 let after = 0;
+let committedLedgerEvents = 0;
 const reconstructed = new Map();
-for (let page = final; page.authoritative.length; page = await post('finance/audit', { after })) {
-  assert.deepEqual(
-    page.projected,
-    page.authoritative,
-    'D1 projection differs from authoritative SQLite ledger'
-  );
+for (let page = final; page.authoritative.length; page = await finance('audit', { after })) {
+  if (!d1Only)
+    assert.deepEqual(
+      page.projected,
+      page.authoritative,
+      'D1 projection differs from authoritative SQLite ledger'
+    );
   for (const { seq, payload } of page.authoritative) {
-    assert.equal(seq, ++after, 'Gap in SQLite ledger');
+    assert(d1Only ? seq > after : seq === after + 1, 'Unexpected ledger sequence');
+    after = seq;
+    committedLedgerEvents++;
     const event = JSON.parse(payload);
     assert.equal(event.runId, runId);
     const key = `${event.operation}:${event.reference}`;
@@ -205,35 +218,43 @@ for (let page = final; page.authoritative.length; page = await post('finance/aud
       assert.equal(event[field], value, `${key} ${field}`);
     expected.delete(key);
     const prior = reconstructed.get(event.userId) ?? { subscription: 0, purchased: 0 };
-    assert.equal(event.subscription, prior.subscription + event.subscriptionDelta);
-    assert.equal(event.purchased, prior.purchased + event.purchasedDelta);
-    assert(event.subscription >= 0 && event.purchased >= 0);
-    reconstructed.set(event.userId, {
-      subscription: event.subscription,
-      purchased: event.purchased,
-    });
+    const subscription = prior.subscription + event.subscriptionDelta;
+    const purchased = prior.purchased + event.purchasedDelta;
+    if (!d1Only) {
+      assert.equal(event.subscription, subscription);
+      assert.equal(event.purchased, purchased);
+    }
+    assert(subscription >= 0 && purchased >= 0);
+    reconstructed.set(event.userId, { subscription, purchased });
   }
 }
 assert.equal(expected.size, 0, 'Committed operation missing from the ledger');
-const extra = await post('finance/audit', { after });
-assert.deepEqual(extra.projected, [], 'Unexpected D1 events beyond the authoritative ledger');
+if (!d1Only) {
+  const extra = await finance('audit', { after });
+  assert.deepEqual(extra.projected, [], 'Unexpected D1 events beyond the authoritative ledger');
+}
 for (let offset = 0; offset < users.length; offset += 32) {
   await Promise.all(
     users.slice(offset, offset + 32).map(async userId => {
-      const snapshot = await post('finance/account', { userId });
+      const snapshot = await finance('account', { userId });
       assert.deepEqual(reconstructed.get(userId), sample);
       assert.deepEqual(snapshot.account, { ...sample, batchCount: 0 });
-      assert.deepEqual(snapshot.projected, sample);
+      if (!d1Only) assert.deepEqual(snapshot.projected, sample);
     })
   );
 }
 
 const requestCount = cycleCount * 8;
-const d1Usage = {
-  rowsRead: final.d1Usage.rows_read - initial.d1Usage.rows_read,
-  rowsWritten: final.d1Usage.rows_written - initial.d1Usage.rows_written,
-  bytes: Math.max(0, final.d1Usage.size_bytes - initial.d1Usage.size_bytes),
-};
+const d1Usage = d1Only
+  ? {
+      ...directD1Usage,
+      bytes: Math.max(0, final.d1Bytes - initial.d1Bytes),
+    }
+  : {
+      rowsRead: final.d1Usage.rows_read - initial.d1Usage.rows_read,
+      rowsWritten: final.d1Usage.rows_written - initial.d1Usage.rows_written,
+      bytes: Math.max(0, final.d1Usage.size_bytes - initial.d1Usage.size_bytes),
+    };
 const round = number => Number(number.toFixed(3));
 const routeLatency = Object.fromEntries(
   [...latencies].map(([route, times]) => {
@@ -263,6 +284,7 @@ console.log(
   JSON.stringify(
     {
       runId,
+      architecture: d1Only ? 'd1-only' : 'sqlite-do-d1',
       startedAt,
       endedAt,
       elapsedSeconds: round(elapsedSeconds),
@@ -271,13 +293,13 @@ console.log(
       actualFinanceRps: round(requestCount / elapsedSeconds),
       userCount,
       completedCycles: cycleCount,
-      committedLedgerEvents: after,
+      committedLedgerEvents,
       pendingOutbox: final.pending,
       outboxDrainMs: round(final.waitMs),
       routeLatency,
       doSqlRowsFromFinancialRequests: doUsage,
       doBytes: final.doBytes,
-      d1ProjectionUsage: d1Usage,
+      d1FinanceUsage: d1Usage,
       d1FinanceOnlyProjection: monthlyD1 && {
         ...monthlyD1,
         monthlyRequests,
