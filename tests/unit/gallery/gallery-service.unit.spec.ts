@@ -117,6 +117,10 @@ const h = vi.hoisted(() => {
   };
 });
 
+const cloudflareContext = vi.hoisted(() => vi.fn());
+
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
+
 vi.mock('@server/supabase/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: h.from,
@@ -149,6 +153,7 @@ vi.mock('@server/services/r2-storage.service', () => ({
 
 import {
   saveImage,
+  saveUploadedImage,
   listImages,
   deleteImage,
   getUsage,
@@ -175,6 +180,7 @@ function imageResponse(bytes = [1, 2, 3]) {
 describe('Gallery Storage Service (R2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    cloudflareContext.mockReturnValue(undefined);
     r2.put.mockResolvedValue(undefined);
     r2.presignGet.mockResolvedValue('https://r2.example/signed');
     r2.deleteObject.mockResolvedValue(undefined);
@@ -414,6 +420,32 @@ describe('Gallery Storage Service (R2)', () => {
       expect(h.createSignedUrl).not.toHaveBeenCalled();
       expect(h.from).not.toHaveBeenCalledWith('gallery_expiry_backups');
     });
+  });
+
+  test('uses a single D1 insert to recheck space for an uploaded gallery image', async () => {
+    const batch = vi
+      .fn()
+      .mockResolvedValueOnce([{ results: [{ total: 0 }] }, { results: [] }])
+      .mockResolvedValueOnce([{ results: [{ id: 'd1-image' }] }]);
+    const prepare = vi.fn((sql: string) => ({
+      bind: (...values: unknown[]) => ({ sql, values }),
+    }));
+    cloudflareContext.mockReturnValue({
+      env: { GALLERY_READS_ON_D1: '1', GALLERY_WRITES_ON_D1: '1', APP_DB: { batch, prepare } },
+    });
+
+    const result = await saveUploadedImage('user-123', Buffer.from([1, 2, 3]), 'image/png', {
+      filename: 'uploaded.png',
+      width: 10,
+      height: 10,
+    });
+
+    expect(result.image.id).toBe('d1-image');
+    expect(batch.mock.calls[1]?.[0][0]).toEqual({
+      sql: expect.stringMatching(/INSERT INTO saved_images.*WHERE.*count\(\*\).*RETURNING/s),
+      values: expect.arrayContaining(['user-123', GALLERY_LIMITS.free]),
+    });
+    expect(h.from).not.toHaveBeenCalled();
   });
 
   describe('deleteImage', () => {

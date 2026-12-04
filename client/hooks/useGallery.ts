@@ -89,7 +89,7 @@ const GALLERY_WEBP_CONFIG = {
   quality: 0.82,
 };
 
-async function getAuthHeaders(allowNative = false): Promise<Record<string, string>> {
+async function getAuthHeaders(): Promise<Record<string, string>> {
   const supabase = createClient();
   const {
     data: { session },
@@ -107,7 +107,7 @@ async function getAuthHeaders(allowNative = false): Promise<Record<string, strin
       };
     }
 
-    if (allowNative && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true') return {};
+    if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE === 'true') return {};
 
     throw new Error('Authentication required');
   }
@@ -281,7 +281,7 @@ export function useGallery(): IUseGalleryReturn {
 
     try {
       const response = await fetch('/api/gallery?page_size=1', {
-        headers: await getAuthHeaders(true),
+        headers: await getAuthHeaders(),
       });
       if (!response.ok) {
         const data = (await response.json().catch(() => null)) as ApiErrorBody | null;
@@ -317,7 +317,7 @@ export function useGallery(): IUseGalleryReturn {
         });
 
         const response = await fetch(`/api/gallery?${params.toString()}`, {
-          headers: await getAuthHeaders(true),
+          headers: await getAuthHeaders(),
         });
         const data = (await response.json()) as ApiErrorBody & {
           success?: boolean;

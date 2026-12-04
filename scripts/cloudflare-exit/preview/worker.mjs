@@ -88,6 +88,38 @@ globalThis.fetch = async (input, init) => {
       fallback
     );
   }
+  const savedGalleryKey =
+    /^\/miu-private\/(saved\/[a-f0-9-]{36}\/[a-f0-9-]{36}\.(?:jpg|png|webp))$/.exec(
+      url.pathname
+    )?.[1];
+  if (url.hostname === fixtureR2 && savedGalleryKey) {
+    const request = new Request(input, init);
+    if (request.method === 'PUT') {
+      if (request.headers.get('if-none-match') !== '*') return new Response(null, { status: 400 });
+      const stored = await env.PREVIEW_R2.put(savedGalleryKey, await request.arrayBuffer(), {
+        onlyIf: new Headers({ 'if-none-match': '*' }),
+        httpMetadata: {
+          contentType: request.headers.get('content-type') ?? 'application/octet-stream',
+        },
+      });
+      return new Response(null, { status: stored ? 204 : 412 });
+    }
+    if (request.method === 'DELETE') {
+      await env.PREVIEW_R2.delete(savedGalleryKey);
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const object =
+        request.method === 'GET'
+          ? await env.PREVIEW_R2.get(savedGalleryKey)
+          : await env.PREVIEW_R2.head(savedGalleryKey);
+      if (!object) return new Response(null, { status: 404 });
+      const headers = new Headers({ 'content-length': String(object.size) });
+      object.writeHttpMetadata(headers);
+      return new Response('body' in object ? object.body : null, { headers });
+    }
+    return new Response(null, { status: 405 });
+  }
   if (url.hostname === fixtureR2 || url.hostname === fixtureDelivery) {
     const key =
       url.hostname === fixtureR2
@@ -102,11 +134,11 @@ globalThis.fetch = async (input, init) => {
       !(
         isPrivateFixture ||
         (url.hostname === fixtureDelivery && url.pathname === '/synthetic.webp')
-      ) ||
-      (init?.method ?? 'GET') !== 'GET'
+      )
     ) {
       return new Response(null, { status: 404 });
     }
+    if ((init?.method ?? 'GET') !== 'GET') return new Response(null, { status: 405 });
     const object = await env.PREVIEW_R2.get(key);
     if (!object) return new Response(null, { status: 404 });
     const headers = new Headers({ 'content-length': String(object.size) });
@@ -221,16 +253,19 @@ export default {
         response = (await control.status()).fenced
           ? await application.fetch(request, env, ctx)
           : new Response(null, { status: 503 });
-      } else if (path === '/api/gallery' && request.method === 'GET') {
+      } else if (path === '/api/gallery' && ['GET', 'POST'].includes(request.method)) {
         response = await application.fetch(request, env, ctx);
         if (response.ok) {
           const gallery = await response.json();
           // The private thumbnail handler returns full fixture bytes on this Worker.
-          for (const image of gallery.data.images) image.signed_url = image.thumbnail_signed_url;
+          const images = request.method === 'GET' ? gallery.data.images : [gallery.data];
+          for (const image of images) image.signed_url = image.thumbnail_signed_url;
           const headers = new Headers(response.headers);
           headers.delete('content-length');
-          response = Response.json(gallery, { headers });
+          response = Response.json(gallery, { status: response.status, headers });
         }
+      } else if (request.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/.test(path)) {
+        response = await application.fetch(request, env, ctx);
       } else if (path === '/api/upscale/upload' && request.method === 'POST') {
         const original = request.clone();
         response = await application.fetch(request, env, ctx);

@@ -164,7 +164,7 @@ export async function saveImage(
   const contentType = response.headers.get('content-type');
   const imageBuffer = Buffer.from(await response.arrayBuffer());
 
-  return saveImageBufferInternal(userId, {
+  return saveImageBufferInternal(userId, usage.max_allowed, {
     buffer: imageBuffer,
     contentType: contentType ?? 'image/png',
     metadata,
@@ -184,7 +184,7 @@ export async function saveUploadedImage(
     );
   }
 
-  return saveImageBufferInternal(userId, {
+  return saveImageBufferInternal(userId, usage.max_allowed, {
     buffer: fileBuffer,
     contentType,
     metadata,
@@ -193,6 +193,7 @@ export async function saveUploadedImage(
 
 async function saveImageBufferInternal(
   userId: string,
+  galleryLimit: number,
   { buffer: imageBuffer, contentType, metadata }: ISaveImageBufferInput
 ): Promise<ISaveImageResult> {
   const mime = parseAndValidateImageMime(contentType);
@@ -209,37 +210,75 @@ async function saveImageBufferInternal(
     metadata
   );
 
-  // 9. Generate storage path: {user_id}/{uuid}.{extension}
+  const db = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
   const storagePath = `${userId}/${randomUUID()}.${preparedImage.extension}`;
-
+  const key = buildSavedKey(storagePath);
   await put(
     R2_PRIVATE_BUCKET,
-    buildSavedKey(storagePath),
+    key,
     preparedImage.buffer as unknown as Parameters<typeof put>[2],
     preparedImage.contentType
   );
 
-  // 11. Insert database record
-  const { data: dbRecord, error: dbError } = await supabaseAdmin
-    .from('saved_images')
-    .insert({
-      user_id: userId,
-      storage_path: storagePath,
-      original_filename: metadata.filename,
-      file_size_bytes: preparedImage.buffer.length,
-      width: preparedImage.width,
-      height: preparedImage.height,
-      model_used: metadata.modelUsed ?? 'unknown',
-      processing_mode: metadata.processingMode ?? 'both',
-      // New writes always land in R2; the operator migration marks migrated rows later.
-      storage_backend: 'r2',
-    })
-    .select()
-    .single();
-
-  if (dbError) {
-    // A lost response can follow a committed insert; retain the uploaded bytes.
-    throw new Error(`Failed to save image record: ${dbError.message}`);
+  const record = {
+    user_id: userId,
+    storage_path: storagePath,
+    original_filename: metadata.filename,
+    file_size_bytes: preparedImage.buffer.length,
+    width: preparedImage.width,
+    height: preparedImage.height,
+    model_used: metadata.modelUsed ?? 'unknown',
+    processing_mode: metadata.processingMode ?? 'both',
+    storage_backend: 'r2',
+  };
+  let dbRecord: IGalleryImage;
+  if (db) {
+    // An uncertain insert result retains the object because the row may have committed.
+    const [inserted] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO saved_images
+           (id, user_id, storage_path, original_filename, file_size_bytes, width, height,
+            model_used, processing_mode, storage_backend, created_at)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'r2', ?
+           WHERE (SELECT count(*) FROM saved_images WHERE user_id = ?) < ?
+           RETURNING *`
+        )
+        .bind(
+          randomUUID(),
+          userId,
+          storagePath,
+          record.original_filename,
+          record.file_size_bytes,
+          record.width,
+          record.height,
+          record.model_used,
+          record.processing_mode,
+          new Date().toISOString().replace('Z', '000Z'),
+          userId,
+          galleryLimit
+        ),
+    ]);
+    if (inserted.results.length === 0) {
+      // This result proves the insert did not commit, so the upload has no live row.
+      try {
+        await deleteObject(R2_PRIVATE_BUCKET, key);
+      } catch (error) {
+        console.error('Failed to remove an unreferenced gallery upload:', error);
+      }
+      throw new Error(
+        `Gallery limit exceeded. You have reached the maximum of ${galleryLimit} images for your plan.`
+      );
+    }
+    dbRecord = inserted.results[0] as IGalleryImage;
+  } else {
+    const { data, error } = await supabaseAdmin
+      .from('saved_images')
+      .insert(record)
+      .select()
+      .single();
+    if (error) throw new Error(`Failed to save image record: ${error.message}`);
+    dbRecord = data as IGalleryImage;
   }
 
   // 12. Generate signed URL for viewing
@@ -247,7 +286,7 @@ async function saveImageBufferInternal(
   const thumbnailSignedUrl = generateThumbnailUrl(dbRecord.id);
 
   return {
-    image: dbRecord as IGalleryImage,
+    image: dbRecord,
     signedUrl,
     thumbnailSignedUrl,
   };
@@ -411,13 +450,28 @@ export async function listImages(
  * @throws Error if image not found or not owned by user
  */
 export async function deleteImage(userId: string, imageId: string): Promise<boolean> {
-  // 1. Verify ownership and get storage path
-  const { data: image, error: fetchError } = await supabaseAdmin
-    .from('saved_images')
-    .select('id, storage_path, storage_backend')
-    .eq('id', imageId)
-    .eq('user_id', userId)
-    .maybeSingle();
+  const db = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
+  const { data: image, error: fetchError } = db
+    ? {
+        data: (
+          await db.batch([
+            db
+              .prepare(
+                'SELECT id, storage_path, storage_backend FROM saved_images WHERE id = ? AND user_id = ?'
+              )
+              .bind(imageId, userId),
+          ])
+        )[0].results[0] as
+          | Pick<IGalleryImage, 'id' | 'storage_path' | 'storage_backend'>
+          | undefined,
+        error: null,
+      }
+    : await supabaseAdmin
+        .from('saved_images')
+        .select('id, storage_path, storage_backend')
+        .eq('id', imageId)
+        .eq('user_id', userId)
+        .maybeSingle();
 
   if (fetchError) {
     throw new Error(`Failed to verify image ownership: ${fetchError.message}`);
@@ -436,16 +490,29 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
     throw new Error('Unable to confirm image removal from storage');
   }
 
-  // 3. Delete from database
-  const { data: deleted, error: dbError } = await supabaseAdmin
-    .from('saved_images')
-    .delete()
-    .eq('id', imageId)
-    .eq('user_id', userId)
-    .eq('storage_path', image.storage_path)
-    .eq('storage_backend', 'r2')
-    .select('id')
-    .maybeSingle();
+  const { data: deleted, error: dbError } = db
+    ? {
+        data: (
+          await db.batch([
+            db
+              .prepare(
+                `DELETE FROM saved_images WHERE id = ? AND user_id = ?
+               AND storage_path = ? AND storage_backend = 'r2' RETURNING id`
+              )
+              .bind(imageId, userId, image.storage_path),
+          ])
+        )[0].results[0],
+        error: null,
+      }
+    : await supabaseAdmin
+        .from('saved_images')
+        .delete()
+        .eq('id', imageId)
+        .eq('user_id', userId)
+        .eq('storage_path', image.storage_path)
+        .eq('storage_backend', 'r2')
+        .select('id')
+        .maybeSingle();
 
   if (dbError) {
     throw new Error(`Failed to delete image record: ${dbError.message}`);

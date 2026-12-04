@@ -13,7 +13,8 @@ type ApplicationDatabaseFlag =
   | 'ACCOUNT_READS_ON_D1'
   | 'PROCESSING_JOBS_ON_D1'
   | 'APP_HEALTH_ON_D1'
-  | 'GALLERY_READS_ON_D1';
+  | 'GALLERY_READS_ON_D1'
+  | 'GALLERY_WRITES_ON_D1';
 
 export function configuredApplicationDatabase(
   feature: ApplicationDatabaseFlag
