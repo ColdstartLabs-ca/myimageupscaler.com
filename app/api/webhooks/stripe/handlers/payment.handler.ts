@@ -12,6 +12,7 @@ import {
   settleD1AutoTopUpSuccess,
 } from '@server/cloudflare/auto-top-up-settlement';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
+import { recordD1RetentionRefund } from '@server/cloudflare/subscription-invoice';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
 import { stripe } from '@server/stripe';
@@ -39,10 +40,17 @@ export class PaymentHandler {
     userId: string,
     sourceId: string,
     amountCents: number,
-    invoiceId: string | null | undefined
+    invoiceId: string | null | undefined,
+    d1Refund = false
   ): Promise<void> {
     if (!invoiceId) return;
     try {
+      if (d1Refund) {
+        const database = configuredApplicationDatabase('SUBSCRIPTION_INVOICES_ON_D1');
+        if (database)
+          await recordD1RetentionRefund(database, userId, sourceId, amountCents, invoiceId);
+        return;
+      }
       const { data: paidInvoice } = await supabaseAdmin
         .from('subscription_retention_events')
         .select('subscription_id, variant')
@@ -1744,7 +1752,7 @@ export class PaymentHandler {
       paymentIntentId,
       timestamp: new Date().toISOString(),
     });
-    if (!database) await this.recordRetentionRefund(userId, charge.id, refundAmount, invoiceId);
+    await this.recordRetentionRefund(userId, charge.id, refundAmount, invoiceId, Boolean(database));
 
     if (paymentIntentId) {
       try {
@@ -1856,6 +1864,13 @@ export class PaymentHandler {
         profile.id,
         [`invoice_${invoice.id}`],
         `Invoice refund: ${invoice.id}`
+      );
+      await this.recordRetentionRefund(
+        profile.id,
+        invoice.id,
+        invoice.amount_paid,
+        invoice.id,
+        true
       );
       return;
     }

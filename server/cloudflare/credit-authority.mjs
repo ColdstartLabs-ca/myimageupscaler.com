@@ -280,6 +280,83 @@ export class CreditAuthority extends DurableObject {
     return this.#grant('subscription', userId, amount, reference, description);
   }
 
+  async applySubscriptionInvoice(
+    userId,
+    reference,
+    credits,
+    maxRollover,
+    expirationMode,
+    planName
+  ) {
+    if (
+      !validUserId(userId) ||
+      typeof reference !== 'string' ||
+      !/^invoice_in_[a-zA-Z0-9_]+$/.test(reference) ||
+      !Number.isInteger(credits) ||
+      credits <= 0 ||
+      credits > maxCredits ||
+      !Number.isInteger(maxRollover) ||
+      maxRollover < 0 ||
+      !['never', 'end_of_cycle', 'rolling_window'].includes(expirationMode) ||
+      typeof planName !== 'string' ||
+      !planName.trim()
+    ) {
+      throw new Error('Invalid subscription invoice credit policy');
+    }
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const account = this.#account(userId);
+      const [existing] = this.storage.sql
+        .exec(
+          `SELECT user_id, amount FROM credit_ledger
+         WHERE type = 'subscription' AND amount > 0 AND reference_id = ? LIMIT 1`,
+          reference
+        )
+        .toArray();
+      if (existing) {
+        if (existing.user_id !== userId)
+          throw new Error('Invoice already associated with a different account');
+        return { applied: false, creditsAdded: existing.amount };
+      }
+      const marked = this.storage.sql
+        .exec(
+          'INSERT INTO subscription_grant_history VALUES (?) ON CONFLICT DO NOTHING RETURNING reference_id',
+          reference
+        )
+        .toArray();
+      if (!marked.length) return { applied: false, creditsAdded: 0 };
+
+      const expires = expirationMode !== 'never';
+      const creditsAdded = expires
+        ? credits
+        : Math.max(0, Math.min(credits, maxRollover - account.subscription - account.purchased));
+      if (expires && account.subscription > 0) {
+        const expired = account.subscription;
+        account.subscription = 0;
+        this.#recordCreditChange(
+          account,
+          userId,
+          -expired,
+          'expiration',
+          reference,
+          'Subscription credits expired at billing cycle end'
+        );
+      }
+      if (creditsAdded > 0) {
+        account.subscription += creditsAdded;
+        this.#recordCreditChange(
+          account,
+          userId,
+          creditsAdded,
+          'subscription',
+          reference,
+          `Monthly subscription renewal - ${planName} plan`
+        );
+      }
+      return { applied: true, creditsAdded };
+    });
+  }
+
   importPurchaseReferences(purchases) {
     if (
       !Array.isArray(purchases) ||

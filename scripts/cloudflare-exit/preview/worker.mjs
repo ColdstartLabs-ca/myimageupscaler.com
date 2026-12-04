@@ -7,6 +7,12 @@ import { applySessionRevocationBatch } from '../session-revocation-replication.m
 import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
 import { serveFixture } from './fixture.mjs';
 import {
+  invoiceCapped,
+  invoicePayment,
+  invoiceRenewal,
+  makePreviewInvoice,
+} from './invoice-fixture.mjs';
+import {
   acceptPreviewUpload,
   issuePreviewUpload,
   readPreviewInput,
@@ -139,6 +145,9 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    if (request.method === 'GET' && url.pathname === '/v1/invoices/' + invoiceRenewal) {
+      return Response.json(makePreviewInvoice(invoiceRenewal));
+    }
     if (request.method === 'GET' && url.pathname === '/v1/payment_intents/pi_preview_auto_top_up') {
       return Response.json({
         id: 'pi_preview_auto_top_up',
@@ -1152,13 +1161,32 @@ async function replayWebhookFixture(request, env, ctx) {
     const refund = session?.metadata?.preview_refund === 'application';
     const settlement = session?.metadata?.preview_refill === 'application';
     const subscriptionDeletion = session?.metadata?.preview_subscription === 'delete';
+    const renewal =
+      session?.metadata?.preview_subscription === 'invoice' ||
+      (event.type === 'invoice_payment.paid' && session?.id === invoicePayment);
     const applicationPurchase =
       purchaseMode === 'application' ||
       topUpCheckout ||
       refund ||
       settlement ||
-      subscriptionDeletion;
-    if (subscriptionDeletion) {
+      subscriptionDeletion ||
+      renewal;
+    if (renewal) {
+      const direct =
+        ['invoice.payment_succeeded', 'invoice.paid'].includes(event.type) &&
+        [invoiceRenewal, invoiceCapped].includes(session.id) &&
+        JSON.stringify(session) === JSON.stringify(makePreviewInvoice(session.id));
+      const payment =
+        event.type === 'invoice_payment.paid' &&
+        session.id === invoicePayment &&
+        session.object === 'invoice_payment' &&
+        session.status === 'paid' &&
+        session.invoice === invoiceRenewal &&
+        session.currency === 'usd' &&
+        session.amount_paid === 4900;
+      if (!direct && !payment) throw new Error('Invalid preview renewal');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (subscriptionDeletion) {
       const creation =
         event.type === 'customer.created' &&
         session.object === 'customer' &&

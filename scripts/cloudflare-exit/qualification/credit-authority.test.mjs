@@ -29,6 +29,86 @@ const { outputFiles } = await build({
   external: ['cloudflare:*'],
 });
 
+test('subscription invoice caps and expiry share one durable credit decision', async () => {
+  const runtime = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: '2024-12-30',
+    d1Databases: ['APP_DB'],
+    durableObjects: { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } },
+  });
+  const owner = '66666666-6666-4666-8666-666666666669';
+  async function call(method, ...args) {
+    const response = await runtime.dispatchFetch('http://localhost', {
+      method: 'POST',
+      body: JSON.stringify({ method, args }),
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error);
+    return value;
+  }
+  try {
+    const db = await runtime.getD1Database('APP_DB');
+    const sql = await readFile(
+      new URL('../../../d1/migrations/0003_credit_projection.sql', import.meta.url),
+      'utf8'
+    );
+    await db.batch(
+      sql
+        .split(';')
+        .map(stmt => stmt.trim())
+        .filter(Boolean)
+        .map(stmt => db.prepare(stmt))
+    );
+    await call('importBalances', owner, 90, 5);
+
+    const decisions = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        call('applySubscriptionInvoice', owner, 'invoice_in_capped', 50, 100, 'never', 'Starter')
+      )
+    );
+    assert.equal(decisions.filter(decision => decision.applied).length, 1);
+    assert.ok(decisions.every(decision => decision.creditsAdded === 5));
+    assert.deepEqual(
+      await call('applySubscriptionInvoice', owner, 'invoice_in_zero', 50, 100, 'never', 'Starter'),
+      { applied: true, creditsAdded: 0 }
+    );
+    assert.deepEqual(
+      await call(
+        'applySubscriptionInvoice',
+        owner,
+        'invoice_in_expiring',
+        20,
+        100,
+        'end_of_cycle',
+        'Starter'
+      ),
+      { applied: true, creditsAdded: 20 }
+    );
+    assert.deepEqual(
+      await call('applySubscriptionInvoice', owner, 'invoice_in_zero', 50, 100, 'never', 'Starter'),
+      { applied: false, creditsAdded: 0 }
+    );
+    assert.equal(await call('addSubscriptionCredits', owner, 50, 'invoice_in_zero'), 20);
+    await call('flush');
+    assert.deepEqual(
+      await db.prepare('SELECT subscription,purchased FROM credit_balance_projection').first(),
+      { subscription: 20, purchased: 5 }
+    );
+    assert.deepEqual(
+      (await db.prepare('SELECT type,amount FROM credit_transactions ORDER BY amount').all())
+        .results,
+      [
+        { type: 'expiration', amount: -95 },
+        { type: 'subscription', amount: 5 },
+        { type: 'subscription', amount: 20 },
+      ]
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test('credit grants preserve source references, pool balances and durable projection', async () => {
   const runtime = new Miniflare({
     modules: true,

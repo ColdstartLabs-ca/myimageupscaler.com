@@ -13,6 +13,15 @@ import {
 } from '@shared/config/subscription.utils';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
 import Stripe from 'stripe';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import {
+  applyD1SubscriptionInvoice,
+  readD1InvoiceAccount,
+  recordD1RetentionBillingEvent,
+} from '@server/cloudflare/subscription-invoice';
 
 /**
  * Track purchase_confirmed for an invoice payment.
@@ -150,14 +159,24 @@ function getInvoicePaymentIntentId(invoice: Stripe.Invoice): string | null {
   return paymentIntent && typeof paymentIntent.id === 'string' ? paymentIntent.id : null;
 }
 
-async function recordRetentionBillingEvent(params: {
-  subscriptionId: string | undefined;
-  sourceId: string;
-  eventType: 'invoice_paid' | 'billing_error';
-  amountCents?: number;
-}): Promise<void> {
+async function recordRetentionBillingEvent(
+  params: {
+    subscriptionId: string | undefined;
+    sourceId: string;
+    eventType: 'invoice_paid' | 'billing_error';
+    amountCents?: number;
+  },
+  database?: IAccountDatabase
+): Promise<void> {
   if (!params.subscriptionId) return;
   try {
+    if (database) {
+      await recordD1RetentionBillingEvent(database, {
+        ...params,
+        subscriptionId: params.subscriptionId,
+      });
+      return;
+    }
     const { data: cohort } = await supabaseAdmin
       .from('subscription_retention_events')
       .select('user_id, variant')
@@ -190,13 +209,32 @@ interface IStripeInvoiceLineItemExtended {
   amount?: number;
   price?: { id?: string } | string;
   plan?: { id?: string } | string;
+  parent?: Stripe.InvoiceLineItem['parent'];
+  pricing?: Stripe.InvoiceLineItem['pricing'];
 }
 
 export class InvoiceHandler {
   /**
    * Handle successful invoice payment (subscription renewal)
    */
-  static async handleInvoicePaymentSucceeded(invoice: Stripe.Invoice): Promise<void> {
+  static async handleInvoicePaymentSucceeded(
+    eventObject: Stripe.Invoice | Stripe.InvoicePayment
+  ): Promise<void> {
+    const database = configuredApplicationDatabase('SUBSCRIPTION_INVOICES_ON_D1');
+    let invoice: Stripe.Invoice;
+    if (eventObject.object === 'invoice_payment') {
+      if (!database) return;
+      const reference =
+        typeof eventObject.invoice === 'string' ? eventObject.invoice : eventObject.invoice?.id;
+      if (!reference || eventObject.status !== 'paid')
+        throw new Error('Invalid Stripe invoice payment');
+      invoice = await stripe.invoices.retrieve(reference);
+      if (invoice.id !== reference || invoice.currency !== eventObject.currency)
+        throw new Error('Stripe invoice payment identity mismatch');
+      if (invoice.status !== 'paid') return;
+    } else {
+      invoice = eventObject;
+    }
     const invoiceWithSub = invoice as Stripe.Invoice & {
       subscription?: string | Stripe.Subscription | null;
       subscription_details?: { metadata?: Stripe.Metadata | null } | null;
@@ -214,14 +252,22 @@ export class InvoiceHandler {
         }>;
       };
     };
+    const providerSubscription =
+      invoiceWithSub.subscription ?? invoice.parent?.subscription_details?.subscription;
     const subscriptionId =
-      typeof invoiceWithSub.subscription === 'string'
-        ? invoiceWithSub.subscription
-        : invoiceWithSub.subscription?.id;
+      typeof providerSubscription === 'string' ? providerSubscription : providerSubscription?.id;
 
     if (!subscriptionId) {
       return; // Not a subscription invoice
     }
+    const customerId =
+      typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+    if (database && (!invoice.id || !customerId || invoice.status !== 'paid')) {
+      throw new Error('Incomplete or unpaid subscription invoice');
+    }
+    const d1Account = database
+      ? await readD1InvoiceAccount(database, customerId!, subscriptionId, invoice.id)
+      : undefined;
 
     const subscriptionMetadata =
       invoiceWithSub.parent?.subscription_details?.metadata ??
@@ -236,12 +282,15 @@ export class InvoiceHandler {
     };
     // Renewals happen weeks after checkout: keep the GA client, not the old session.
     const gaClientContext = gaContext.gaClientId ? { gaClientId: gaContext.gaClientId } : {};
-    await recordRetentionBillingEvent({
-      subscriptionId,
-      sourceId: invoice.id,
-      eventType: 'invoice_paid',
-      amountCents: invoice.amount_paid || 0,
-    });
+    await recordRetentionBillingEvent(
+      {
+        subscriptionId,
+        sourceId: invoice.id,
+        eventType: 'invoice_paid',
+        amountCents: invoice.amount_paid || 0,
+      },
+      database
+    );
 
     // Check if this is the first invoice for a new subscription
     // Previously we blindly skipped these, assuming checkout.session.completed already added credits.
@@ -257,12 +306,16 @@ export class InvoiceHandler {
     const initialSourceObjectId = invoice.id;
     if (billingReason === 'subscription_create') {
       const refId = `invoice_${invoice.id}`;
-      const { data: existingCredit } = await supabaseAdmin
-        .from('credit_transactions')
-        .select('id')
-        .eq('reference_id', refId)
-        .limit(1)
-        .maybeSingle();
+      const existingCredit = d1Account
+        ? d1Account.existing_grant
+        : (
+            await supabaseAdmin
+              .from('credit_transactions')
+              .select('id')
+              .eq('reference_id', refId)
+              .limit(1)
+              .maybeSingle()
+          ).data;
 
       if (existingCredit) {
         console.log(
@@ -271,11 +324,15 @@ export class InvoiceHandler {
         // Still fire purchase_confirmed as a fallback — the checkout handler may have
         // skipped analytics if price resolution failed (see payment.handler.ts).
         // Fire-and-forget; never blocks the webhook.
-        const { data: skipProfile } = await supabaseAdmin
-          .from('profiles')
-          .select('id, subscription_tier')
-          .eq('stripe_customer_id', invoice.customer as string)
-          .maybeSingle();
+        const skipProfile =
+          d1Account ??
+          (
+            await supabaseAdmin
+              .from('profiles')
+              .select('id, subscription_tier')
+              .eq('stripe_customer_id', customerId ?? '')
+              .maybeSingle()
+          ).data;
         if (skipProfile?.id && hasRecognizedCharge) {
           await trackPaymentRecovered({
             userId: skipProfile.id,
@@ -332,14 +389,16 @@ export class InvoiceHandler {
       // Fall through to normal credit addition logic
     }
 
-    const customerId = invoice.customer as string;
-
     // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id, subscription_tier, subscription_credits_balance, purchased_credits_balance')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile =
+      d1Account ??
+      (
+        await supabaseAdmin
+          .from('profiles')
+          .select('id, subscription_tier, subscription_credits_balance, purchased_credits_balance')
+          .eq('stripe_customer_id', customerId ?? '')
+          .maybeSingle()
+      ).data;
 
     // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
     // In production, throw error so Stripe will retry
@@ -387,36 +446,34 @@ export class InvoiceHandler {
     // Cast to extended type to access runtime properties
     const lines = (invoiceWithSub.lines?.data ?? []) as IStripeInvoiceLineItemExtended[];
 
-    const hasPriceId = (line: IStripeInvoiceLineItemExtended): boolean => {
-      if (typeof line.price === 'object' && line.price?.id) return true;
-      if (typeof line.price === 'string') return true;
-      if (typeof line.plan === 'object' && line.plan?.id) return true;
-      if (typeof line.plan === 'string') return true;
-      return false;
-    };
-
-    const subscriptionLine = lines.find(line => line.type === 'subscription' && hasPriceId(line));
-    const positiveProrationLine = lines.find(
-      line => line.proration && (line.amount ?? 0) > 0 && hasPriceId(line)
-    );
-    const anyPricedLine = lines.find(hasPriceId);
-
-    const getPriceId = (
-      price?: { id?: string } | string,
-      plan?: { id?: string } | string
-    ): string => {
+    const getPriceId = (line?: IStripeInvoiceLineItemExtended): string => {
+      const price = line?.pricing?.price_details?.price ?? line?.price;
+      const plan = line?.plan;
       if (typeof price === 'object' && price?.id) return price.id;
       if (typeof price === 'string') return price;
       if (typeof plan === 'object' && plan?.id) return plan.id;
       if (typeof plan === 'string') return plan;
       return '';
     };
-
+    const isProration = (line: IStripeInvoiceLineItemExtended): boolean =>
+      Boolean(
+        line.proration ??
+        line.parent?.subscription_item_details?.proration ??
+        line.parent?.invoice_item_details?.proration
+      );
+    const subscriptionLine = lines.find(
+      line =>
+        (line.type === 'subscription' ||
+          (line.parent?.type === 'subscription_item_details' && !isProration(line))) &&
+        getPriceId(line)
+    );
+    const positiveProrationLine = lines.find(
+      line => isProration(line) && (line.amount ?? 0) > 0 && getPriceId(line)
+    );
     const priceId =
-      getPriceId(subscriptionLine?.price, subscriptionLine?.plan) ||
-      getPriceId(positiveProrationLine?.price, positiveProrationLine?.plan) ||
-      getPriceId(anyPricedLine?.price, anyPricedLine?.plan) ||
-      '';
+      getPriceId(subscriptionLine) ||
+      getPriceId(positiveProrationLine) ||
+      getPriceId(lines.find(getPriceId));
 
     // Resolve base price ID: for price_data subscriptions Stripe generates a throwaway price ID,
     // so fall back to plan_key from subscription metadata.
@@ -436,15 +493,21 @@ export class InvoiceHandler {
 
     if (priceId) {
       try {
-        assertKnownPriceId(priceId); // Known price ID — use as-is
+        assertKnownPriceId(priceId);
+        if (database) basePriceId = priceId;
       } catch {
         // Throwaway price ID from price_data — resolve via subscription metadata
         try {
           const sub = await stripe.subscriptions.retrieve(subscriptionId);
+          const providerCustomer =
+            typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
+          if (database && (sub.id !== subscriptionId || providerCustomer !== customerId)) {
+            throw new Error('Stripe invoice subscription ownership could not be verified');
+          }
           const subPlanKey = sub.metadata?.plan_key || fallbackPlanKey;
           if (subPlanKey) basePriceId = getBasePriceIdByPlanKey(subPlanKey) ?? priceId;
-        } catch {
-          // Leave basePriceId as priceId — assertKnownPriceId will throw below
+        } catch (error) {
+          if (database) throw error;
         }
       }
     }
@@ -476,7 +539,7 @@ export class InvoiceHandler {
       STRIPE_WEBHOOK_SECRET === 'whsec_test_YOUR_STRIPE_WEBHOOK_SECRET_HERE' ||
       STRIPE_WEBHOOK_SECRET === 'whsec_test_secret';
 
-    if (!isTestMode) {
+    if (!database && !isTestMode) {
       // In production, fetch the full subscription to ensure we have latest status
       try {
         await stripe.subscriptions.retrieve(subscriptionId);
@@ -511,77 +574,91 @@ export class InvoiceHandler {
     // Get expiration mode from plan config (defaults to 'never' for rollover)
     const planConfig = getPlanByPriceId(basePriceId);
     const expirationMode = planConfig?.creditsExpiration?.mode ?? 'never';
-    const { newBalance, expiredAmount } = calculateBalanceWithExpiration({
-      currentBalance,
-      newCredits: creditsToAdd,
-      expirationMode,
-      maxRollover,
-    });
-
-    // If credits are expiring, call the expiration RPC first
-    if (expiredAmount > 0) {
-      console.log(`Expiring ${expiredAmount} credits for user ${userId} (mode: ${expirationMode})`);
-
-      try {
-        const { data: expiredCount, error: expireError } = await supabaseAdmin.rpc(
-          'expire_subscription_credits',
-          {
-            target_user_id: userId,
-            expiration_reason: expirationMode === 'end_of_cycle' ? 'cycle_end' : 'rolling_window',
-            subscription_stripe_id: subscriptionId,
-            cycle_end_date: invoice.period_end
-              ? new Date(invoice.period_end * 1000).toISOString()
-              : null,
-          }
-        );
-
-        if (expireError) {
-          console.error('Error expiring credits:', expireError);
-          throw new Error(`Failed to expire subscription credits: ${expireError.message}`);
-        } else {
-          console.log(`Successfully expired ${expiredCount ?? 0} credits for user ${userId}`);
-        }
-      } catch (error) {
-        console.error('Exception expiring credits:', error);
-        throw error;
-      }
-    }
-
-    // Now add the new subscription credits
-    const actualCreditsToAdd = newBalance - (expiredAmount > 0 ? 0 : currentBalance);
-
-    if (actualCreditsToAdd > 0) {
-      // Build description based on expiration
-      let description = `Monthly subscription renewal - ${planDetails.name} plan`;
-
-      if (expiredAmount > 0) {
-        description += ` (${expiredAmount} credits expired, ${actualCreditsToAdd} new credits added)`;
-      } else if (actualCreditsToAdd < creditsToAdd) {
-        description += ` (capped from ${creditsToAdd} due to rollover limit of ${maxRollover})`;
-      }
-
-      // MEDIUM-5: Use consistent invoice reference format for refund correlation
-      const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-        target_user_id: userId,
-        amount: actualCreditsToAdd,
-        ref_id: `invoice_${invoice.id}`,
-        description,
+    let actualCreditsToAdd: number;
+    if (database) {
+      actualCreditsToAdd = await applyD1SubscriptionInvoice(
+        userId,
+        invoice.id,
+        creditsToAdd,
+        maxRollover,
+        expirationMode,
+        planDetails.name
+      );
+    } else {
+      const { newBalance, expiredAmount } = calculateBalanceWithExpiration({
+        currentBalance,
+        newCredits: creditsToAdd,
+        expirationMode,
+        maxRollover,
       });
 
-      if (error) {
-        console.error('Error adding subscription credits:', error);
-        throw new Error(
-          `Failed to add subscription credits for invoice ${invoice.id}: ${error.message}`
-        );
-      } else {
+      // If credits are expiring, call the expiration RPC first
+      if (expiredAmount > 0) {
         console.log(
-          `Added ${actualCreditsToAdd} subscription credits to user ${userId} from ${planDetails.name} plan (balance: ${currentBalance} → ${newBalance}, mode: ${expirationMode})`
+          `Expiring ${expiredAmount} credits for user ${userId} (mode: ${expirationMode})`
+        );
+
+        try {
+          const { data: expiredCount, error: expireError } = await supabaseAdmin.rpc(
+            'expire_subscription_credits',
+            {
+              target_user_id: userId,
+              expiration_reason: expirationMode === 'end_of_cycle' ? 'cycle_end' : 'rolling_window',
+              subscription_stripe_id: subscriptionId,
+              cycle_end_date: invoice.period_end
+                ? new Date(invoice.period_end * 1000).toISOString()
+                : null,
+            }
+          );
+
+          if (expireError) {
+            console.error('Error expiring credits:', expireError);
+            throw new Error(`Failed to expire subscription credits: ${expireError.message}`);
+          } else {
+            console.log(`Successfully expired ${expiredCount ?? 0} credits for user ${userId}`);
+          }
+        } catch (error) {
+          console.error('Exception expiring credits:', error);
+          throw error;
+        }
+      }
+
+      // Now add the new subscription credits
+      actualCreditsToAdd = newBalance - (expiredAmount > 0 ? 0 : currentBalance);
+
+      if (actualCreditsToAdd > 0) {
+        // Build description based on expiration
+        let description = `Monthly subscription renewal - ${planDetails.name} plan`;
+
+        if (expiredAmount > 0) {
+          description += ` (${expiredAmount} credits expired, ${actualCreditsToAdd} new credits added)`;
+        } else if (actualCreditsToAdd < creditsToAdd) {
+          description += ` (capped from ${creditsToAdd} due to rollover limit of ${maxRollover})`;
+        }
+
+        // MEDIUM-5: Use consistent invoice reference format for refund correlation
+        const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
+          target_user_id: userId,
+          amount: actualCreditsToAdd,
+          ref_id: `invoice_${invoice.id}`,
+          description,
+        });
+
+        if (error) {
+          console.error('Error adding subscription credits:', error);
+          throw new Error(
+            `Failed to add subscription credits for invoice ${invoice.id}: ${error.message}`
+          );
+        } else {
+          console.log(
+            `Added ${actualCreditsToAdd} subscription credits to user ${userId} from ${planDetails.name} plan (balance: ${currentBalance} → ${newBalance}, mode: ${expirationMode})`
+          );
+        }
+      } else if (expiredAmount === 0) {
+        console.log(
+          `Skipped adding credits for user ${userId}: already at max rollover (${currentBalance}/${maxRollover})`
         );
       }
-    } else if (expiredAmount === 0) {
-      console.log(
-        `Skipped adding credits for user ${userId}: already at max rollover (${currentBalance}/${maxRollover})`
-      );
     }
 
     // Track recurring analytics only for a paid, positive recurring charge. The first invoice
