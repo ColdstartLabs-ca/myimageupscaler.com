@@ -87,7 +87,7 @@ globalThis.fetch = async (input, init) => {
         return new Response(null, { status: 400 });
       }
       const messageId = 'preview-lifecycle-' + crypto.randomUUID();
-      await env.PREVIEW_R2.put('preview-mail/lifecycle/' + messageId, subject);
+      await env.PREVIEW_R2.put('preview-mail/lifecycle/latest.html', html);
       return Response.json({ success: true, result: { message_id: messageId } });
     } else if (previewRegistrationEmail.test(to)) {
       const link = html?.match(/href="([^"]+\/auth\/confirm#native=[a-zA-Z0-9_.-]+)"/)?.[1];

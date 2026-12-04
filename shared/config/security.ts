@@ -121,6 +121,7 @@ export const SECURITY_HEADERS = {
  */
 export const PUBLIC_API_ROUTES = [
   '/api/health',
+  '/api/email/click', // Links authenticate through a signed destination.
   '/api/auth/sign-in/email',
   '/api/auth/get-session',
   '/api/auth/sign-out',

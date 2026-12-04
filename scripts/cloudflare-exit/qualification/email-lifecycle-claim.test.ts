@@ -7,6 +7,7 @@ import {
   claimLifecycleDelivery,
   finishLifecycleDelivery,
   lifecycleHealthStops,
+  recordLifecycleClick,
 } from '../../../server/cloudflare/email-lifecycle-delivery';
 
 test('D1 admits only eligible email claims and enforces the daily cap across concurrent owners', async () => {
@@ -121,6 +122,43 @@ test('D1 admits only eligible email claims and enforces the daily cap across con
     assert.equal(await finishLifecycleDelivery(db, winnerId, winner.claimId, 'sent', time), false);
     assert.deepEqual(await claimLifecycleDelivery(db, otherId, time, 1), {
       status: 'capacity_exhausted',
+    });
+    const winnerOwner = await db
+      .prepare('SELECT user_id FROM email_lifecycle_queue WHERE id = ?')
+      .bind(winnerId)
+      .first('user_id');
+    await db
+      .prepare(
+        `INSERT INTO email_lifecycle_queue
+        (id, campaign_key, user_id, recipient_email, scheduled_for, created_at, updated_at)
+        VALUES ('follow-up', 'transactional', ?, 'synthetic@example.test', ?, ?, ?)`
+      )
+      .bind(winnerOwner, now, now, now)
+      .run();
+    assert.equal(await recordLifecycleClick(db, otherId, '/upscale', later), null);
+    assert.equal(
+      (await recordLifecycleClick(db, winnerId, '/upscale', later))?.userId,
+      winnerOwner
+    );
+    const { results: clickEvents } = await db
+      .prepare(
+        `SELECT event_type, metadata FROM email_lifecycle_events
+                WHERE queue_id = ? AND event_type IN ('clicked', 'returned') ORDER BY event_type`
+      )
+      .bind(winnerId)
+      .all();
+    assert.deepEqual(clickEvents, [
+      { event_type: 'clicked', metadata: '{"cta_destination":"/upscale"}' },
+      { event_type: 'returned', metadata: '{"cta_destination":"/upscale"}' },
+    ]);
+    const { results: affected } = await db
+      .prepare('SELECT id, status FROM email_lifecycle_queue WHERE id IN (?, ?, ?) ORDER BY id')
+      .bind('follow-up', otherId, winnerId)
+      .all();
+    assert.deepEqual(Object.fromEntries(affected.map(row => [row.id, row.status])), {
+      'follow-up': 'cancelled',
+      [winnerId]: 'sent',
+      [otherId]: 'pending',
     });
     const firstAttempt = await claimLifecycleDelivery(db, 'transactional', time, 1);
     assert.equal(firstAttempt.status, 'claimed');

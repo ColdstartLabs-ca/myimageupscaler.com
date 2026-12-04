@@ -13,6 +13,7 @@ import {
   readDueLifecycleRows,
   readLifecycleQueueHealth,
   readLifecycleSuppressionHistory,
+  recordLifecycleClick,
   retryLifecycleDelivery,
 } from '@server/cloudflare/email-lifecycle-delivery';
 import { readEmailPreferences } from '@server/cloudflare/email-preferences';
@@ -395,7 +396,7 @@ function appendUtm(
 function normalizeInternalDestination(destination: string): string {
   const url = new URL(destination, serverEnv.BASE_URL);
   const base = new URL(serverEnv.BASE_URL);
-  if (url.origin !== base.origin) {
+  if (url.origin !== base.origin || url.pathname.startsWith('//')) {
     throw new Error('Unsafe lifecycle email redirect');
   }
   return url.pathname + url.search + url.hash;
@@ -1267,6 +1268,31 @@ export class EmailLifecycleService {
     queueId: string;
     destination: string;
   }): Promise<{ redirectUrl: string }> {
+    const safeDestination = normalizeInternalDestination(params.destination);
+    const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
+    if (database) {
+      const click = await recordLifecycleClick(
+        database,
+        params.queueId,
+        safeDestination,
+        new Date()
+      );
+      if (!click) throw new Error('Lifecycle email queue row not found');
+
+      const analytics = {
+        cta_destination: safeDestination,
+        blog_slug: click.blogSlug ?? undefined,
+      };
+      await this.trackLifecycleAnalytics('email_lifecycle_clicked', click.userId, click, analytics);
+      await this.trackLifecycleAnalytics(
+        'email_lifecycle_returned',
+        click.userId,
+        click,
+        analytics
+      );
+      return { redirectUrl: appendUtm(safeDestination, click.key, click.template_name) };
+    }
+
     const { data, error } = await supabaseAdmin
       .from('email_lifecycle_queue')
       .select('*')
@@ -1282,7 +1308,6 @@ export class EmailLifecycleService {
 
     const row = data as IQueueRow;
     const campaign = await this.getCampaign(row.campaign_key);
-    const safeDestination = normalizeInternalDestination(params.destination);
     const redirectUrl = appendUtm(
       safeDestination,
       row.campaign_key,
@@ -1428,7 +1453,11 @@ export class EmailLifecycleService {
       if (typeof url !== 'string') return url;
       const destination = normalizeInternalDestination(url);
       const token = this.createClickToken(row.id, destination);
-      return `/api/email/click?q=${encodeURIComponent(row.id)}&url=${encodeURIComponent(destination)}&token=${token}`;
+      const clickUrl = new URL('/api/email/click', serverEnv.BASE_URL);
+      clickUrl.searchParams.set('q', row.id);
+      clickUrl.searchParams.set('url', destination);
+      clickUrl.searchParams.set('token', token);
+      return clickUrl.toString();
     };
 
     return {
@@ -2297,7 +2326,7 @@ export class EmailLifecycleService {
       | 'email_lifecycle_clicked'
       | 'email_lifecycle_returned',
     userId: string | null | undefined,
-    campaign: ICampaign,
+    campaign: Pick<ICampaign, 'key' | 'template_name' | 'category' | 'preference_key'>,
     extra?: Record<string, unknown>
   ): Promise<void> {
     await trackServerEvent(

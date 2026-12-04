@@ -4,6 +4,57 @@ type LifecycleDeliveryClaim =
   | { status: 'claimed'; claimId: string }
   | { status: 'not_claimed' | 'capacity_exhausted' };
 
+interface ILifecycleClick {
+  userId: string | null;
+  blogSlug: string | null;
+  key: string;
+  template_name: string;
+  category: string;
+  preference_key: 'marketing_emails' | 'product_updates' | 'low_credit_alerts' | null;
+}
+
+export async function recordLifecycleClick(
+  database: IAccountDatabase,
+  queueId: string,
+  destination: string,
+  now: Date
+): Promise<ILifecycleClick | null> {
+  const deliveredQueue = `FROM email_lifecycle_queue q WHERE q.id = ?1
+    AND (q.status = 'sent' OR (q.status = 'pending' AND q.delivery_started_at IS NOT NULL))`;
+  const timestamp = now.toISOString();
+  const metadata = JSON.stringify({ cta_destination: destination });
+  const [clicked] = await database.batch([
+    database
+      .prepare(
+        `SELECT q.user_id AS userId, json_extract(q.metadata, '$.blog_slug') AS blogSlug,
+                       c.key, c.template_name, c.category, c.preference_key
+                FROM email_lifecycle_queue q
+                JOIN email_lifecycle_campaigns c ON c.key = q.campaign_key
+                WHERE q.id IN (SELECT q.id ${deliveredQueue})`
+      )
+      .bind(queueId),
+    ...['clicked', 'returned'].map(event =>
+      database
+        .prepare(
+          `INSERT INTO email_lifecycle_events
+          (id, queue_id, user_id, event_type, campaign_key, metadata, occurred_at)
+          SELECT ?2, q.id, q.user_id, ?3, q.campaign_key, ?4, ?5 ${deliveredQueue}`
+        )
+        .bind(queueId, crypto.randomUUID(), event, metadata, timestamp)
+    ),
+    database
+      .prepare(
+        `UPDATE email_lifecycle_queue
+                SET status = 'cancelled', reason = 'returned_from_lifecycle_email', updated_at = ?2,
+                    processing_claim_id = NULL, processing_claimed_at = NULL
+                WHERE user_id = (SELECT q.user_id ${deliveredQueue}) AND status = 'pending'
+                  AND delivery_started_at IS NULL`
+      )
+      .bind(queueId, timestamp),
+  ]);
+  return (clicked.results[0] as ILifecycleClick | undefined) ?? null;
+}
+
 const eligibleQueuePolicy = `c.enabled = 1 AND q.delivery_started_at IS NULL
   AND (q.processing_claim_id IS NULL OR julianday(q.processing_claimed_at) < julianday(?1, '-10 minutes'))
   AND (c.email_type = 'transactional' OR (
