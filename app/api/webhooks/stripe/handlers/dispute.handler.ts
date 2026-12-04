@@ -1,3 +1,5 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { applyD1Dispute } from '@server/cloudflare/dispute-events';
 import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe';
 import Stripe from 'stripe';
@@ -11,6 +13,9 @@ export class DisputeHandler {
    * Handle charge dispute created - immediate credit hold and account flagging
    */
   static async handleChargeDisputeCreated(dispute: Stripe.Dispute): Promise<void> {
+    const database = configuredApplicationDatabase('BILLING_DISPUTES_ON_D1');
+    if (database) return applyD1Dispute(database, dispute, 'created');
+
     const chargeId = typeof dispute.charge === 'string' ? dispute.charge : dispute.charge?.id;
 
     if (!chargeId) {
@@ -127,6 +132,9 @@ export class DisputeHandler {
    * Handle dispute updated - track status changes
    */
   static async handleChargeDisputeUpdated(dispute: Stripe.Dispute): Promise<void> {
+    const database = configuredApplicationDatabase('BILLING_DISPUTES_ON_D1');
+    if (database) return applyD1Dispute(database, dispute, 'updated');
+
     console.log(`[DISPUTE] Dispute ${dispute.id} updated, status: ${dispute.status}`);
 
     const { error } = await supabaseAdmin
@@ -164,6 +172,9 @@ export class DisputeHandler {
    * Handle dispute closed - final resolution
    */
   static async handleChargeDisputeClosed(dispute: Stripe.Dispute): Promise<void> {
+    const database = configuredApplicationDatabase('BILLING_DISPUTES_ON_D1');
+    if (database) return applyD1Dispute(database, dispute, 'closed');
+
     console.log(`[DISPUTE] Dispute ${dispute.id} closed, status: ${dispute.status}`);
 
     const { error } = await supabaseAdmin

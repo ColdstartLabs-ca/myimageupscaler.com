@@ -394,6 +394,53 @@ export class CreditAuthority extends DurableObject {
     return this.#grant('purchase', userId, amount, reference, description);
   }
 
+  async holdDisputedCredits(userId, disputeId, amount) {
+    if (
+      !validUserId(userId) ||
+      typeof disputeId !== 'string' ||
+      !/^dp_[a-z0-9_]{1,140}$/i.test(disputeId) ||
+      !Number.isInteger(amount) ||
+      amount <= 0 ||
+      amount > maxCredits
+    )
+      throw new Error('Invalid dispute credit hold');
+
+    const reference = 'dispute_' + disputeId;
+    const projected = await this.env.APP_DB.prepare(
+      "SELECT amount FROM credit_transactions WHERE user_id = ? AND reference_id = ? AND type = 'clawback' LIMIT 1"
+    )
+      .bind(userId, reference)
+      .first();
+    if (projected) return -projected.amount;
+
+    await this.#scheduleProjection();
+    return this.storage.transactionSync(() => {
+      const [prior] = this.storage.sql
+        .exec(
+          "SELECT amount FROM credit_ledger WHERE user_id = ? AND reference_id = ? AND type = 'clawback' LIMIT 1",
+          userId,
+          reference
+        )
+        .toArray();
+      if (prior) return -prior.amount;
+      const account = this.#account(userId);
+      const subscription = Math.min(account.subscription, amount);
+      const purchased = Math.min(account.purchased, amount - subscription);
+      const debit = subscription + purchased;
+      account.subscription -= subscription;
+      account.purchased -= purchased;
+      this.#recordCreditChange(
+        account,
+        userId,
+        -debit,
+        'clawback',
+        reference,
+        'Dispute hold: ' + disputeId
+      );
+      return debit;
+    });
+  }
+
   async clawbackCreditGrant(userId, reference, reason) {
     if (
       !validUserId(userId) ||

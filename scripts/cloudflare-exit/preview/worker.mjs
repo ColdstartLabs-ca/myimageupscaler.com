@@ -12,6 +12,7 @@ import {
   invoiceRenewal,
   makePreviewInvoice,
 } from './invoice-fixture.mjs';
+import { previewDispute, previewDisputeProvider } from './dispute-fixture.mjs';
 import { planChangeFixture } from './subscription-plan-change-fixture.mjs';
 import { lifecycleSubscription, lifecycleInvoice } from './subscription-lifecycle-fixture.mjs';
 import {
@@ -173,6 +174,8 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
+    const dispute = previewDisputeProvider(request, url);
+    if (dispute) return dispute;
     const planChange = await planChangeFixture(request, url.pathname, env.PREVIEW_R2);
     if (planChange) return planChange;
     if (request.method === 'GET') {
@@ -1285,6 +1288,7 @@ async function replayWebhookFixture(request, env, ctx) {
     const subscriptionDeletion = session?.metadata?.preview_subscription === 'delete';
     const subscriptionSchedule = session?.metadata?.preview_subscription === 'schedule';
     const lifecycle = session?.metadata?.preview_subscription === 'lifecycle';
+    const dispute = session?.metadata?.preview_dispute === 'd1';
     const renewal =
       session?.metadata?.preview_subscription === 'invoice' ||
       (event.type === 'invoice_payment.paid' && session?.id === invoicePayment);
@@ -1296,8 +1300,18 @@ async function replayWebhookFixture(request, env, ctx) {
       subscriptionDeletion ||
       subscriptionSchedule ||
       lifecycle ||
+      dispute ||
       renewal;
-    if (lifecycle) {
+    if (dispute) {
+      const status = {
+        'charge.dispute.created': 'needs_response',
+        'charge.dispute.updated': 'under_review',
+        'charge.dispute.closed': 'won',
+      }[event.type];
+      if (!status || JSON.stringify(session) !== JSON.stringify(previewDispute(status)))
+        throw new Error('Invalid preview dispute event');
+      await replayApplicationPurchase(request, env, ctx, event);
+    } else if (lifecycle) {
       const variant = session.metadata.variant;
       const expected = {
         'customer.subscription.created':
