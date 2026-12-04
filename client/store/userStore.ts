@@ -31,6 +31,7 @@ interface IUserData {
   name?: string;
   provider: string;
   native?: boolean;
+  canChangePassword?: boolean;
   role: 'user' | 'admin';
   profile: IUserProfile | null;
   subscription: ISubscription | null;
@@ -164,6 +165,7 @@ async function restoreNativeSession(afterSignIn = false): Promise<void> {
       email: data.email,
       provider: 'email',
       native: true,
+      canChangePassword: data.canChangePassword === true,
       role: data.profile?.role ?? 'user',
       profile: data.profile,
       subscription: data.subscription,

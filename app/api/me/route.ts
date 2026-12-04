@@ -24,9 +24,10 @@ type D1Subscription = Omit<
 
 async function readCloudflareAccount(
   db: IAccountDatabase,
-  userId: string
+  userId: string,
+  nativeSession: boolean
 ): Promise<ICurrentUserResponse> {
-  const [profiles, subscriptions] = await db.batch([
+  const [profiles, subscriptions, credential] = await db.batch([
     accountProfileStatement(db, userId),
     db
       .prepare(
@@ -35,10 +36,26 @@ async function readCloudflareAccount(
        ORDER BY created_at DESC LIMIT 1`
       )
       .bind(userId),
+    ...(nativeSession
+      ? [
+          db
+            .prepare(
+              `SELECT EXISTS (
+           SELECT 1 FROM account WHERE userId = ? AND accountId = ?
+             AND providerId = 'credential' AND password IS NOT NULL
+         ) AS has_password`
+            )
+            .bind(userId, userId),
+        ]
+      : []),
   ]);
   const subscription = subscriptions.results[0] as D1Subscription | undefined;
   return {
     userId,
+    ...(nativeSession && {
+      canChangePassword:
+        (credential?.results[0] as { has_password: number } | undefined)?.has_password === 1,
+    }),
     profile: accountProfile(profiles.results),
     subscription: subscription
       ? { ...subscription, cancel_at_period_end: subscription.cancel_at_period_end === 1 }
@@ -81,7 +98,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const db = configuredAccountDatabase();
     if (db) {
       return NextResponse.json(
-        { ...(await readCloudflareAccount(db, userId)), ...identity },
+        { ...(await readCloudflareAccount(db, userId, Boolean(nativeEmail))), ...identity },
         {
           headers: responseHeaders,
         }

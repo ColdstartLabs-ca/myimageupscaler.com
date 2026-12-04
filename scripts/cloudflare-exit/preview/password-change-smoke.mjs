@@ -95,7 +95,9 @@ try {
   assert.equal((await response).status(), 200);
   const me = await current.request.get(origin + '/api/me');
   assert.equal(me.status(), 200);
-  assert.equal((await me.json()).userId, userId);
+  const account = await me.json();
+  assert.equal(account.userId, userId);
+  assert.equal(account.canChangePassword, true);
   assert.equal((await other.request.get(origin + '/api/me')).status(), 401);
   assert.deepEqual(sourceRequests, []);
   await delay(11_000);

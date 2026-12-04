@@ -162,6 +162,7 @@ try {
   const signedIn = await browserAccount.json();
   assert.equal(signedIn.email, `preview-oauth-fixture-new-${browserSuffix}@example.test`);
   assert.equal(signedIn.profile.subscription_credits_balance, 5);
+  assert.equal(signedIn.canChangePassword, false);
   const setupReplay = await page.request.post(origin + '/api/users/setup', {
     headers: { origin },
     data: {},
@@ -172,6 +173,11 @@ try {
   assert.notEqual(setupResult.accountCreated, true);
   const credited = await (await page.request.get(origin + '/api/me')).json();
   assert.equal(credited.profile.subscription_credits_balance, 5);
+  await page.goto(origin + '/dashboard/settings');
+  await page
+    .locator('input[type=email][value="' + signedIn.email + '"]')
+    .waitFor({ state: 'visible' });
+  assert.equal(await page.getByRole('button', { name: /^change password$/i }).count(), 0);
   console.log(
     JSON.stringify({
       authenticated,

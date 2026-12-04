@@ -20,7 +20,9 @@ function ProfileTab() {
   const { openAuthModal } = useModalStore();
   const t = useTranslations('dashboard.settings');
   const tDanger = useTranslations('dashboard.settings');
-  const isPasswordUser = user?.provider === 'email';
+  const isPasswordUser = user?.native
+    ? user.canChangePassword === true
+    : user?.provider === 'email';
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
   return (

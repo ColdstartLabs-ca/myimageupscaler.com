@@ -118,6 +118,7 @@ describe('userStore lazy supabase init', () => {
     mocks.fetchCurrentUser.mockResolvedValue({
       userId: 'oauth-user',
       email: 'oauth@example.test',
+      canChangePassword: false,
       profile: { role: 'user' },
       subscription: null,
     });
@@ -138,6 +139,7 @@ describe('userStore lazy supabase init', () => {
       expect(useUserStore.getState().user).toMatchObject({
         id: 'oauth-user',
         email: 'oauth@example.test',
+        canChangePassword: false,
         native: true,
       });
     } finally {

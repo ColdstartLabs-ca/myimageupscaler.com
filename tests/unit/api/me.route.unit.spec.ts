@@ -145,6 +145,36 @@ describe('GET /api/me', () => {
     expect(from).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('reports native password capability as %s', async capability => {
+    const bind = vi.fn().mockReturnThis();
+    const prepare = vi.fn().mockReturnValue({ bind });
+    const batch = vi
+      .fn()
+      .mockResolvedValue([
+        { results: [] },
+        { results: [] },
+        { results: [{ has_password: Number(capability) }] },
+      ]);
+    cloudflareContext.mockReturnValue({
+      env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { prepare, batch } },
+    });
+    const response = await GET(
+      new NextRequest('http://localhost/api/me', {
+        headers: { 'X-User-Id': USER_ID, 'X-User-Email': 'native@example.test' },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      userId: USER_ID,
+      email: 'native@example.test',
+      canChangePassword: capability,
+      profile: null,
+      subscription: null,
+    });
+    expect(prepare).toHaveBeenCalledWith(expect.stringContaining("providerId = 'credential'"));
+    expect(bind).toHaveBeenLastCalledWith(USER_ID, USER_ID);
+  });
+
   it('fails closed when a Cloudflare profile exists without imported credit balances', async () => {
     vi.spyOn(console, 'error').mockImplementationOnce(() => {});
     const prepare = vi.fn().mockReturnValue({ bind: vi.fn().mockReturnThis() });

@@ -66,7 +66,9 @@ export const NavBar = (): JSX.Element => {
   };
 
   // Check if user is authenticated through email/password
-  const isPasswordUser = user?.provider === AuthProvider.EMAIL;
+  const isPasswordUser = user?.native
+    ? user.canChangePassword === true
+    : user?.provider === AuthProvider.EMAIL;
 
   return (
     <>
