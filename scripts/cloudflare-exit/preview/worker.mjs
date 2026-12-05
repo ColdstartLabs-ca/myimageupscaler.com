@@ -3,16 +3,9 @@ import application from '../../../worker.mjs';
 import { handleTailEvents } from '../../../workers/upscale-refund-tail/index.ts';
 import { CutoverWebhookInbox } from '../../../server/cloudflare/cutover-webhook-inbox.mjs';
 import { operateCutover } from '../../../server/cloudflare/cutover-operator.mjs';
-import {
-  applyAccountBatch,
-  applyFinanceBatch,
-  importAccountSnapshotPage,
-} from '../account-snapshot.mjs';
+import { applyImport } from '../../../server/cloudflare/cutover-import.mjs';
+import { importAccountSnapshotPage } from '../account-snapshot.mjs';
 import { importCreditSnapshotPage } from '../credit-snapshot.mjs';
-import { applyCreditBalanceBatch } from '../credit-balance-replication.mjs';
-import { applySessionRevocationBatch } from '../session-revocation-replication.mjs';
-import { applyIdentityBlockBatch } from '../identity-block-replication.mjs';
-import { applyRefreshTokenBatch } from '../refresh-token-replication.mjs';
 import { serveFixture } from './fixture.mjs';
 import {
   invoiceCapped,
@@ -1162,7 +1155,11 @@ export default {
           response = new Response(null, { status: 401 });
         } else {
           try {
-            const result = await applySessionRevocationBatch(env.APP_DB, await request.json());
+            const result = await applyImport(
+              env,
+              'auth.sessions.revocations',
+              await request.json()
+            );
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
@@ -1173,7 +1170,7 @@ export default {
           response = new Response(null, { status: 401 });
         } else {
           try {
-            const result = await applyRefreshTokenBatch(env.APP_DB, await request.json());
+            const result = await applyImport(env, 'auth.refresh_tokens', await request.json());
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
@@ -1196,7 +1193,7 @@ export default {
           response = new Response(null, { status: 401 });
         } else {
           try {
-            const result = await applyIdentityBlockBatch(env.APP_DB, await request.json());
+            const result = await applyImport(env, 'auth.users.blocks', await request.json());
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
@@ -1211,14 +1208,12 @@ export default {
         } else {
           try {
             const batch = await request.json();
-            const result =
-              path === '/__preview/credit-deltas'
-                ? await applyFinanceBatch(
-                    env.APP_DB,
-                    batch,
-                    env.CREDIT_AUTHORITY.getByName('preview-billing')
-                  )
-                : await applyAccountBatch(env.APP_DB, batch);
+            const result = await applyImport(
+              env,
+              path === '/__preview/credit-deltas' ? 'public.credit_state' : 'public.account_state',
+              batch,
+              'preview-billing'
+            );
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });
@@ -1231,12 +1226,18 @@ export default {
         if (!isPreviewOperator(request, env)) {
           response = new Response(null, { status: 401 });
         } else {
-          const authority = env.CREDIT_AUTHORITY.getByName('preview-balance-replication');
           try {
             const result =
               request.method === 'GET'
-                ? await authority.readBalancePools(url.searchParams.get('userId'))
-                : await applyCreditBalanceBatch(env.APP_DB, authority, await request.json());
+                ? await env.CREDIT_AUTHORITY.getByName(
+                    'preview-balance-replication'
+                  ).readBalancePools(url.searchParams.get('userId'))
+                : await applyImport(
+                    env,
+                    'public.credit_balances',
+                    await request.json(),
+                    'preview-balance-replication'
+                  );
             response = Response.json({ result });
           } catch (error) {
             response = Response.json({ error: error.message }, { status: 409 });

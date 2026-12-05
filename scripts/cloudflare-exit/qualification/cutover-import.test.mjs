@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `export { CreditAuthority } from '../../../server/cloudflare/credit-authority.mjs';
+      import { handleCutoverImport } from '../../../server/cloudflare/cutover-import.mjs';
+      export default { fetch: (request, env) => handleCutoverImport(request, env) };`,
+    resolveDir: import.meta.dirname,
+  },
+  bundle: true,
+  write: false,
+  platform: 'browser',
+  format: 'esm',
+  external: ['cloudflare:*', 'node:*'],
+});
+
+const token = 'operator-secret-for-tests';
+const url = 'http://localhost/__operator/import';
+
+async function migrate(db, file) {
+  const sql = await readFile(
+    new URL('../../../d1/migrations/' + file + '.sql', import.meta.url),
+    'utf8'
+  );
+  const statements = /^(0014|0032)/.test(file) ? sql.trim().split('\n\n') : sql.split(';');
+  await db.batch(
+    statements
+      .map(value => value.trim())
+      .filter(Boolean)
+      .map(value => db.prepare(value))
+  );
+}
+
+async function runtime({ configured = true } = {}) {
+  const mf = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: '2024-12-30',
+    compatibilityFlags: ['nodejs_compat'],
+    bindings: configured
+      ? { CUTOVER_OPERATOR_TOKEN: token, CREDIT_AUTHORITY_NAME: 'production-test' }
+      : {},
+    d1Databases: ['APP_DB'],
+    durableObjects: { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } },
+  });
+  const db = await mf.getD1Database('APP_DB');
+  for (const file of [
+    '0001_webhook_events',
+    '0002_migration_checkpoints',
+    '0003_credit_projection',
+    '0012_native_auth',
+    '0032_gallery_auth_activity',
+    '0016_account_replication_checkpoint',
+    '0050_credit_replication_checkpoint',
+    '0051_legacy_balance_checkpoint',
+    '0057_legacy_refresh_tokens',
+  ])
+    await migrate(db, file);
+  // The other sources only need their checkpoint rows for an empty batch.
+  await db.batch(
+    ['auth.sessions.revocations', 'auth.users.blocks'].map(source =>
+      db
+        .prepare("INSERT INTO migration_checkpoints (source, position) VALUES (?, '0/0')")
+        .bind(source)
+    )
+  );
+  const send = (method, body, headers = { authorization: 'Bearer ' + token }, query = '') =>
+    mf.dispatchFetch(url + query, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  return { mf, db, send };
+}
+
+const receipt = {
+  id: randomUUID(),
+  event_id: 'evt_import',
+  event_type: 'invoice.paid',
+  processed_at: '2026-12-04T04:00:00.000Z',
+  status: 'processing',
+  created_at: '2026-12-04T04:00:00.000Z',
+  updated_at: '2026-12-04T04:02:00.000Z',
+  payload: { id: 'evt_import' },
+  error_message: null,
+  completed_at: null,
+  retry_count: null,
+  last_retry_at: null,
+  recoverable: true,
+};
+
+test('the import endpoint is hidden without a secret and rejects wrong or missing tokens', async () => {
+  const hidden = await runtime({ configured: false });
+  const open = await runtime();
+  try {
+    assert.equal(
+      (await hidden.send('GET', undefined, {}, '?source=public.account_state')).status,
+      404
+    );
+    assert.equal((await hidden.send('POST', {}, { authorization: 'Bearer ' + token })).status, 404);
+    assert.equal((await open.send('POST', {}, {})).status, 401);
+    assert.equal((await open.send('POST', {}, { authorization: 'Bearer wrong' })).status, 401);
+    assert.equal(
+      (await open.send('GET', undefined, {}, '?source=public.account_state')).status,
+      401
+    );
+  } finally {
+    await hidden.mf.dispose();
+    await open.mf.dispose();
+  }
+});
+
+test('bad bodies are 400 and a missing or unknown source is rejected', async () => {
+  const { mf, send } = await runtime();
+  try {
+    assert.equal((await send('POST', { source: 'nope', batch: {} })).status, 400);
+    assert.equal((await send('POST', { source: 'public.account_state' })).status, 400);
+    assert.equal(
+      (
+        await send('POST', {
+          source: 'public.account_state',
+          batch: { position: '0/1', changes: [] },
+        })
+      ).status,
+      400
+    );
+    assert.equal((await send('GET', undefined, undefined, '?source=nope')).status, 400);
+    assert.equal((await send('PUT', {})).status, 404);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('every checkpointed source applies, replays and reports its position', async () => {
+  const { mf, send } = await runtime();
+  try {
+    const sources = {
+      'public.account_state': [],
+      'public.credit_state': [],
+      'public.credit_balances': [],
+      'public.webhook_events': [{ kind: 'upsert', row: receipt }],
+      'auth.sessions.revocations': [],
+      'auth.refresh_tokens': [],
+      'auth.users.blocks': [],
+    };
+    for (const [source, changes] of Object.entries(sources)) {
+      const batch = { previousPosition: '0/0', position: '0/10', changes, chunk: 0, chunks: 1 };
+      const read = async () =>
+        (await send('GET', undefined, undefined, '?source=' + source)).json();
+      assert.deepEqual(await read(), { position: '0/0' }, source);
+      const first = await send('POST', { source, batch });
+      assert.equal(first.status, 200, source + ' ' + JSON.stringify(await first.clone().json()));
+      assert.deepEqual(await first.json(), { result: 'applied' }, source);
+      assert.deepEqual(
+        await (await send('POST', { source, batch })).json(),
+        { result: 'replayed' },
+        source
+      );
+      assert.deepEqual(await read(), { position: '0/10' }, source);
+      // A wrong previousPosition is a conflict and changes nothing.
+      const stale = await send('POST', {
+        source,
+        batch: { ...batch, previousPosition: '0/5', position: '0/20' },
+      });
+      assert.equal(stale.status, 409, source);
+      assert.match((await stale.json()).error, /mismatch/i, source);
+      assert.deepEqual(await read(), { position: '0/10' }, source);
+    }
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('auth.snapshot imports users once and replays safely', async () => {
+  const { mf, db, send } = await runtime();
+  try {
+    const now = '2026-12-04T02:45:32.000Z';
+    const id = randomUUID();
+    const rows = [
+      {
+        id,
+        email: 'Imported@Example.test',
+        email_confirmed_at: now,
+        encrypted_password: null,
+        banned_until: null,
+        deleted_at: null,
+        created_at: now,
+        updated_at: now,
+        name: 'Imported',
+        identities: [
+          {
+            id: randomUUID(),
+            provider: 'google',
+            provider_id: '1',
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+      },
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await send('POST', { source: 'auth.snapshot', batch: { rows } });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { result: 'applied' });
+    }
+    assert.equal(
+      await db.prepare('SELECT email FROM "user"').first('email'),
+      'imported@example.test'
+    );
+    assert.equal(
+      (await send('POST', { source: 'auth.snapshot', batch: { rows: [{ id: 'bad' }] } })).status,
+      409
+    );
+    assert.equal((await send('POST', { source: 'auth.snapshot', batch: {} })).status, 400);
+    assert.deepEqual(
+      await (await send('GET', undefined, undefined, '?source=auth.snapshot')).json(),
+      {
+        position: null,
+      }
+    );
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('auth.refresh_tokens.snapshot imports hashed tokens once and reports the live count', async () => {
+  const { mf, send } = await runtime();
+  try {
+    const rows = [
+      { id: 1, token_hash: 'a'.repeat(64), user_id: randomUUID(), session_id: randomUUID() },
+      { id: 2, token_hash: 'b'.repeat(64), user_id: randomUUID(), session_id: randomUUID() },
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await send('POST', {
+        source: 'auth.refresh_tokens.snapshot',
+        batch: { rows },
+      });
+      assert.deepEqual(await response.json(), { result: 'applied' });
+    }
+    assert.deepEqual(
+      await (
+        await send('GET', undefined, undefined, '?source=auth.refresh_tokens.snapshot')
+      ).json(),
+      { position: null, liveTokens: 2 }
+    );
+  } finally {
+    await mf.dispose();
+  }
+});
