@@ -14,6 +14,9 @@ step_verify() {
         status=$(curl -s -o /dev/null -w "%{http_code}" "$url/api/health" 2>/dev/null || echo "000")
         if [[ "$status" == "200" ]]; then
             log_success "Health check passed"
+            _verify_database_backend "$url"
+            _verify_d1_reachable
+            _verify_operator_endpoint "$url"
             _verify_html_cache "$url"
             _verify_provider_health_cron "$url"
             _verify_webhook_secret "$url"
@@ -28,6 +31,64 @@ step_verify() {
     done
 
     log_error "Health check failed after 5 attempts: HTTP $status"
+}
+
+# The health route reports backend "cloudflare" only once APP_HEALTH_ON_D1 is on (after promotion).
+# Set EXPECT_DATABASE_BACKEND=cloudflare for the post-cutover run.
+_verify_database_backend() {
+    local url="$1"
+    local expected="${EXPECT_DATABASE_BACKEND:-}"
+
+    [[ -z "$expected" ]] && return 0
+    if curl -s "$url/api/health" | jq -e --arg backend "$expected" '.checks.database.status == "pass" and .checks.database.backend == $backend' >/dev/null; then
+        log_success "Health reports database backend $expected"
+        return 0
+    fi
+    log_error "Health does not report database backend $expected"
+}
+
+# Both D1 databases must answer. The production API token has no D1 scope, so use Wrangler OAuth.
+_verify_d1_reachable() {
+    local binding
+
+    log_info "Verifying D1 databases..."
+    cd "$PROJECT_ROOT"
+    for binding in APP_DB CUTOVER_INBOX; do
+        if ! env -u CLOUDFLARE_API_TOKEN npx wrangler d1 execute "$binding" --remote --config wrangler.json --command "SELECT count(*) AS tables FROM sqlite_master WHERE name = 'd1_migrations'" </dev/null >/dev/null 2>&1; then
+            log_error "D1 binding $binding is unreachable or not migrated"
+        fi
+    done
+    log_success "D1 databases reachable"
+}
+
+# 401 without a token proves CUTOVER_OPERATOR_TOKEN is configured (404 means it is not).
+# With the token in the environment, the status call must show an unfenced control
+# (in-flight write leases are normal under traffic).
+_verify_operator_endpoint() {
+    local url="$1"
+    local code
+
+    log_info "Verifying cutover operator endpoint..."
+    code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$url/__operator/cutover" \
+        -H "Content-Type: application/json" --data '{"step":"status"}' 2>/dev/null || echo "000")
+    if [[ "$code" != "401" ]]; then
+        log_error "Operator endpoint returned HTTP $code without a token (expected 401: CUTOVER_OPERATOR_TOKEN configured)"
+    fi
+    log_success "Operator endpoint rejects unauthenticated calls"
+
+    if [[ -z "${CUTOVER_OPERATOR_TOKEN:-}" ]]; then
+        log_warn "CUTOVER_OPERATOR_TOKEN not set in env - skipping authenticated status check"
+        return 0
+    fi
+
+    local status
+    status=$(curl -s -X POST "$url/__operator/cutover" \
+        -H "Authorization: Bearer $CUTOVER_OPERATOR_TOKEN" \
+        -H "Content-Type: application/json" --data '{"step":"status"}' 2>/dev/null || true)
+    if ! echo "$status" | jq -e '.fenced == false' >/dev/null 2>&1; then
+        log_error "CutoverControl is fenced: $(echo "$status" | jq -c '{authority, epoch, fenced, unsettled}' 2>/dev/null)"
+    fi
+    log_success "CutoverControl open: $(echo "$status" | jq -c '{authority, epoch}')"
 }
 
 _verify_html_cache() {

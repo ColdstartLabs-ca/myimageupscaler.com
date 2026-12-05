@@ -64,6 +64,10 @@ if [[ "$*" == *"db push"* ]]; then
   exit 0
 fi
 
+if [[ "$*" == "wrangler d1 migrations apply "* ]]; then
+  exit 0
+fi
+
 exit 2
 `
   );
@@ -132,6 +136,8 @@ describe('production database migration gate', () => {
       'supabase db push --db-url postgresql://postgres.prodprojectref:test-password@aws-0-us-west-2.pooler.supabase.com:5432/postgres --skip-vault --dry-run',
       'supabase db push --db-url postgresql://postgres.prodprojectref:test-password@aws-0-us-west-2.pooler.supabase.com:5432/postgres --skip-vault --yes',
       'supabase db push --db-url postgresql://postgres.prodprojectref:test-password@aws-0-us-west-2.pooler.supabase.com:5432/postgres --skip-vault --dry-run',
+      'wrangler d1 migrations apply APP_DB --remote --config wrangler.json',
+      'wrangler d1 migrations apply CUTOVER_INBOX --remote --config wrangler.json',
     ]);
   });
 

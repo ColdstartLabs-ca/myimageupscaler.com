@@ -33,7 +33,7 @@ const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
   { name: 'BREVO_API_KEY', consumer: 'server/services/email-providers' },
   { name: 'CRON_SECRET', consumer: 'app/api/cron/*' },
   { name: 'BETTER_AUTH_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
-  { name: 'NATIVE_OAUTH_ON_D1', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'CUTOVER_OPERATOR_TOKEN', consumer: 'server/cloudflare/cutover-operator.mjs' },
   { name: 'NEXT_PUBLIC_GOOGLE_CLIENT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
   { name: 'GOOGLE_CLIENT_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
   { name: 'NEXT_PUBLIC_FACEBOOK_CLIENT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
@@ -81,6 +81,12 @@ describe('Worker secret allowlist', () => {
     expect(allowlisted.length).toBeGreaterThan(10);
     expect(allowlisted).toContain('STRIPE_SECRET_KEY');
     expect(allowlisted).toContain('NEXT_PUBLIC_SUPABASE_URL');
+  });
+
+  // A secret and a var with one name collide ("binding already in use") when the cutover
+  // version sets the flag with --var.
+  it('keeps *_ON_D1 and *_ON_DO flags out of the secret allowlist', () => {
+    expect(allowlisted.filter(name => /_ON_(D1|DO)$/.test(name))).toEqual([]);
   });
 
   it.each(REQUIRED_AT_RUNTIME)(

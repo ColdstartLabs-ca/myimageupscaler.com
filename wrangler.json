@@ -18,6 +18,20 @@
       "bucket_name": "myimageupscaler-inc-cache"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "APP_DB",
+      "database_name": "myimageupscaler-app",
+      "database_id": "REPLACE_WITH_APP_DB_ID",
+      "migrations_dir": "d1/migrations"
+    },
+    {
+      "binding": "CUTOVER_INBOX",
+      "database_name": "myimageupscaler-cutover-inbox",
+      "database_id": "REPLACE_WITH_CUTOVER_INBOX_ID",
+      "migrations_dir": "d1/inbox-migrations"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "NEXT_CACHE_DO_QUEUE", "class_name": "DOQueueHandler" },
@@ -34,6 +48,11 @@
   ],
   "observability": {
     "enabled": true
+  },
+  "vars": {
+    "WRITE_AUTHORITY": "supabase",
+    "CUTOVER_WRITE_LEASES": "1",
+    "CUTOVER_IMPORT_AUTHORITY_NAME": "production-billing"
   },
   "tail_consumers": [{ "service": "myimageupscaler-refund-tail" }],
   "services": [
