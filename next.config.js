@@ -197,7 +197,8 @@ const nextConfig = {
 if (process.env.NODE_ENV === 'development') {
   import('@opennextjs/cloudflare')
     .then(({ initOpenNextCloudflareForDev }) => {
-      initOpenNextCloudflareForDev();
+      // The production bindings (cutover inbox, Durable Objects) cannot run under next dev.
+      initOpenNextCloudflareForDev({ environment: 'development' });
     })
     .catch(() => {
       // Ignore if not installed yet
