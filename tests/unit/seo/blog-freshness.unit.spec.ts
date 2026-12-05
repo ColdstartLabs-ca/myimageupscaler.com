@@ -2,7 +2,7 @@
  * Blog freshness signals.
  *
  * The template claimed `dateModified === datePublished` for every post, so a
- * real Supabase edit never reached `BlogPosting.dateModified` or the OG
+ * real database edit never reached `BlogPosting.dateModified` or the OG
  * `modifiedTime`. Body metadata is preferred, but only when it is a valid ISO
  * timestamp strictly newer than the published date.
  */
@@ -13,14 +13,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getPostModifiedDate, getPostPublishedDate } from '@lib/blog/blog-post-meta';
 import type { IBlogPostMeta } from '@shared/validation/blog.schema';
 
-const { from, serverEnv } = vi.hoisted(() => ({
-  from: vi.fn(),
-  serverEnv: { SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key' },
+const { configuredApplicationDatabase, serverEnv } = vi.hoisted(() => ({
+  configuredApplicationDatabase: vi.fn(),
+  serverEnv: {},
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from },
-}));
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
 
 vi.mock('@shared/config/env', () => ({ serverEnv, clientEnv: { PRIMARY_DOMAIN: 'example.com' } }));
 
@@ -72,44 +70,11 @@ describe('blog listing freshness metadata', () => {
     vi.clearAllMocks();
   });
 
-  it('selects updated_at and exposes it as updatedAt', async () => {
-    const query = { select: vi.fn(), eq: vi.fn(), order: vi.fn() };
-    query.select.mockReturnValue(query);
-    query.eq.mockReturnValue(query);
-    query.order.mockResolvedValue({
-      data: [
-        {
-          slug: 'db-post-with-edit',
-          title: 'DB post',
-          description: 'A database post',
-          published_at: PUBLISHED,
-          created_at: PUBLISHED,
-          updated_at: UPDATED,
-          author: 'MyImageUpscaler Team',
-          category: 'Guides',
-          tags: ['upscaling'],
-          featured_image_url: null,
-          reading_time: '4 min read',
-        },
-      ],
-      error: null,
-    });
-    from.mockReturnValue(query);
-
-    const { getAllPublishedPosts } = await import('@server/services/blog.service');
-    const posts = (await getAllPublishedPosts()) as IBlogPostMeta[];
-    const post = posts.find(candidate => candidate.slug === 'db-post-with-edit');
-
-    expect(query.select).toHaveBeenCalledWith(expect.stringContaining('updated_at'));
-    expect(post?.updatedAt).toBe(UPDATED);
-  });
-
   it('keeps static posts working when they omit updatedAt', async () => {
-    const query = { select: vi.fn(), eq: vi.fn(), order: vi.fn() };
-    query.select.mockReturnValue(query);
-    query.eq.mockReturnValue(query);
-    query.order.mockResolvedValue({ data: [], error: null });
-    from.mockReturnValue(query);
+    configuredApplicationDatabase.mockReturnValue({
+      prepare: vi.fn((sql: string) => sql),
+      batch: vi.fn().mockResolvedValue([{ results: [] }]),
+    });
 
     const { getAllPublishedPosts } = await import('@server/services/blog.service');
     const staticPost: IBlogPostMeta = {

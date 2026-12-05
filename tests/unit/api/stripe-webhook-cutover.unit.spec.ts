@@ -26,12 +26,8 @@ vi.mock('@server/cloudflare/cutover-webhook-inbox.mjs', () => ({
 vi.mock('../../../app/api/webhooks/stripe/services/webhook-verification.service', () => ({
   WebhookVerificationService: { verifyWebhook: mocks.verify },
 }));
-vi.mock('../../../app/api/webhooks/stripe/services/idempotency.service', () => ({
-  IdempotencyService: {
-    checkAndClaimEvent: mocks.claimReceipt,
-    markEventCompleted: mocks.completeReceipt,
-    markEventFailed: mocks.failReceipt,
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({}),
 }));
 vi.mock('@server/services/stripe-webhook-event-processor', () => ({
   extractPreviousPriceId: vi.fn(),
@@ -70,7 +66,7 @@ beforeEach(() => {
       },
     },
   });
-  mocks.status.mockResolvedValue({ authority: 'supabase', epoch: 2, fenced: true });
+  mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 2, fenced: true });
   mocks.claimReceipt.mockResolvedValue({ isNew: true });
   mocks.deliveryProof.mockResolvedValue('Stripe receipt d1-row');
   mocks.process.mockResolvedValue({ handled: true });
@@ -96,10 +92,10 @@ test('asks Stripe to retry when inbox acceptance fails and verifies signatures b
   expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
-test('holds a legacy writer lease until processing finishes and keeps an uncertain write fenced', async () => {
-  mocks.status.mockResolvedValue({ authority: 'supabase', epoch: 2, fenced: false });
+test('holds a writer lease until processing finishes and keeps an uncertain write fenced', async () => {
+  mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 2, fenced: false });
   expect((await post()).status).toBe(200);
-  expect(mocks.acquire).toHaveBeenCalledWith(expect.any(String), 'supabase', 2);
+  expect(mocks.acquire).toHaveBeenCalledWith(expect.any(String), 'cloudflare', 2);
   const operationId = mocks.acquire.mock.calls[0][0];
   expect(mocks.acquire.mock.invocationCallOrder[0]).toBeLessThan(
     mocks.process.mock.invocationCallOrder[0]
@@ -115,38 +111,32 @@ test('holds a legacy writer lease until processing finishes and keeps an uncerta
   expect(mocks.finish).toHaveBeenLastCalledWith(mocks.acquire.mock.calls[1][0], 'uncertain');
 });
 
-test('queues an event when the fence closes during legacy lease acquisition', async () => {
+test('queues an event when the fence closes during write lease acquisition', async () => {
   mocks.status
-    .mockResolvedValueOnce({ authority: 'supabase', epoch: 2, fenced: false })
-    .mockResolvedValueOnce({ authority: 'supabase', epoch: 2, fenced: true });
+    .mockResolvedValueOnce({ authority: 'cloudflare', epoch: 2, fenced: false })
+    .mockResolvedValueOnce({ authority: 'cloudflare', epoch: 2, fenced: true });
   mocks.acquire.mockRejectedValueOnce(new Error('Writes are fenced'));
   expect((await post()).status).toBe(200);
   expect(mocks.enqueue).toHaveBeenCalledWith(event, 2);
   expect(mocks.process).not.toHaveBeenCalled();
 });
 
-test('fails closed if controlled legacy processing cannot record the Stripe receipt', async () => {
-  mocks.status.mockResolvedValue({ authority: 'supabase', epoch: 2, fenced: false });
+test('fails closed if controlled processing cannot record the Stripe receipt', async () => {
+  mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 2, fenced: false });
   mocks.claimReceipt.mockRejectedValueOnce(new Error('Receipt database unavailable'));
   expect((await post()).status).toBe(500);
   expect(mocks.process).not.toHaveBeenCalled();
   expect(mocks.finish).toHaveBeenCalledWith(mocks.acquire.mock.calls[0][0], 'uncertain');
 });
 
-test('holds events while Cloudflare processing is pending and refuses intake without a controller', async () => {
-  mocks.status.mockResolvedValueOnce({ authority: 'cloudflare', epoch: 3, fenced: false });
-  expect((await post()).status).toBe(200);
-  expect(mocks.enqueue).toHaveBeenCalledWith(event, 3);
-  expect(mocks.acquire).not.toHaveBeenCalled();
-
+test('refuses intake without a controller', async () => {
   mocks.bindings.mockReturnValueOnce({ env: { CUTOVER_INBOX: {} } });
   expect((await post()).status).toBe(500);
   expect(mocks.process).not.toHaveBeenCalled();
+  expect(mocks.acquire).not.toHaveBeenCalled();
 });
 
 test('runs the signed webhook through D1 under an active Cloudflare writer lease', async () => {
-  const { env } = mocks.bindings();
-  Object.assign(env, { APP_DB: {}, STRIPE_RECEIPTS_ON_D1: '1' });
   mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 3, fenced: false });
 
   expect((await post()).status).toBe(200);
@@ -161,8 +151,6 @@ test('runs the signed webhook through D1 under an active Cloudflare writer lease
 });
 
 test('closes a duplicate write lease without recording a new Cloudflare write', async () => {
-  const { env } = mocks.bindings();
-  Object.assign(env, { APP_DB: {}, STRIPE_RECEIPTS_ON_D1: '1' });
   mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 3, fenced: false });
   mocks.claimReceipt.mockResolvedValue({ isNew: false, existingStatus: 'completed' });
 
@@ -176,8 +164,6 @@ test('closes a duplicate write lease without recording a new Cloudflare write', 
 });
 
 test('leaves a Cloudflare writer uncertain when the durable receipt cannot be confirmed', async () => {
-  const { env } = mocks.bindings();
-  Object.assign(env, { APP_DB: {}, STRIPE_RECEIPTS_ON_D1: '1' });
   mocks.status.mockResolvedValue({ authority: 'cloudflare', epoch: 3, fenced: false });
   mocks.deliveryProof.mockResolvedValue(null);
 
@@ -189,7 +175,7 @@ test('fails closed when write leases are on but the inbox is not bound', async (
   mocks.bindings.mockReturnValue({ env: { CUTOVER_WRITE_LEASES: '1' } });
   expect((await post()).status).toBe(500);
   expect(mocks.process).not.toHaveBeenCalled();
-  await expect(beginWebhookRecovery('supabase')).rejects.toThrow('inbox is unavailable');
+  await expect(beginWebhookRecovery('cloudflare')).rejects.toThrow('inbox is unavailable');
 
   mocks.bindings.mockReturnValue({ env: {} });
   expect((await post()).status).toBe(200);

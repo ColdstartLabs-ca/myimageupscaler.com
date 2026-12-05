@@ -20,8 +20,6 @@ const clientEnvSchema = z.object({
   APP_NAME: z.string().default('MyImageUpscaler'),
   ENV: z.string().default('development'),
   BASE_URL: z.string().url().default('http://localhost:3000'),
-  SUPABASE_URL: z.string().url().default('https://example.supabase.co'),
-  SUPABASE_ANON_KEY: z.string().default(''),
   GOOGLE_CLIENT_ID: z.string().default(''),
   FACEBOOK_CLIENT_ID: z.string().default(''),
   AZURE_CLIENT_ID: z.string().default(''),
@@ -79,8 +77,6 @@ function loadClientEnv(): IClientEnv {
     APP_NAME: process.env.NEXT_PUBLIC_APP_NAME || 'MyImageUpscaler',
     ENV: process.env.NEXT_PUBLIC_ENV || 'development',
     BASE_URL: process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000',
-    SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
     GOOGLE_CLIENT_ID: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '',
     FACEBOOK_CLIENT_ID: process.env.NEXT_PUBLIC_FACEBOOK_CLIENT_ID || '',
     AZURE_CLIENT_ID: process.env.NEXT_PUBLIC_AZURE_CLIENT_ID || '',
@@ -194,12 +190,7 @@ const serverEnvSchema = z.object({
   // Test flags
   PLAYWRIGHT_TEST: z.string().optional(),
   // Public URLs (for server-side use)
-  NEXT_PUBLIC_SUPABASE_URL: z.string().url().optional(),
   NEXT_PUBLIC_BASE_URL: z.string().url().optional(),
-  // Supabase (server-side copies of public values for middleware use)
-  SUPABASE_URL: z.string().url().default('https://example.supabase.co'),
-  SUPABASE_ANON_KEY: z.string().default(''),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().default(''),
   // Stripe
   STRIPE_SECRET_KEY: z.string().default(''),
   STRIPE_WEBHOOK_SECRET: z.string().default(''),
@@ -266,7 +257,6 @@ const serverEnvSchema = z.object({
   FACEBOOK_CLIENT_SECRET: z.string().default(''),
   AZURE_CLIENT_SECRET: z.string().default(''),
   AZURE_TENANT_ID: z.string().default(''),
-  SUPABASE_JWT_SECRET: z.string().default(''),
   // Test Authentication
   TEST_AUTH_TOKEN: z.string().optional(),
 
@@ -364,12 +354,7 @@ function loadServerEnv(): IServerEnv {
     // Test flags
     PLAYWRIGHT_TEST: process.env.PLAYWRIGHT_TEST,
     // Public URLs
-    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
     NEXT_PUBLIC_BASE_URL: process.env.NEXT_PUBLIC_BASE_URL,
-    // Supabase (server-side copies of public values for middleware use)
-    SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
-    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
     // Stripe
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY || '',
     STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET || '',
@@ -434,7 +419,6 @@ function loadServerEnv(): IServerEnv {
     FACEBOOK_CLIENT_SECRET: process.env.FACEBOOK_CLIENT_SECRET || '',
     AZURE_CLIENT_SECRET: process.env.AZURE_CLIENT_SECRET || '',
     AZURE_TENANT_ID: process.env.AZURE_TENANT_ID || '',
-    SUPABASE_JWT_SECRET: process.env.SUPABASE_JWT_SECRET || '',
     // Test Authentication
     TEST_AUTH_TOKEN: process.env.TEST_AUTH_TOKEN,
 

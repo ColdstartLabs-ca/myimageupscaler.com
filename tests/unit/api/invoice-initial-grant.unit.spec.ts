@@ -16,9 +16,6 @@ vi.mock('@server/cloudflare/subscription-invoice', () => ({
   readD1InvoiceAccount: vi.fn(),
   recordD1RetentionBillingEvent: vi.fn(),
 }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: vi.fn(), rpc: vi.fn() },
-}));
 vi.mock('@server/stripe', () => ({
   stripe: { subscriptions: { retrieve: vi.fn() }, invoices: { retrieve: vi.fn() } },
   STRIPE_WEBHOOK_SECRET: 'whsec_test_secret',

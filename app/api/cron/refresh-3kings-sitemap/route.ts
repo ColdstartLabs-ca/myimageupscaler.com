@@ -15,7 +15,6 @@ import { publishThreeKingsSitemap } from '@server/cloudflare/three-kings-sitemap
 
 import { NextRequest, NextResponse } from 'next/server';
 import { serverEnv } from '@shared/config/env';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { createSyncRun, completeSyncRun } from '@server/services/subscription-sync.service';
 import {
   buildGscDateRange,
@@ -41,7 +40,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   try {
     // 2. Create sync run
-    database = configuredApplicationDatabase('THREE_KINGS_ON_D1');
+    database = configuredApplicationDatabase();
     syncRunId = await createSyncRun('three_kings_sitemap_refresh', database);
 
     // 3. Check for GSC credentials
@@ -114,23 +113,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       sourceRangeStart: range.startDate,
       sourceRangeEnd: range.endDate,
     };
-    if (database) {
-      await publishThreeKingsSitemap(database, syncRunId, rows, metadata, refreshedAt);
-    } else {
-      if (rows.length > 0) {
-        const { error } = await supabaseAdmin.from('three_kings_sitemap_entries').insert(rows);
-        if (error) throw new Error(`Failed to insert batch: ${error.message}`);
-      }
-      await completeSyncRun(syncRunId, {
-        status: 'completed',
-        recordsProcessed: rows.length,
-        metadata,
-      });
-      await supabaseAdmin
-        .from('three_kings_sitemap_entries')
-        .delete()
-        .neq('refresh_run_id', refreshRunId);
-    }
+    await publishThreeKingsSitemap(database, syncRunId, rows, metadata, refreshedAt);
     return NextResponse.json({
       processed: true,
       entryCount: entries.length,
@@ -141,7 +124,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     console.error('[CRON] 3-Kings sitemap refresh failed:', errorMessage);
 
-    if (syncRunId) {
+    if (syncRunId && database) {
       try {
         await completeSyncRun(
           syncRunId,

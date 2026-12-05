@@ -52,7 +52,6 @@ const KNOWN_API_ROOTS = new Set([
   'gallery',
   'geo',
   'health',
-  'migrate-blog',
   'models',
   'portal',
   'protected',

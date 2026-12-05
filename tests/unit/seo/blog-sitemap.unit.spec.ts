@@ -2,7 +2,7 @@
  * Blog Sitemap Unit Tests
  *
  * Verifies that the blog sitemap:
- * - Uses the hybrid data source (static JSON + Supabase DB)
+ * - Uses the hybrid data source (static JSON + D1 posts)
  * - Excludes BLOCKED_BLOG_SLUGS
  * - Lists URLs as /blog/{slug} (no /en/ prefix)
  * - Includes the /blog listing page entry

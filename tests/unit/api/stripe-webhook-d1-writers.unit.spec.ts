@@ -8,7 +8,6 @@ import { observeD1Subscription, writeD1Subscription } from '@server/cloudflare/s
 import { applyD1SubscriptionInvoice } from '@server/cloudflare/subscription-invoice';
 import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
 import { readD1BillingEmail } from '@server/cloudflare/auto-top-up-settlement';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { getEmailService } from '@server/services/email.service';
@@ -43,9 +42,6 @@ vi.mock('@server/cloudflare/subscription-webhook-state', () => ({
   applyD1ScheduleCompletion: vi.fn(),
   applyD1SubscriptionDeletion: vi.fn(),
   readD1SubscriptionDeletion: vi.fn(),
-}));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: vi.fn(), rpc: vi.fn() },
 }));
 vi.mock('@server/stripe', () => ({
   stripe: {
@@ -92,10 +88,8 @@ vi.mock('@shared/config/subscription.utils', async importOriginal => ({
 }));
 
 const database = { prepare: vi.fn(), batch: vi.fn() };
-const enable = (flag: string) =>
-  vi
-    .mocked(configuredApplicationDatabase)
-    .mockImplementation(feature => (feature === flag ? (database as never) : undefined));
+const useDatabase = () =>
+  vi.mocked(configuredApplicationDatabase).mockImplementation(() => database as never);
 
 describe('checkout.session.completed (subscription) on Cloudflare', () => {
   const session = {
@@ -131,7 +125,7 @@ describe('checkout.session.completed (subscription) on Cloudflare', () => {
     vi.mocked(writeD1Subscription).mockResolvedValue(true);
     vi.mocked(applyD1SubscriptionInvoice).mockResolvedValue(200);
     vi.mocked(getEmailService).mockReturnValue({ send: vi.fn() } as never);
-    enable('SUBSCRIPTION_LIFECYCLE_ON_D1');
+    useDatabase();
   });
 
   test('writes profile and subscription to D1 and grants through the credit authority', async () => {
@@ -145,8 +139,8 @@ describe('checkout.session.completed (subscription) on Cloudflare', () => {
       subscription,
       expect.objectContaining({ priceId: 'price_hobby', plan: { key: 'hobby' } })
     );
-    // Legacy add_subscription_credits granted the full plan amount at checkout: no rollover cap and
-    // no expiry, so Business (maxRollover 0) and holders of purchased credits keep the first month.
+    // The first month is granted in full at checkout: no rollover cap and no expiry, so Business
+    // (maxRollover 0) and holders of purchased credits keep it.
     expect(applyD1SubscriptionInvoice).toHaveBeenCalledWith(
       'user_1',
       'in_1',
@@ -155,15 +149,12 @@ describe('checkout.session.completed (subscription) on Cloudflare', () => {
       'never',
       'Hobby'
     );
-    expect(supabaseAdmin.from).not.toHaveBeenCalled();
-    expect(supabaseAdmin.rpc).not.toHaveBeenCalled();
   });
 
   test('rejects a checkout whose customer belongs to another user', async () => {
     vi.mocked(observeD1Subscription).mockResolvedValue({ ...observed, user_id: 'other' } as never);
     await expect(PaymentHandler.handleCheckoutSessionCompleted(session)).rejects.toThrow();
     expect(applyD1SubscriptionInvoice).not.toHaveBeenCalled();
-    expect(supabaseAdmin.from).not.toHaveBeenCalled();
   });
 });
 
@@ -180,10 +171,10 @@ describe('customer.subscription.trial_will_end on Cloudflare', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.mocked(getEmailService).mockReturnValue({ send } as never);
-    enable('SUBSCRIPTION_LIFECYCLE_ON_D1');
+    useDatabase();
   });
 
-  test('reads the profile from D1, emails, and never touches Supabase', async () => {
+  test('reads the profile from D1 and emails', async () => {
     vi.mocked(observeD1Subscription).mockResolvedValue({
       id: 'sub_1',
       user_id: 'user_1',
@@ -196,7 +187,6 @@ describe('customer.subscription.trial_will_end on Cloudflare', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ to: 'pat@example.com', userId: 'user_1' })
     );
-    expect(supabaseAdmin.from).not.toHaveBeenCalled();
   });
 });
 
@@ -206,8 +196,8 @@ describe('customer fallback lookup on Cloudflare', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
-  test('resolves a session without user metadata from D1, not Supabase', async () => {
-    enable('CHECKOUT_ON_D1');
+  test('resolves a session without user metadata from D1', async () => {
+    useDatabase();
     database.prepare.mockReturnValue({ bind: vi.fn().mockReturnThis() });
     database.batch.mockResolvedValue([{ results: [{ id: 'user_d1' }] }]);
     const resolve = (
@@ -226,14 +216,13 @@ describe('customer fallback lookup on Cloudflare', () => {
     expect(database.prepare).toHaveBeenCalledWith(
       'SELECT id FROM profiles WHERE stripe_customer_id = ?'
     );
-    expect(supabaseAdmin.from).not.toHaveBeenCalled();
   });
 });
 
 describe('charge.failed on Cloudflare', () => {
   test('finds a post-cutover customer in D1 and records the payment failure', async () => {
     vi.clearAllMocks();
-    enable('CHECKOUT_ON_D1');
+    useDatabase();
     database.prepare.mockReturnValue({ bind: vi.fn().mockReturnThis() });
     database.batch.mockResolvedValue([{ results: [{ id: 'user_d1' }] }]);
     vi.mocked(trackServerEvent).mockResolvedValue(true as never);
@@ -246,8 +235,6 @@ describe('charge.failed on Cloudflare', () => {
       currency: 'usd',
       failure_code: 'card_declined',
     } as unknown as Stripe.Charge);
-
-    expect(supabaseAdmin.from).not.toHaveBeenCalled();
     expect(recordPaymentFailure).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user_d1', failureObjectId: 'pi_1' })
     );
@@ -260,7 +247,7 @@ describe('charge.refunded on Cloudflare', () => {
   test('claws back the subscription invoice grant when the charge has no invoice field', async () => {
     vi.clearAllMocks();
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    enable('REFUNDS_ON_DO');
+    useDatabase();
     database.prepare.mockReturnValue({ bind: vi.fn().mockReturnThis() });
     database.batch.mockResolvedValue([{ results: [{ id: 'user_d1' }] }]);
     vi.mocked(stripe.paymentIntents.retrieve).mockResolvedValue({ metadata: {} } as never);
@@ -287,6 +274,5 @@ describe('charge.refunded on Cloudflare', () => {
       expect.objectContaining({ payment: { type: 'payment_intent', payment_intent: 'pi_9' } })
     );
     expect(clawbackCreditGrant).toHaveBeenCalledWith('user_d1', 'invoice_in_9', expect.any(String));
-    expect(supabaseAdmin.rpc).not.toHaveBeenCalled();
   });
 });

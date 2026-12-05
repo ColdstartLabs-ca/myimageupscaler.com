@@ -3,19 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   env: { GALLERY_EXPIRY_ENABLED: undefined as boolean | undefined },
   runVerifiedGalleryExpiry: vi.fn(),
-  from: vi.fn(),
-  storageFrom: vi.fn(),
+  database: vi.fn(),
 }));
 
 vi.mock('@shared/config/env', () => ({ serverEnv: mocks.env }));
 vi.mock('@server/services/gallery-expiry-executor.service', () => ({
   runVerifiedGalleryExpiry: mocks.runVerifiedGalleryExpiry,
 }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: mocks.from,
-    storage: { from: mocks.storageFrom },
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: mocks.database,
 }));
 
 import { runGalleryCleanup } from '@server/services/galleryCleanup.service';
@@ -46,8 +42,7 @@ describe('galleryCleanup.service feature gate', () => {
     });
     expect(Number.isNaN(Date.parse(result.timestamp))).toBe(false);
     expect(mocks.runVerifiedGalleryExpiry).not.toHaveBeenCalled();
-    expect(mocks.from).not.toHaveBeenCalled();
-    expect(mocks.storageFrom).not.toHaveBeenCalled();
+    expect(mocks.database).not.toHaveBeenCalled();
   });
 
   it('stays disabled when the flag is explicitly false', async () => {
@@ -58,7 +53,7 @@ describe('galleryCleanup.service feature gate', () => {
     expect(result.deletionDisabled).toBe(true);
     expect(result.reason).toBe('verified_backup_required');
     expect(mocks.runVerifiedGalleryExpiry).not.toHaveBeenCalled();
-    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.database).not.toHaveBeenCalled();
   });
 
   it('runs the reviewed executor and maps image counters when enabled', async () => {

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { serverEnv } from '@shared/config/env';
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { getEmailLifecycleService } from '@server/services/email-lifecycle.service';
 
 const DEFAULT_SCAN_LIMIT = 100;
@@ -33,16 +32,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const startedAt = Date.now();
 
   try {
-    if (
-      !drainOnly &&
-      configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1') &&
-      !configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1')
-    ) {
-      return NextResponse.json(
-        { success: false, error: 'D1 lifecycle eligibility scheduling is unavailable' },
-        { status: 503 }
-      );
-    }
     console.log('[CRON] Email lifecycle started', {
       dryRun,
       drainOnly,

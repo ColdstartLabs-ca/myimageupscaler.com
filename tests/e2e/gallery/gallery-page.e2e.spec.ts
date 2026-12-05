@@ -1,7 +1,7 @@
 import type { Locator } from '@playwright/test';
 import { test, expect } from '../../test-fixtures';
 import { BasePage } from '../../pages/BasePage';
-import { setupAuthenticatedStateWithSupabase } from '../../helpers/auth-helpers';
+import { setupAuthenticatedStateWithMocks } from '../../helpers/auth-helpers';
 
 /**
  * Gallery Page Object
@@ -194,7 +194,7 @@ test.describe('Gallery Page', () => {
 
   test.beforeEach(async ({ page }) => {
     galleryPage = new GalleryPage(page);
-    await setupAuthenticatedStateWithSupabase(page);
+    await setupAuthenticatedStateWithMocks(page);
   });
 
   test.describe('Page Navigation', () => {

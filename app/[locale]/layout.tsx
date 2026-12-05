@@ -108,7 +108,6 @@ export default async function LocaleLayout({ children, params }: ILocaleLayoutPr
     <html lang={locale} className={`${inter.variable} bg-base`} suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://assets.myimageupscaler.com" crossOrigin="" />
-        <link rel="preconnect" href="https://xqysaylskffsfwunczbd.supabase.co" crossOrigin="" />
         <link rel="preconnect" href="https://images.unsplash.com" crossOrigin="" />
         <link rel="dns-prefetch" href="https://www.googletagmanager.com" />
         <link rel="dns-prefetch" href="https://analytics.ahrefs.com" />

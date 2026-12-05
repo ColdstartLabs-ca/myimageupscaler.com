@@ -1,4 +1,3 @@
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { createLogger } from '@server/monitoring/logger';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import {
@@ -71,19 +70,13 @@ const FIRST_SESSION_WINDOW_MS = 300_000;
 const NEW_USER_LOOKUP_TIMEOUT_MS = 1_500;
 
 /** Fails closed: an unknown or slow creation lookup is not evidence and never stalls setup. */
-async function isNewAuthUser(userId: string, database?: IAccountDatabase): Promise<boolean> {
+async function isNewAuthUser(userId: string, database: IAccountDatabase): Promise<boolean> {
   const lookup = (async (): Promise<boolean> => {
     try {
-      let createdAt: string | number | undefined;
-      if (database) {
-        const [users] = await database.batch([
-          database.prepare('SELECT createdAt FROM "user" WHERE id = ?').bind(userId),
-        ]);
-        createdAt = (users.results[0] as { createdAt: string | number } | undefined)?.createdAt;
-      } else {
-        const { data } = await supabaseAdmin.auth.admin.getUserById(userId);
-        createdAt = data.user?.created_at;
-      }
+      const [users] = await database.batch([
+        database.prepare('SELECT createdAt FROM "user" WHERE id = ?').bind(userId),
+      ]);
+      const createdAt = (users.results[0] as { createdAt: string | number } | undefined)?.createdAt;
       const ageMs =
         Date.now() - (typeof createdAt === 'number' ? createdAt : Date.parse(createdAt ?? ''));
       return Math.abs(ageMs) <= FIRST_SESSION_WINDOW_MS;
@@ -109,36 +102,26 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const attribution = await readAccountSetupAttribution(req);
 
-  let database: IAccountDatabase | undefined;
+  let database: IAccountDatabase;
   let profile: IAntiFreeloaderProfile | null;
   let nativeProvider: 'google' | 'email' = 'email';
   try {
-    database = configuredApplicationDatabase('ACCOUNT_SETUP_ON_D1');
-    if (database) {
-      const [profiles] = await database.batch([
-        database
-          .prepare(
-            `SELECT p.region_tier, p.subscription_tier, p.subscription_status, p.signup_country,
-                  b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance,
-                  EXISTS(SELECT 1 FROM account a WHERE a.userId=p.id AND a.providerId='google') AS has_google
-           FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
-          )
-          .bind(userId),
-      ]);
-      const found = profiles.results[0] as
-        | (IAntiFreeloaderProfile & { has_google: number })
-        | undefined;
-      profile = found ?? null;
-      if (found?.has_google) nativeProvider = 'google';
-    } else {
-      ({ data: profile } = await supabaseAdmin
-        .from('profiles')
-        .select(
-          'region_tier, subscription_tier, subscription_status, subscription_credits_balance, purchased_credits_balance, signup_country'
+    database = configuredApplicationDatabase();
+    const [profiles] = await database.batch([
+      database
+        .prepare(
+          `SELECT p.region_tier, p.subscription_tier, p.subscription_status, p.signup_country,
+                b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance,
+                EXISTS(SELECT 1 FROM account a WHERE a.userId=p.id AND a.providerId='google') AS has_google
+         FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
         )
-        .eq('id', userId)
-        .single());
-    }
+        .bind(userId),
+    ]);
+    const found = profiles.results[0] as
+      | (IAntiFreeloaderProfile & { has_google: number })
+      | undefined;
+    profile = found ?? null;
+    if (found?.has_google) nativeProvider = 'google';
   } catch (error) {
     logger.error('Failed to read setup profile', { userId, error: String(error) });
     await logger.flush();
@@ -163,11 +146,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   let resolvedProfile: IAntiFreeloaderProfile | null = profile;
 
   try {
-    resolvedProfile = await ensureAntiFreeloaderProfile(req, userId, profile, {
-      persist: !database,
-    });
+    resolvedProfile = await ensureAntiFreeloaderProfile(req, userId, profile);
     if (
-      database &&
       resolvedProfile &&
       (profile.signup_country !== resolvedProfile.signup_country ||
         profile.region_tier !== resolvedProfile.region_tier)
@@ -215,9 +195,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   if (isUnsubscribedFreeProfile && isRegionTier(resolvedProfile?.region_tier)) {
     try {
-      grant = database
-        ? await claimFreeCreditGrant(req, userId, resolvedProfile.region_tier, true)
-        : await claimFreeCreditGrant(req, userId, resolvedProfile.region_tier);
+      grant = await claimFreeCreditGrant(req, userId, resolvedProfile.region_tier);
     } catch (error) {
       // A failed grant costs the user credits, never their account. The grant is
       // idempotent per user, so the next setup call retries it safely.
@@ -246,7 +224,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const firstSetup = !alreadySetup && !grant?.existingGrant;
   const accountCreatedProperties = normalizeCoreEventProperties('account_created', {
-    method: database && !req.headers.has('Authorization') ? nativeProvider : readAuthProvider(req),
+    method: !req.headers.has('Authorization') ? nativeProvider : readAuthProvider(req),
     pricingRegion: resolvedProfile?.region_tier,
     utmSource: attribution.utmSource,
     utmMedium: attribution.utmMedium,

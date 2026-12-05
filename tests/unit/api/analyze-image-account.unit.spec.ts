@@ -3,12 +3,10 @@ import { expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   context: vi.fn(),
-  from: vi.fn(),
   analyze: vi.fn(),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.context }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock('@shared/config/env', () => ({ serverEnv: { ENV: 'production' }, clientEnv: {} }));
 vi.mock('@server/monitoring/logger', () => ({
   createLogger: () => ({ error: vi.fn(), flush: vi.fn(), info: vi.fn(), warn: vi.fn() }),
@@ -33,7 +31,7 @@ it('preserves the active-plan requirement while reading the owner entitlement fr
     .fn()
     .mockResolvedValueOnce([{ results: [paid] }])
     .mockResolvedValueOnce([{ results: [{ ...paid, subscription_status: 'trialing' }] }]);
-  mocks.context.mockReturnValue({ env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { prepare, batch } } });
+  mocks.context.mockReturnValue({ env: { APP_DB: { prepare, batch } } });
   mocks.analyze.mockResolvedValue({
     issues: [],
     contentType: 'photo',
@@ -53,5 +51,4 @@ it('preserves the active-plan requirement while reading the owner entitlement fr
   expect((await POST(request())).status).toBe(403);
   expect(mocks.analyze).toHaveBeenCalledOnce();
   expect(bind.mock.calls).toEqual([['owner'], ['owner']]);
-  expect(mocks.from).not.toHaveBeenCalled();
 });

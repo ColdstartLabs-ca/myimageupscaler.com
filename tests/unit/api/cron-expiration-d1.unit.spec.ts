@@ -3,15 +3,13 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { POST } from '@app/api/cron/check-expirations/route';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 
-const { batch, bind, from, retrieve } = vi.hoisted(() => ({
+const { batch, bind, retrieve } = vi.hoisted(() => ({
   batch: vi.fn(),
   bind: vi.fn(),
-  from: vi.fn(),
   retrieve: vi.fn(),
 }));
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: vi.fn() }));
 vi.mock('@server/stripe/config', () => ({ stripe: { subscriptions: { retrieve } } }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from } }));
 vi.mock('@shared/config/env', async importOriginal => {
   const actual = await importOriginal<typeof import('@shared/config/env')>();
   return { ...actual, serverEnv: { ...actual.serverEnv, CRON_SECRET: 'fixture-cron-secret' } };
@@ -30,7 +28,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(getCloudflareContext).mockReturnValue({
     env: {
-      SUBSCRIPTION_EXPIRATION_ON_D1: '1',
       APP_DB: { prepare: () => ({ bind }), batch },
     },
   } as unknown as ReturnType<typeof getCloudflareContext>);
@@ -67,5 +64,4 @@ it('writes valid item-level dates with an observed-state guard and records the D
       new Date(1_804_000_000_000).toISOString(),
     ])
   );
-  expect(from).not.toHaveBeenCalled();
 });

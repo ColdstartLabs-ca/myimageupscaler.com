@@ -15,14 +15,6 @@ vi.mock('@client/store/toastStore', () => ({
 vi.mock('@client/analytics/analyticsClient', () => ({
   analytics: { track: (...args: unknown[]) => track(...args) },
 }));
-vi.mock('@shared/utils/supabase/client', () => ({
-  createClient: () => ({
-    auth: {
-      getSession: async () => ({ data: { session: { access_token: 'token' } } }),
-    },
-  }),
-}));
-
 const BLOB_URL = 'blob:https://myimageupscaler.com/opaque-result';
 
 function mockFetch(resultBlob: Blob) {

@@ -29,122 +29,102 @@ const arms: IArmRow[] = [];
 const assignments: IAssignmentRow[] = [];
 const rewards: unknown[] = [];
 
-async function recordRewardRpc(params: Record<string, unknown>) {
+interface IAssignmentRequest {
+  experimentKey: string;
+  contextKey: string;
+  assignmentKey: string;
+  surface: string;
+}
+
+/** In-memory stand-ins for the D1 bandit writers, with the same outcomes. */
+function assignedArm(experimentKey: string, contextKey: string, assignmentKey: string) {
   const assignment = assignments.find(
     row =>
-      row.experiment_key === params.p_experiment_key &&
-      row.context_key === params.p_context_key &&
-      row.assignment_key === params.p_assignment_key
+      row.experiment_key === experimentKey &&
+      row.context_key === contextKey &&
+      row.assignment_key === assignmentKey
   );
-  if (!assignment) return { data: 'missing_assignment', error: null };
+  const arm = assignment && arms.find(row => row.id === assignment.arm_id);
+  return arm ? { ...arm, arm_config: JSON.stringify(arm.arm_config) } : null;
+}
+
+const d1Bandits = vi.hoisted(() => ({
+  read: vi.fn(),
+  assign: vi.fn(),
+  reward: vi.fn(),
+}));
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: () => ({ bind: () => 'statement' }),
+    batch: async () => [
+      {
+        results: arms
+          .filter(arm => arm.is_active)
+          .map(arm => ({ ...arm, arm_config: JSON.stringify(arm.arm_config) })),
+      },
+    ],
+  }),
+}));
+vi.mock('@server/cloudflare/bandits.mjs', () => ({
+  readD1ExperimentAssignment: d1Bandits.read,
+  assignD1Experiment: d1Bandits.assign,
+  recordD1ExperimentReward: d1Bandits.reward,
+}));
+
+async function readAssignment(_db: unknown, params: IAssignmentRequest) {
+  return assignedArm(params.experimentKey, params.contextKey, params.assignmentKey);
+}
+
+async function assign(_db: unknown, params: IAssignmentRequest, armId: number) {
+  const arm = arms.find(row => row.id === armId);
+  if (!arm) return null;
+  const exists = assignedArm(params.experimentKey, params.contextKey, params.assignmentKey);
+  if (!exists) {
+    assignments.push({
+      experiment_key: params.experimentKey,
+      context_key: params.contextKey,
+      arm_id: armId,
+      assignment_key: params.assignmentKey,
+      surface: params.surface,
+    });
+    arm.impressions += 1;
+  }
+  return assignedArm(params.experimentKey, params.contextKey, params.assignmentKey);
+}
+
+async function reward(_db: unknown, params: Record<string, unknown>) {
+  const assignment = assignments.find(
+    row =>
+      row.experiment_key === params.experimentKey &&
+      row.context_key === params.contextKey &&
+      row.assignment_key === params.assignmentKey
+  );
+  if (!assignment) return 'missing_assignment';
   const arm = arms.find(
     row =>
-      row.id === params.p_arm_id &&
-      row.experiment_key === params.p_experiment_key &&
-      row.context_key === params.p_context_key
+      row.id === params.armId &&
+      row.experiment_key === params.experimentKey &&
+      row.context_key === params.contextKey
   );
-  if (!arm || assignment.arm_id !== params.p_arm_id) {
-    return { data: 'invalid_arm', error: null };
-  }
+  if (!arm || assignment.arm_id !== params.armId) return 'invalid_arm';
   const duplicate = rewards.some(
-    reward =>
-      (reward as Record<string, unknown>).purchaseId === params.p_purchase_id &&
-      (reward as Record<string, unknown>).experimentKey === params.p_experiment_key
+    entry =>
+      (entry as Record<string, unknown>).purchaseId === params.purchaseId &&
+      (entry as Record<string, unknown>).experimentKey === params.experimentKey
   );
-  if (duplicate) return { data: 'duplicate', error: null };
-  rewards.push({
-    purchaseId: params.p_purchase_id,
-    experimentKey: params.p_experiment_key,
-  });
-  arm.rewards += Number(params.p_reward_value);
-  arm.revenue_cents += Number(params.p_revenue_cents);
-  return { data: 'recorded', error: null };
+  if (duplicate) return 'duplicate';
+  rewards.push({ purchaseId: params.purchaseId, experimentKey: params.experimentKey });
+  arm.rewards += Number(params.rewardValue);
+  arm.revenue_cents += Number(params.revenueCents);
+  return 'recorded';
 }
-
-class QueryBuilder {
-  private filters: Record<string, unknown> = {};
-  private operation: 'select' | 'insert' | 'update' | null = null;
-  private payload: Record<string, unknown> | null = null;
-
-  constructor(private table: string) {}
-
-  select(): this {
-    this.operation = 'select';
-    return this;
-  }
-
-  eq(key: string, value: unknown): this {
-    this.filters[key] = value;
-    return this;
-  }
-
-  insert(payload: Record<string, unknown>): Promise<{ error: Error | null }> {
-    if (this.table === 'experiment_assignments') {
-      const duplicate = assignments.some(
-        row =>
-          row.experiment_key === payload.experiment_key &&
-          row.context_key === payload.context_key &&
-          row.assignment_key === payload.assignment_key
-      );
-      if (duplicate) return Promise.resolve({ error: new Error('duplicate') });
-      assignments.push(payload as unknown as IAssignmentRow);
-    }
-    if (this.table === 'experiment_rewards') {
-      rewards.push(payload);
-    }
-    return Promise.resolve({ error: null });
-  }
-
-  update(payload: Record<string, unknown>): this {
-    this.operation = 'update';
-    this.payload = payload;
-    return this;
-  }
-
-  maybeSingle(): Promise<{ data: unknown; error: null }> {
-    if (this.table === 'experiment_assignments') {
-      return Promise.resolve({ data: this.filterRows(assignments)[0] ?? null, error: null });
-    }
-    return Promise.resolve({ data: null, error: null });
-  }
-
-  single(): Promise<{ data: unknown; error: Error | null }> {
-    const rows = this.table === 'experiment_arms' ? this.filterRows(arms) : [];
-    return Promise.resolve({ data: rows[0] ?? null, error: rows[0] ? null : new Error('missing') });
-  }
-
-  then(resolve: (value: { data?: unknown; error: Error | null }) => void): void {
-    if (this.operation === 'update' && this.table === 'experiment_arms' && this.payload) {
-      const row = arms.find(arm => arm.id === this.filters.id);
-      if (row) Object.assign(row, this.payload);
-      resolve({ error: null });
-      return;
-    }
-
-    if (this.operation === 'select' && this.table === 'experiment_arms') {
-      resolve({ data: this.filterRows(arms), error: null });
-      return;
-    }
-
-    resolve({ data: [], error: null });
-  }
-
-  private filterRows<T extends Record<string, unknown>>(rows: T[]): T[] {
-    return rows.filter(row =>
-      Object.entries(this.filters).every(([key, value]) => row[key] === value)
-    );
-  }
-}
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: (table: string) => new QueryBuilder(table),
-    rpc: (_name: string, params: Record<string, unknown>) => recordRewardRpc(params),
-  },
-}));
 
 describe('experiment bandit service', () => {
   beforeEach(() => {
+    d1Bandits.read.mockImplementation(readAssignment);
+    d1Bandits.assign.mockImplementation(assign);
+    d1Bandits.reward.mockImplementation(reward);
     arms.splice(0, arms.length);
     assignments.splice(0, assignments.length);
     rewards.splice(0, rewards.length);

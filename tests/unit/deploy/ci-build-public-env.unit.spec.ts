@@ -15,8 +15,6 @@ const DEPLOY_WORKFLOW = '.github/workflows/deploy.yml';
 
 /** Public build-time variables with no usable default. */
 const REQUIRED_AT_BUILD = [
-  'NEXT_PUBLIC_SUPABASE_URL',
-  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
   'NEXT_PUBLIC_BASE_URL',
   'NEXT_PUBLIC_AMPLITUDE_API_KEY',
   'NEXT_PUBLIC_GA_MEASUREMENT_ID',

@@ -1,19 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { rpc: vi.fn() },
+const mocks = vi.hoisted(() => ({
+  claim: vi.fn(),
+  flush: vi.fn(),
+}));
+
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: () => ({
+    authority: { claimFreeCreditGrant: mocks.claim, flush: mocks.flush },
+    env: {},
+  }),
 }));
 
 vi.mock('@shared/config/env', () => ({
   serverEnv: { ENV: 'test' },
 }));
 
+import { getFreeCreditsForTier } from '@/lib/anti-freeloader/region-classifier';
 import {
   claimFreeCreditGrant,
   getFreeCreditGrantIdentity,
 } from '@server/services/free-credit-grant.service';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 function makeRequest(ip = '203.0.113.42', userAgent = 'test browser'): NextRequest {
   return new NextRequest('http://localhost/api/users/setup', {
@@ -32,35 +40,27 @@ describe('free credit grants', () => {
     });
   });
 
-  it('calls the idempotent grant RPC with the region allowance', async () => {
-    const rpc = supabaseAdmin.rpc as ReturnType<typeof vi.fn>;
-    rpc.mockResolvedValue({
-      data: [
-        {
-          granted_credits: 3,
-          existing_grant: false,
-          matched_account_count: 1,
-          new_total_balance: 3,
-        },
-      ],
-      error: null,
+  it('calls the credit authority with the region allowance', async () => {
+    mocks.claim.mockResolvedValue({
+      grantedCredits: 3,
+      existingGrant: false,
+      matchedAccountCount: 1,
+      newTotalBalance: 3,
     });
 
     const result = await claimFreeCreditGrant(
       makeRequest(),
       '00000000-0000-4000-8000-000000000001',
-      5
+      'standard'
     );
 
-    expect(rpc).toHaveBeenCalledWith(
-      'claim_free_credit_grant',
-      expect.objectContaining({
-        p_user_id: '00000000-0000-4000-8000-000000000001',
-        p_requested_credits: 5,
-        p_ip: '203.0.113.42',
-        p_user_agent: 'test browser',
-      })
+    expect(mocks.claim).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000001',
+      '203.0.113.42',
+      'test browser',
+      getFreeCreditsForTier('standard')
     );
+    expect(mocks.flush).toHaveBeenCalledOnce();
     expect(result).toMatchObject({
       grantedCredits: 3,
       existingGrant: false,

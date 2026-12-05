@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { D1WebhookEvents } from '@server/cloudflare/webhook-events.mjs';
 import { WebhookVerificationService } from './services/webhook-verification.service';
-import { IdempotencyService } from './services/idempotency.service';
 import { beginWebhookDelivery } from './services/webhook-cutover.service';
 import { processStripeDelivery } from './services/webhook-delivery.service';
 
@@ -18,15 +17,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     let result;
     try {
-      const database = configuredApplicationDatabase('STRIPE_RECEIPTS_ON_D1');
-      const receipts = database ? new D1WebhookEvents(database) : IdempotencyService;
-      result = await processStripeDelivery(event, Boolean(delivery || database), receipts);
-      if (
-        delivery &&
-        receipts instanceof D1WebhookEvents &&
-        !result.skipped &&
-        !(await receipts.deliveryProof(event.id, event.type))
-      )
+      const receipts = new D1WebhookEvents(configuredApplicationDatabase());
+      result = await processStripeDelivery(event, true, receipts);
+      if (delivery && !result.skipped && !(await receipts.deliveryProof(event.id, event.type)))
         throw new Error('Stripe delivery receipt is still pending');
     } catch (error) {
       await delivery?.('uncertain');

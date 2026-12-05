@@ -3,11 +3,9 @@ import { expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   context: vi.fn(),
-  from: vi.fn(),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.context }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 
 vi.mock('@server/monitoring/logger', () => ({
   createLogger: () => ({ error: vi.fn(), flush: vi.fn(), info: vi.fn(), warn: vi.fn() }),
@@ -27,7 +25,7 @@ it('uses the D1 purchased credit projection for the authenticated account model 
   const batch = vi.fn().mockResolvedValue([{ results: [row] }]);
   const prepare = vi.fn().mockReturnValue({ bind });
   mocks.context.mockReturnValue({
-    env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { batch, prepare } },
+    env: { APP_DB: { batch, prepare } },
   });
   const response = await GET(
     new NextRequest('https://preview.example.test/api/models', {
@@ -39,5 +37,4 @@ it('uses the D1 purchased credit projection for the authenticated account model 
   expect((await response.json()).userTier).not.toBe('free');
   expect(prepare).toHaveBeenCalledWith(expect.stringContaining('credit_balance_projection'));
   expect(bind).toHaveBeenCalledWith('owner');
-  expect(mocks.from).not.toHaveBeenCalled();
 });

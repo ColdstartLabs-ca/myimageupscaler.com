@@ -23,17 +23,11 @@ vi.mock('@shared/config/env', () => ({
   isDevelopment: vi.fn(() => false),
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(() => ({
-      insert: vi.fn(async () => ({ error: null })),
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          single: vi.fn(async () => ({ data: null, error: { code: 'PGRST116' } })),
-        })),
-      })),
-    })),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: () => ({ bind: () => ({}) }),
+    batch: vi.fn(async () => [{ results: [] }]),
+  }),
 }));
 
 vi.mock('@server/services/provider-credit-tracker.service', () => ({

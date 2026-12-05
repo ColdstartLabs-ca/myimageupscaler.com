@@ -5,7 +5,6 @@ import {
   type IAccountDatabase,
 } from '@server/cloudflare/account-database';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
-import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 import { stripe } from '@/server/stripe';
 import { z } from 'zod';
 import { getPlanForPriceId } from '@/shared/config/stripe';
@@ -21,15 +20,11 @@ type SubscriptionWrite = Record<string, string | null>;
 
 // Column names come from the literals below, never from the request.
 async function updateRow(
-  database: IAccountDatabase | undefined,
+  database: IAccountDatabase,
   table: 'subscriptions' | 'profiles',
   id: string,
   values: SubscriptionWrite
 ) {
-  if (!database) {
-    await supabaseAdmin.from(table).update(values).eq('id', id);
-    return;
-  }
   const columns = Object.keys(values);
   await database.batch([
     database
@@ -41,7 +36,7 @@ async function updateRow(
 }
 
 export async function POST(req: NextRequest) {
-  const database = configuredApplicationDatabase('SUBSCRIPTION_MANAGEMENT_ON_D1');
+  const database = configuredApplicationDatabase();
   const { isAdmin, error } = await requireAdmin(req, database);
   if (!isAdmin) return error;
 
@@ -59,25 +54,16 @@ export async function POST(req: NextRequest) {
     const { userId, action, targetPriceId } = validation.data;
 
     // Get user's subscription from DB (if exists)
-    const subscription: { id: string; status: string; price_id: string } | null = database
-      ? (((
-          await database.batch([
-            database
-              .prepare(
-                'SELECT id, status, price_id FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
-              )
-              .bind(userId),
-          ])
-        )[0].results[0] as { id: string; status: string; price_id: string } | undefined) ?? null)
-      : (
-          await supabaseAdmin
-            .from('subscriptions')
-            .select('id, status, price_id')
-            .eq('user_id', userId)
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .single()
-        ).data;
+    const subscription: { id: string; status: string; price_id: string } | null =
+      ((
+        await database.batch([
+          database
+            .prepare(
+              'SELECT id, status, price_id FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
+            )
+            .bind(userId),
+        ])
+      )[0].results[0] as { id: string; status: string; price_id: string } | undefined) ?? null;
 
     if (action === 'cancel') {
       if (!subscription) {
@@ -223,28 +209,19 @@ export async function GET(req: NextRequest) {
 
   try {
     const database = configuredAccountDatabase();
-    let subscription: ({ id: string } & Record<string, unknown>) | null;
-    if (database) {
-      const [result] = await database.batch([
-        database
-          .prepare(
-            'SELECT * FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
-          )
-          .bind(userId),
-      ]);
-      const row = result.results[0] as
-        | ({ id: string; cancel_at_period_end: number } & Record<string, unknown>)
-        | undefined;
-      subscription = row ? { ...row, cancel_at_period_end: row.cancel_at_period_end === 1 } : null;
-    } else {
-      ({ data: subscription } = await supabaseAdmin
-        .from('subscriptions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .single());
-    }
+    const [result] = await database.batch([
+      database
+        .prepare(
+          'SELECT * FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
+        )
+        .bind(userId),
+    ]);
+    const row = result.results[0] as
+      | ({ id: string; cancel_at_period_end: number } & Record<string, unknown>)
+      | undefined;
+    const subscription: ({ id: string } & Record<string, unknown>) | null = row
+      ? { ...row, cancel_at_period_end: row.cancel_at_period_end === 1 }
+      : null;
 
     if (!subscription) {
       return NextResponse.json({

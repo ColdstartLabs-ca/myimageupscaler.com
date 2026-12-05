@@ -89,12 +89,11 @@ async function listActive(db: IAsyncDatabase, userId: unknown, limit: unknown) {
   );
 }
 
-export function cloudflareUpscaleStore():
-  | ((name: string, args: Record<string, unknown>) => Promise<unknown>)
-  | undefined {
-  const bindings = configuredCreditAuthority<IAsyncCreditAuthority>();
-  if (!bindings) return;
-  const { authority, env } = bindings;
+export function cloudflareUpscaleStore(): (
+  name: string,
+  args: Record<string, unknown>
+) => Promise<unknown> {
+  const { authority, env } = configuredCreditAuthority<IAsyncCreditAuthority>();
   const db = env.APP_DB as IAsyncDatabase | undefined;
   if (!db) throw new Error('D1 async upscale binding is unavailable');
 

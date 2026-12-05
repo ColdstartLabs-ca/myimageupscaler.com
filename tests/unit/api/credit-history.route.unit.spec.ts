@@ -5,13 +5,9 @@ const mocks = vi.hoisted(() => ({
   context: vi.fn(),
   batch: vi.fn(),
   prepare: vi.fn(),
-  legacyFrom: vi.fn(),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.context }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.legacyFrom },
-}));
 
 import { GET } from '../../../app/api/credits/history/route';
 
@@ -23,7 +19,7 @@ const request = (query = '', userId?: string) =>
 describe('credit history', () => {
   beforeEach(() => {
     mocks.context.mockReturnValue({
-      env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { batch: mocks.batch, prepare: mocks.prepare } },
+      env: { APP_DB: { batch: mocks.batch, prepare: mocks.prepare } },
     });
     mocks.prepare.mockImplementation((sql: string) => ({
       bind: (...values: unknown[]) => ({ sql, values }),
@@ -33,7 +29,6 @@ describe('credit history', () => {
   it('refuses a request without verified account context before touching the ledger', async () => {
     expect((await GET(request())).status).toBe(401);
     expect(mocks.context).not.toHaveBeenCalled();
-    expect(mocks.legacyFrom).not.toHaveBeenCalled();
   });
 
   it('paginates and counts only the verified owner with stable ordering', async () => {
@@ -61,15 +56,13 @@ describe('credit history', () => {
       },
       { sql: expect.stringMatching(/WHERE user_id = \?/), values: ['owner'] },
     ]);
-    expect(mocks.legacyFrom).not.toHaveBeenCalled();
   });
 
-  it('uses a safe default for malformed pagination and never falls through on a D1 failure', async () => {
+  it('uses a safe default for malformed pagination and fails closed on a D1 failure', async () => {
     mocks.batch.mockRejectedValue(new Error('D1 is unavailable'));
     const response = await GET(request('?limit=abc&offset=-10', 'owner'));
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'Failed to fetch credit history' });
     expect(mocks.batch.mock.calls[0][0][0].values).toEqual(['owner', 50, 0]);
-    expect(mocks.legacyFrom).not.toHaveBeenCalled();
   });
 });

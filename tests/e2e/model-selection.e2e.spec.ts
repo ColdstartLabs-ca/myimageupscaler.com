@@ -1,5 +1,4 @@
 import { test, expect } from '../test-fixtures';
-import { TestContext } from '../helpers';
 import { UpscalerPage } from '../pages/UpscalerPage';
 
 /**
@@ -32,16 +31,7 @@ async function setupApiMocks(page: import('@playwright/test').Page) {
 }
 
 test.describe('E2E: Model Selection UI', () => {
-  let ctx: TestContext;
   let upscalerPage: UpscalerPage;
-
-  test.beforeAll(async () => {
-    ctx = new TestContext();
-  });
-
-  test.afterAll(async () => {
-    await ctx.cleanup();
-  });
 
   test.beforeEach(async ({ page }) => {
     upscalerPage = new UpscalerPage(page);

@@ -11,7 +11,6 @@ import {
   verifyApiAuth,
   addUserContextHeaders,
   handlePageAuth,
-  legacyExchangePending,
 } from '@lib/middleware';
 import { isValidLocale, LOCALE_COOKIE, type Locale } from '@/i18n/config';
 import { ENGLISH_ONLY_CATEGORIES } from '@/lib/seo/localization-config';
@@ -813,17 +812,7 @@ export async function middleware(req: NextRequest): Promise<NextResponse> {
     return trackingParamsCleanup;
   }
 
-  // After cutover an expired legacy session is exchanged here, before any early page response
-  // (rewrite, redirect or pass-through) can skip it. Anonymous requests never reach this.
-  const isPageNavigation =
-    req.method === 'GET' &&
-    !pathname.startsWith('/api/') &&
-    !pathname.startsWith('/_next/') &&
-    !pathname.includes('.');
-  const exchanged =
-    isPageNavigation && legacyExchangePending(req) ? (await handlePageAuth(req)).response : null;
-  const response = await routeRequest(req, pathname);
-  return exchanged ? carrySessionCookies(response, exchanged) : response;
+  return routeRequest(req, pathname);
 }
 
 async function routeRequest(req: NextRequest, pathname: string): Promise<NextResponse> {

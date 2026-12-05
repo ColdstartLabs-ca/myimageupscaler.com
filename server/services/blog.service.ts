@@ -1,4 +1,3 @@
-import { supabaseAdmin } from '../supabase/supabaseAdmin';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import {
   createD1BlogPost,
@@ -10,7 +9,6 @@ import {
   setD1BlogStatus,
   updateD1BlogPost,
 } from '@server/cloudflare/blog-posts';
-import { serverEnv } from '@shared/config/env';
 import { BLOCKED_BLOG_SLUGS } from '@shared/constants/blocked-blog-slugs';
 import type {
   IBlogPost,
@@ -96,40 +94,11 @@ function getStaticDataSlugs(): string[] {
 // =============================================================================
 
 /**
- * Get blog posts from Supabase database
+ * Get blog posts from the D1 database
  */
 async function getPostsFromDatabase(): Promise<IBlogPostMeta[]> {
   try {
-    const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-    if (database) return await readD1PublishedBlogMetadata(database);
-    const { data, error } = await supabaseAdmin
-      .from('blog_posts')
-      .select(
-        'slug, title, description, published_at, created_at, updated_at, author, category, tags, featured_image_url, reading_time'
-      )
-      .eq('status', 'published')
-      .order('published_at', { ascending: false });
-
-    if (error) {
-      if (error.code === 'PGRST205') {
-        return [];
-      }
-      throw error;
-    }
-
-    return (data || []).map(post => ({
-      slug: post.slug,
-      title: post.title,
-      description: post.description,
-      date: post.published_at || post.created_at,
-      // Real edit timestamp for sitemap lastmod and dateModified signals
-      updatedAt: post.updated_at || undefined,
-      author: post.author,
-      category: post.category,
-      tags: post.tags || [],
-      image: post.featured_image_url,
-      readingTime: post.reading_time || '5 min read',
-    }));
+    return await readD1PublishedBlogMetadata(configuredApplicationDatabase());
   } catch (error) {
     console.error('Error fetching posts from database:', error);
     return [];
@@ -141,32 +110,8 @@ async function getPostsFromDatabase(): Promise<IBlogPostMeta[]> {
  */
 async function getPostFromDatabase(slug: string): Promise<IBlogPost | null> {
   try {
-    const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-    if (database) {
-      const post = await readD1BlogPost(database, slug, true);
-      return post ? _addComputedProperties(post) : null;
-    }
-    const { data, error } = await supabaseAdmin
-      .from('blog_posts')
-      .select('*')
-      .eq('slug', slug)
-      .eq('status', 'published')
-      .single();
-
-    if (error) {
-      if (error.code === 'PGRST116' || error.code === 'PGRST205') {
-        return null;
-      }
-      throw error;
-    }
-
-    // Map database fields to frontend-compatible format
-    return {
-      ...data,
-      date: data.published_at || data.created_at,
-      image: data.featured_image_url,
-      readingTime: data.reading_time,
-    } as IBlogPost;
+    const post = await readD1BlogPost(configuredApplicationDatabase(), slug, true);
+    return post ? _addComputedProperties(post) : null;
   } catch (error) {
     console.error('Error fetching post from database:', error);
     return null;
@@ -178,26 +123,7 @@ async function getPostFromDatabase(slug: string): Promise<IBlogPost | null> {
  */
 async function getDatabaseSlugs(): Promise<string[]> {
   try {
-    const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-    if (database) return await readD1PublishedBlogSlugs(database);
-    if (!serverEnv.SUPABASE_SERVICE_ROLE_KEY) {
-      throw new Error(
-        'SUPABASE_SERVICE_ROLE_KEY is required to load the published database blog inventory'
-      );
-    }
-
-    const { data, error } = await supabaseAdmin
-      .from('blog_posts')
-      .select('slug')
-      .eq('status', 'published');
-
-    if (error) {
-      throw new Error(
-        `Supabase published blog inventory query failed (${error.code ?? 'unknown'}): ${error.message ?? 'unknown database error'}`
-      );
-    }
-
-    return (data || []).map(p => p.slug);
+    return await readD1PublishedBlogSlugs(configuredApplicationDatabase());
   } catch (error) {
     throw new Error(
       `Published blog inventory unavailable: could not load published slugs from blog_posts. ${error instanceof Error ? error.message : String(error)}`,
@@ -231,72 +157,11 @@ export function _addComputedProperties<T extends Record<string, unknown>>(
 }
 
 /**
- * Check if a featured image URL is already used by another blog post.
- * Throws if duplicate found (excluding the post being updated via excludeSlug).
- */
-async function assertUniqueFeaturedImage(
-  imageUrl: string | undefined | null,
-  excludeSlug?: string
-): Promise<void> {
-  if (!imageUrl) return;
-
-  let query = supabaseAdmin
-    .from('blog_posts')
-    .select('slug')
-    .eq('featured_image_url', imageUrl)
-    .limit(1);
-
-  if (excludeSlug) {
-    query = query.neq('slug', excludeSlug);
-  }
-
-  const { data } = await query;
-
-  if (data && data.length > 0) {
-    throw new Error(
-      `DUPLICATE_IMAGE: This featured image is already used by post "${data[0].slug}". Each post must have a unique featured image.`
-    );
-  }
-}
-
-/**
  * Create a new blog post
  */
 export async function createBlogPost(input: ICreateBlogPostInput): Promise<IBlogPost> {
   const readingTime = calculateReadingTime(input.content);
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return createD1BlogPost(database, input, readingTime);
-
-  await assertUniqueFeaturedImage(input.featured_image_url);
-
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .insert({
-      slug: input.slug,
-      title: input.title,
-      description: input.description,
-      content: input.content,
-      author: input.author,
-      category: input.category,
-      tags: input.tags,
-      featured_image_url: input.featured_image_url,
-      featured_image_alt: input.featured_image_alt,
-      seo_title: input.seo_title,
-      seo_description: input.seo_description,
-      reading_time: readingTime,
-      status: 'draft',
-    })
-    .select()
-    .single();
-
-  if (error) {
-    if (error.code === '23505') {
-      throw new Error('DUPLICATE_SLUG: A post with this slug already exists');
-    }
-    throw error;
-  }
-
-  return data as IBlogPost;
+  return createD1BlogPost(configuredApplicationDatabase(), input, readingTime);
 }
 
 /**
@@ -310,47 +175,14 @@ export async function updateBlogPost(
     ...input,
     ...(input.content && { reading_time: calculateReadingTime(input.content) }),
   };
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return updateD1BlogPost(database, slug, updateData);
-  await assertUniqueFeaturedImage(input.featured_image_url, slug);
-
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .update(updateData)
-    .eq('slug', slug)
-    .select()
-    .single();
-
-  if (error) {
-    if (error.code === 'PGRST116') {
-      throw new Error('NOT_FOUND: Post not found');
-    }
-    throw error;
-  }
-
-  return data as IBlogPost;
+  return updateD1BlogPost(configuredApplicationDatabase(), slug, updateData);
 }
 
 /**
  * Get a blog post by slug (any status)
  */
 export async function getBlogPostBySlug(slug: string): Promise<IBlogPost | null> {
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return readD1BlogPost(database, slug);
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .select('*')
-    .eq('slug', slug)
-    .single();
-
-  if (error) {
-    if (error.code === 'PGRST116') {
-      return null;
-    }
-    throw error;
-  }
-
-  return data as IBlogPost;
+  return readD1BlogPost(configuredApplicationDatabase(), slug);
 }
 
 /**
@@ -361,71 +193,21 @@ export async function listBlogPosts(query: IListBlogPostsQuery): Promise<{
   total: number;
   hasMore: boolean;
 }> {
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return listD1BlogPosts(database, query);
-  let dbQuery = supabaseAdmin.from('blog_posts').select('*', { count: 'exact' });
-
-  if (query.status) {
-    dbQuery = dbQuery.eq('status', query.status);
-  }
-  if (query.category) {
-    dbQuery = dbQuery.eq('category', query.category);
-  }
-  if (query.tag) {
-    dbQuery = dbQuery.contains('tags', [query.tag]);
-  }
-
-  dbQuery = dbQuery.order(query.sort, { ascending: query.order === 'asc' });
-  dbQuery = dbQuery.range(query.offset, query.offset + query.limit - 1);
-
-  const { data, error, count } = await dbQuery;
-
-  if (error) throw error;
-
-  return {
-    posts: (data || []) as IBlogPost[],
-    total: count || 0,
-    hasMore: (count || 0) > query.offset + query.limit,
-  };
+  return listD1BlogPosts(configuredApplicationDatabase(), query);
 }
 
 /**
  * Delete a blog post by slug
  */
 export async function deleteBlogPost(slug: string): Promise<void> {
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return deleteD1BlogPost(database, slug);
-  const { error } = await supabaseAdmin.from('blog_posts').delete().eq('slug', slug);
-
-  if (error) {
-    throw error;
-  }
+  return deleteD1BlogPost(configuredApplicationDatabase(), slug);
 }
 
 /**
  * Publish a draft blog post
  */
 export async function publishBlogPost(slug: string): Promise<IBlogPost> {
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return setD1BlogStatus(database, slug, 'published');
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .update({
-      status: 'published',
-      published_at: new Date().toISOString(),
-    })
-    .eq('slug', slug)
-    .select()
-    .single();
-
-  if (error) {
-    if (error.code === 'PGRST116') {
-      throw new Error('NOT_FOUND: Post not found');
-    }
-    throw error;
-  }
-
-  return data as IBlogPost;
+  return setD1BlogStatus(configuredApplicationDatabase(), slug, 'published');
 }
 
 /**
@@ -433,26 +215,7 @@ export async function publishBlogPost(slug: string): Promise<IBlogPost> {
  * Note: published_at is preserved for historical tracking
  */
 export async function unpublishBlogPost(slug: string): Promise<IBlogPost> {
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return setD1BlogStatus(database, slug, 'draft');
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .update({
-      status: 'draft',
-      // Note: published_at is intentionally preserved for history tracking
-    })
-    .eq('slug', slug)
-    .select()
-    .single();
-
-  if (error) {
-    if (error.code === 'PGRST116') {
-      throw new Error('NOT_FOUND: Post not found');
-    }
-    throw error;
-  }
-
-  return data as IBlogPost;
+  return setD1BlogStatus(configuredApplicationDatabase(), slug, 'draft');
 }
 
 // =============================================================================
@@ -616,17 +379,5 @@ export async function slugExists(slug: string): Promise<boolean> {
   }
 
   // Check database
-  const database = configuredApplicationDatabase('BLOG_POSTS_ON_D1');
-  if (database) return (await readD1BlogPost(database, slug)) !== null;
-  const { data, error } = await supabaseAdmin
-    .from('blog_posts')
-    .select('slug')
-    .eq('slug', slug)
-    .limit(1)
-    .single();
-
-  if (error?.code === 'PGRST116') return false;
-  if (error) throw error;
-
-  return !!data;
+  return (await readD1BlogPost(configuredApplicationDatabase(), slug)) !== null;
 }

@@ -6,208 +6,6 @@ import type { IAccountDatabase } from '@server/cloudflare/account-database';
  * Used by both webhook handlers and scheduled cron jobs.
  */
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
-import { stripe } from '@server/stripe/config';
-import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
-import { getPlanForPriceId } from '@shared/config/stripe';
-import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
-import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
-import type Stripe from 'stripe';
-import dayjs from 'dayjs';
-
-/**
- * Sync subscription data from Stripe to database
- * Updates both subscriptions and profiles tables
- */
-export async function syncSubscriptionFromStripe(
-  userId: string,
-  subscription: Stripe.Subscription
-): Promise<void> {
-  const rawPriceId = subscription.items.data[0]?.price.id || '';
-  let priceId = rawPriceId;
-  let plan = getPlanForPriceId(rawPriceId);
-
-  if (!plan) {
-    // Fallback: regional/price_data subscriptions have throwaway Stripe-generated price IDs
-    // that won't match the config. Resolve via plan_key metadata (set at checkout time).
-    const planKey = subscription.metadata?.plan_key || '';
-    if (planKey) {
-      const basePriceId = getBasePriceIdByPlanKey(planKey);
-      if (basePriceId) {
-        priceId = basePriceId;
-        plan = getPlanForPriceId(basePriceId);
-      }
-    }
-  }
-
-  if (!plan) {
-    console.error(`Unknown price ID in subscription sync: ${rawPriceId}`);
-    throw new Error(`Unknown price ID: ${rawPriceId}`);
-  }
-
-  let { start: currentPeriodStart, end: currentPeriodEnd } =
-    readStripeSubscriptionPeriod(subscription);
-  const canceledAt = subscription.canceled_at;
-
-  if (!currentPeriodStart || !currentPeriodEnd) {
-    console.warn('Period timestamps missing in sync helper, fetching fresh subscription data...', {
-      subscriptionId: subscription.id,
-      userId,
-    });
-    const freshSubscription = await stripe.subscriptions.retrieve(subscription.id);
-    ({ start: currentPeriodStart, end: currentPeriodEnd } =
-      readStripeSubscriptionPeriod(freshSubscription));
-  }
-
-  // Validate required timestamp fields
-  if (!currentPeriodStart || !currentPeriodEnd) {
-    console.error('Missing required period timestamps in subscription:', {
-      id: subscription.id,
-      current_period_start: currentPeriodStart,
-      current_period_end: currentPeriodEnd,
-    });
-    throw new Error('Missing required period timestamps');
-  }
-
-  // Validate that timestamps are valid numbers
-  if (isNaN(currentPeriodStart) || isNaN(currentPeriodEnd)) {
-    console.error('Invalid timestamp values in subscription:', {
-      id: subscription.id,
-      current_period_start: currentPeriodStart,
-      current_period_end: currentPeriodEnd,
-    });
-    throw new Error('Invalid timestamp values');
-  }
-
-  // Convert Unix timestamps to ISO strings
-  const currentPeriodStartISO = dayjs.unix(currentPeriodStart).toISOString();
-  const currentPeriodEndISO = dayjs.unix(currentPeriodEnd).toISOString();
-  const canceledAtISO = canceledAt ? dayjs.unix(canceledAt).toISOString() : null;
-
-  // Upsert subscription data
-  const { error: subError } = await supabaseAdmin.from('subscriptions').upsert({
-    id: subscription.id,
-    user_id: userId,
-    status: subscription.status,
-    price_id: priceId,
-    current_period_start: currentPeriodStartISO,
-    current_period_end: currentPeriodEndISO,
-    cancel_at_period_end: subscription.cancel_at_period_end,
-    canceled_at: canceledAtISO,
-  });
-
-  if (subError) {
-    console.error('Error upserting subscription:', subError);
-    throw subError;
-  }
-
-  // Update profile subscription status
-  // IMPORTANT: Use plan.key (e.g., 'pro') not plan.name (e.g., 'Professional')
-  // This ensures getBatchLimit() can correctly look up the plan configuration
-  const { error: profileError } = await supabaseAdmin
-    .from('profiles')
-    .update({
-      subscription_status: subscription.status,
-      subscription_tier: plan.key,
-    })
-    .eq('id', userId);
-
-  if (profileError) {
-    console.error('Error updating profile subscription status:', profileError);
-    throw profileError;
-  }
-
-  console.log(`Synced subscription for user ${userId}: ${plan.name} (${subscription.status})`);
-}
-
-/**
- * Mark subscription as canceled in database
- * Used when subscription is deleted or not found in Stripe
- */
-export async function markSubscriptionCanceled(
-  userId: string,
-  subscriptionId: string
-): Promise<void> {
-  // Update subscription status
-  const { error: subError } = await supabaseAdmin
-    .from('subscriptions')
-    .update({
-      status: 'canceled',
-      canceled_at: dayjs().toISOString(),
-    })
-    .eq('id', subscriptionId);
-
-  if (subError) {
-    console.error('Error updating canceled subscription:', subError);
-    throw subError;
-  }
-
-  // Update profile
-  const { error: profileError } = await supabaseAdmin
-    .from('profiles')
-    .update({
-      subscription_status: 'canceled',
-      subscription_tier: null,
-    })
-    .eq('id', userId);
-
-  if (profileError) {
-    console.error('Error updating profile subscription status:', profileError);
-    throw profileError;
-  }
-
-  console.log(`Marked subscription ${subscriptionId} as canceled for user ${userId}`);
-}
-
-/**
- * Update subscription period from Stripe data
- * Used when period end has been extended (late webhook scenario)
- */
-export async function updateSubscriptionPeriod(
-  subscriptionId: string,
-  subscription: Stripe.Subscription
-): Promise<void> {
-  const { start: currentPeriodStart, end: currentPeriodEnd } =
-    readStripeSubscriptionPeriod(subscription);
-  if (!currentPeriodStart || !currentPeriodEnd) {
-    throw new Error('Missing required period timestamps');
-  }
-
-  const currentPeriodStartISO = dayjs.unix(currentPeriodStart).toISOString();
-  const currentPeriodEndISO = dayjs.unix(currentPeriodEnd).toISOString();
-
-  const { error } = await supabaseAdmin
-    .from('subscriptions')
-    .update({
-      current_period_start: currentPeriodStartISO,
-      current_period_end: currentPeriodEndISO,
-      status: subscription.status,
-    })
-    .eq('id', subscriptionId);
-
-  if (error) {
-    console.error('Error updating subscription period:', error);
-    throw error;
-  }
-
-  console.log(
-    `Updated subscription ${subscriptionId} period to ${currentPeriodEndISO} (status: ${subscription.status})`
-  );
-}
-
-/**
- * Get user ID from Stripe customer ID
- */
-export async function getUserIdFromCustomerId(customerId: string): Promise<string | null> {
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('id')
-    .eq('stripe_customer_id', customerId)
-    .single();
-
-  return profile?.id || null;
-}
-
 /**
  * Check if error is a Stripe "Not Found" error
  */
@@ -229,20 +27,6 @@ export function isStripeNotFoundError(error: unknown): boolean {
 }
 
 /**
- * Process a Stripe webhook event
- * Re-usable function for both webhook endpoint and recovery cron
- */
-export async function processStripeEvent(event: Stripe.Event): Promise<void> {
-  console.log(`Processing Stripe event: ${event.type} (${event.id})`);
-
-  const result = await processStripeWebhookEvent(event);
-
-  if (!result.handled) {
-    console.log(`Unhandled event type in sync service: ${event.type}`);
-  }
-}
-
-/**
  * Create a new sync run record
  */
 export async function createSyncRun(
@@ -251,27 +35,13 @@ export async function createSyncRun(
     | 'webhook_recovery'
     | 'full_reconciliation'
     | 'three_kings_sitemap_refresh',
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<string> {
-  if (database) {
-    const id = crypto.randomUUID();
-    await database.batch([
-      database.prepare('INSERT INTO sync_runs (id, job_type) VALUES (?, ?)').bind(id, jobType),
-    ]);
-    return id;
-  }
-  const { data, error } = await supabaseAdmin
-    .from('sync_runs')
-    .insert({ job_type: jobType })
-    .select('id')
-    .single();
-
-  if (error) {
-    console.error('Error creating sync run:', error);
-    throw error;
-  }
-
-  return data.id;
+  const id = crypto.randomUUID();
+  await database.batch([
+    database.prepare('INSERT INTO sync_runs (id, job_type) VALUES (?, ?)').bind(id, jobType),
+  ]);
+  return id;
 }
 
 /**
@@ -287,46 +57,26 @@ export async function completeSyncRun(
     errorMessage?: string;
     metadata?: Record<string, unknown>;
   },
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<void> {
-  if (database) {
-    await database.batch([
-      database
-        .prepare(
-          `UPDATE sync_runs SET status = ?, completed_at = ?, records_processed = ?,
+  await database.batch([
+    database
+      .prepare(
+        `UPDATE sync_runs SET status = ?, completed_at = ?, records_processed = ?,
          records_fixed = ?, discrepancies_found = ?, error_message = ?, metadata = ?
          WHERE id = ? AND status = 'running'`
-        )
-        .bind(
-          results.status,
-          new Date().toISOString(),
-          results.recordsProcessed ?? 0,
-          results.recordsFixed ?? 0,
-          results.discrepanciesFound ?? 0,
-          results.errorMessage ?? null,
-          results.metadata ? JSON.stringify(results.metadata) : null,
-          syncRunId
-        ),
-    ]);
-    return;
-  }
-  const { error } = await supabaseAdmin
-    .from('sync_runs')
-    .update({
-      status: results.status,
-      completed_at: new Date().toISOString(),
-      records_processed: results.recordsProcessed || 0,
-      records_fixed: results.recordsFixed || 0,
-      discrepancies_found: results.discrepanciesFound || 0,
-      error_message: results.errorMessage,
-      metadata: results.metadata,
-    })
-    .eq('id', syncRunId);
-
-  if (error) {
-    console.error('Error completing sync run:', error);
-    throw error;
-  }
+      )
+      .bind(
+        results.status,
+        new Date().toISOString(),
+        results.recordsProcessed ?? 0,
+        results.recordsFixed ?? 0,
+        results.discrepanciesFound ?? 0,
+        results.errorMessage ?? null,
+        results.metadata ? JSON.stringify(results.metadata) : null,
+        syncRunId
+      ),
+  ]);
 }
 
 /**

@@ -18,19 +18,13 @@ import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const h = vi.hoisted(() => ({
-  supabaseFrom: vi.fn(),
+  batch: vi.fn(),
   cloudflare: vi.fn(),
-  storageFrom: vi.fn(),
-  createSignedUrl: vi.fn(),
   presignGet: vi.fn(),
   buildSavedKey: vi.fn((storagePath: string) => `saved/${storagePath}`),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: h.cloudflare }));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: h.supabaseFrom, storage: { from: h.storageFrom } },
-}));
 
 vi.mock('@server/services/r2-storage.service', () => ({
   presignGet: h.presignGet,
@@ -68,32 +62,15 @@ function ctx(id = VALID_ID) {
   return { params: Promise.resolve({ id }) };
 }
 
-function savedImagesChain(row: unknown) {
-  return {
-    select: vi.fn().mockReturnValue({
-      eq: vi.fn().mockReturnValue({
-        maybeSingle: vi.fn().mockResolvedValue({ data: row, error: null }),
-        single: vi.fn().mockResolvedValue({ data: row, error: null }),
-      }),
-    }),
-  };
-}
-
-function registryChain(rows: unknown[] = [], error: unknown = null) {
-  const builder: Record<string, unknown> = {};
-  builder.select = vi.fn(() => builder);
-  builder.eq = vi.fn(() => builder);
-  builder.in = vi.fn(() => builder);
-  builder.then = (resolve: (value: unknown) => unknown) =>
-    Promise.resolve({ data: error ? null : rows, error }).then(resolve);
-  return { select: vi.fn(() => builder) };
-}
-
-function setSupabase(row: unknown, registryRows: unknown[] = [], registryError: unknown = null) {
-  h.supabaseFrom.mockImplementation((table: string) => {
-    if (table === 'saved_images') return savedImagesChain(row);
-    if (table === 'gallery_expiry_backups') return registryChain(registryRows, registryError);
-    throw new Error(`unexpected table: ${table}`);
+function setD1(row: unknown, registryRows: unknown[] = [], registryError: unknown = null) {
+  h.batch.mockImplementation(async (statements: { sql: string }[]) => {
+    const [{ sql }] = statements;
+    if (sql.includes('FROM saved_images')) return [{ results: row ? [row] : [] }];
+    if (sql.includes('FROM gallery_expiry_backups')) {
+      if (registryError) throw new Error('registry down');
+      return [{ results: registryRows }];
+    }
+    throw new Error(`unexpected query: ${sql}`);
   });
 }
 
@@ -107,14 +84,16 @@ function imageResponse(contentType = 'image/webp', bytes = [1, 2, 3]) {
 describe('GET /api/gallery/thumb/[id]', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    h.cloudflare.mockReturnValue(undefined);
-    setSupabase(null);
-    h.presignGet.mockResolvedValue(SIGNED_URL);
-    h.createSignedUrl.mockResolvedValue({
-      data: { signedUrl: 'https://supabase.example/signed-thumb' },
-      error: null,
+    h.cloudflare.mockReturnValue({
+      env: {
+        APP_DB: {
+          prepare: (sql: string) => ({ bind: (...values: unknown[]) => ({ sql, values }) }),
+          batch: h.batch,
+        },
+      },
     });
-    h.storageFrom.mockReturnValue({ createSignedUrl: h.createSignedUrl });
+    setD1(null);
+    h.presignGet.mockResolvedValue(SIGNED_URL);
     fetchMock.mockResolvedValue(imageResponse());
   });
 
@@ -135,7 +114,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('returns 404 when the image row does not exist', async () => {
-    setSupabase(null);
+    setD1(null);
     const res = await GET(request('user-1'), ctx());
     expect(res.status).toBe(404);
     expect(h.presignGet).not.toHaveBeenCalled();
@@ -143,7 +122,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('returns 403 for another owner before signing or fetching', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'someone-else',
       storage_path: STORAGE_PATH,
@@ -156,7 +135,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('presigns the saved key and proxies the transformed image', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -188,7 +167,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   test.each([false, true])(
     'uses workerd-supported manual redirects with fallback=%s',
     async fallback => {
-      setSupabase({
+      setD1({
         id: VALID_ID,
         user_id: 'user-1',
         storage_path: STORAGE_PATH,
@@ -211,7 +190,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   );
 
   test('rejects redirect responses without fetching their Location', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -236,7 +215,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('falls back to a plain fetch when the transform is not OK', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -256,7 +235,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('falls back when the transform fetch throws', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -271,7 +250,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('returns 502 when the fallback fetch fails', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -285,7 +264,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('returns 502 when the upstream payload is not an image', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -300,7 +279,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
   });
 
   test('never returns the presigned URL to the client', async () => {
-    setSupabase({
+    setD1({
       id: VALID_ID,
       user_id: 'user-1',
       storage_path: STORAGE_PATH,
@@ -317,18 +296,15 @@ describe('GET /api/gallery/thumb/[id]', () => {
 
   test('serves a deleting image from its immutable archive key', async () => {
     const sha = 'a'.repeat(64);
-    setSupabase(
-      { id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH, storage_backend: 'r2' },
-      [
-        {
-          image_id: VALID_ID,
-          user_id: 'user-1',
-          storage_path: STORAGE_PATH,
-          sha256: sha,
-          archive_key: `archive/gallery/${VALID_ID}/${sha}`,
-        },
-      ]
-    );
+    setD1({ id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH, storage_backend: 'r2' }, [
+      {
+        image_id: VALID_ID,
+        user_id: 'user-1',
+        storage_path: STORAGE_PATH,
+        sha256: sha,
+        archive_key: `archive/gallery/${VALID_ID}/${sha}`,
+      },
+    ]);
 
     const res = await GET(request('user-1'), ctx());
 
@@ -340,39 +316,21 @@ describe('GET /api/gallery/thumb/[id]', () => {
     expect(res.status).toBe(200);
   });
 
-  test('loads the owned image and its archive proof from D1 when selected', async () => {
+  test('binds the archive proof lookup to the caller and the owned image id', async () => {
     const sha = 'a'.repeat(64);
     const archiveKey = `archive/gallery/${VALID_ID}/${sha}`;
-    const batch = vi
-      .fn()
-      .mockResolvedValueOnce([
-        {
-          results: [
-            { id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH, storage_backend: 'r2' },
-          ],
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          results: [
-            {
-              image_id: VALID_ID,
-              user_id: 'user-1',
-              storage_path: STORAGE_PATH,
-              sha256: sha,
-              archive_key: archiveKey,
-            },
-          ],
-        },
-      ]);
-    const prepare = vi.fn((sql: string) => ({
-      bind: (...values: unknown[]) => ({ sql, values }),
-    }));
-    h.cloudflare.mockReturnValue({ env: { GALLERY_READS_ON_D1: '1', APP_DB: { batch, prepare } } });
+    setD1({ id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH, storage_backend: 'r2' }, [
+      {
+        image_id: VALID_ID,
+        user_id: 'user-1',
+        storage_path: STORAGE_PATH,
+        sha256: sha,
+        archive_key: archiveKey,
+      },
+    ]);
     const response = await GET(request('user-1'), ctx());
     expect(response.status).toBe(200);
-    expect(h.supabaseFrom).not.toHaveBeenCalled();
-    expect(batch.mock.calls[1]?.[0][0]).toEqual({
+    expect(h.batch.mock.calls[1]?.[0][0]).toEqual({
       sql: expect.stringMatching(/WHERE user_id = \?/),
       values: ['user-1', JSON.stringify([VALID_ID])],
     });
@@ -381,7 +339,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
 
   test('checks ownership before any archive lookup or signing', async () => {
     const sha = 'a'.repeat(64);
-    setSupabase(
+    setD1(
       { id: VALID_ID, user_id: 'someone-else', storage_path: STORAGE_PATH, storage_backend: 'r2' },
       [
         {
@@ -397,13 +355,13 @@ describe('GET /api/gallery/thumb/[id]', () => {
     const res = await GET(request('user-1'), ctx());
 
     expect(res.status).toBe(403);
-    expect(h.supabaseFrom).not.toHaveBeenCalledWith('gallery_expiry_backups');
+    expect(h.batch).toHaveBeenCalledTimes(1);
     expect(h.presignGet).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   test('fails closed when the expiry registry lookup errors', async () => {
-    setSupabase(
+    setD1(
       { id: VALID_ID, user_id: 'user-1', storage_path: STORAGE_PATH, storage_backend: 'r2' },
       [],
       {
@@ -418,10 +376,10 @@ describe('GET /api/gallery/thumb/[id]', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test.each(['supabase', 'gcs', undefined])(
+  test.each(['gcs', undefined])(
     'returns 502 for an unsupported backend without signing or fetching (%s)',
     async backend => {
-      setSupabase({
+      setD1({
         id: VALID_ID,
         user_id: 'user-1',
         storage_path: STORAGE_PATH,
@@ -432,8 +390,7 @@ describe('GET /api/gallery/thumb/[id]', () => {
 
       expect(res.status).toBe(502);
       expect(res.headers.get('cache-control')).toBe('private, no-store');
-      expect(h.supabaseFrom).not.toHaveBeenCalledWith('gallery_expiry_backups');
-      expect(h.storageFrom).not.toHaveBeenCalled();
+      expect(h.batch).toHaveBeenCalledTimes(1);
       expect(h.presignGet).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     }

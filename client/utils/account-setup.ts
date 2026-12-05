@@ -1,4 +1,4 @@
-import { markSignupConversion, openSignupFence } from '@client/analytics/signup-conversion';
+import { markSignupConversion } from '@client/analytics/signup-conversion';
 
 export interface IAccountSetupResult {
   success: boolean;
@@ -92,13 +92,11 @@ function getAccountSetupAttribution(): IAccountSetupAttribution {
 }
 
 export async function completeAccountSetup(
-  accessToken: string | undefined,
   fetchImpl: typeof fetch = fetch,
   sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))
 ): Promise<IAccountSetupResult> {
   let lastError: Error | undefined;
   let lastPending: IAccountSetupResult | undefined;
-  const signupFence = openSignupFence(!accessToken);
 
   for (let attempt = 1; attempt <= MAX_SETUP_ATTEMPTS; attempt += 1) {
     try {
@@ -106,7 +104,6 @@ export async function completeAccountSetup(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
         },
         body: JSON.stringify({ attribution: getAccountSetupAttribution() }),
       });
@@ -126,7 +123,7 @@ export async function completeAccountSetup(
 
       if (result.setupStatus === 'complete') {
         if (result.accountCreated === true && result.signupUserId) {
-          await markSignupConversion(result.signupMethod, result.signupUserId, signupFence);
+          await markSignupConversion(result.signupMethod, result.signupUserId);
         }
         return { success: result.success === true, setupStatus: 'complete' };
       }

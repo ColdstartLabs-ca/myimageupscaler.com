@@ -4,8 +4,7 @@ import { useState, useEffect } from 'react';
 import { useTranslations } from 'next-intl';
 import { Trash2, CheckCircle } from 'lucide-react';
 import { ModalHeader } from '@client/components/stripe/ModalHeader';
-import { useAuthStore } from '@client/store/auth';
-import { createClient } from '@shared/utils/supabase/client';
+import { useUserStore } from '@client/store/userStore';
 import { analytics } from '@client/analytics/analyticsClient';
 
 interface IDeleteAccountModalProps {
@@ -20,7 +19,7 @@ export function DeleteAccountModal({
   userEmail,
 }: IDeleteAccountModalProps): JSX.Element | null {
   const t = useTranslations('dashboard.deleteAccount');
-  const signOut = useAuthStore(state => state.signOut);
+  const signOut = useUserStore(state => state.signOut);
   const [emailInput, setEmailInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,15 +62,7 @@ export function DeleteAccountModal({
     });
 
     try {
-      const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      const res = await fetch('/api/account/delete', {
-        method: 'POST',
-        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {},
-      });
+      const res = await fetch('/api/account/delete', { method: 'POST' });
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -87,8 +78,7 @@ export function DeleteAccountModal({
       });
       setTimeout(async () => {
         await signOut().catch(() => {});
-        // signOut fires SIGNED_OUT → userStore redirects via window.location.href = '/'
-        // Fallback in case the event doesn't fire:
+        // signOut redirects to '/'. Fallback in case it does not:
         window.location.href = '/';
       }, 2000);
     } catch {

@@ -1,4 +1,3 @@
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAdmin } from '@/server/middleware/requireAdmin';
@@ -17,8 +16,7 @@ const importRequestSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
-  const database = configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1');
-  const { isAdmin, error } = await requireAdmin(req, database);
+  const { isAdmin, error } = await requireAdmin(req);
   if (!isAdmin) return error;
 
   const parsed = importRequestSchema.safeParse(await req.json().catch(() => ({})));

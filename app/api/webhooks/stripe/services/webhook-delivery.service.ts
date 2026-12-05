@@ -4,12 +4,11 @@ import {
   extractPreviousPriceId,
   processStripeWebhookEvent,
 } from '@server/services/stripe-webhook-event-processor';
-import type { IdempotencyService } from './idempotency.service';
 
 export async function processStripeDelivery(
   event: Stripe.Event,
   requireDurableReceipt: boolean,
-  receipts: typeof IdempotencyService | D1WebhookEvents
+  receipts: D1WebhookEvents
 ) {
   // 2. Idempotency check - prevent duplicate processing
   let idempotencyResult = null;

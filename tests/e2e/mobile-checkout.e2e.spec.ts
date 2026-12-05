@@ -34,20 +34,6 @@ async function setupFreeUserMocks(page: import('@playwright/test').Page) {
     sessionStorage.removeItem('upgrade_prompt_shown_mobile_preview');
   `);
 
-  // Mock Supabase auth session
-  await page.route('**/auth/v1/session', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        session: {
-          access_token: 'fake-test-token',
-          user: { id: 'test-user-id', email: 'test@example.com' },
-        },
-      }),
-    });
-  });
-
   // Mock user data endpoint — free user (no subscription)
   await page.route('**/api/me', async route => {
     await route.fulfill({

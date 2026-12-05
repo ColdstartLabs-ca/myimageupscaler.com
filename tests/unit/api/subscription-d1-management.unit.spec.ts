@@ -8,16 +8,6 @@ import { STRIPE_PRICES } from '@shared/config/stripe';
 
 vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase: vi.fn() }));
 vi.mock('@/lib/middleware/auth', () => ({ verifyApiAuth: vi.fn() }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: new Proxy(
-    {},
-    {
-      get: () => {
-        throw new Error('Legacy account access in D1 path');
-      },
-    }
-  ),
-}));
 
 const userId = '68333333-3333-4333-8333-333333333333';
 const date = '2026-12-10T00:00:00.000Z';

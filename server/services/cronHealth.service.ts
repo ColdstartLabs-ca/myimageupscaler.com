@@ -1,5 +1,4 @@
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 // Jobs whose freshness the health path checks. The key is the durable
 // cron_job_health.job_key value (PRD-SQR-03 AC-1). The obsolete upscale input
@@ -44,32 +43,19 @@ export async function recordCronJobSuccess(
   jobKey: CronJobKey,
   counts: Record<string, number>
 ): Promise<string> {
-  const db = configuredApplicationDatabase('APP_HEALTH_ON_D1');
-  if (db) {
-    const [write] = await db.batch([
-      db
-        .prepare(
-          `INSERT INTO cron_job_health (job_key, last_success_at, counts, updated_at)
+  const db = configuredApplicationDatabase();
+  const [write] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO cron_job_health (job_key, last_success_at, counts, updated_at)
            VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
            ON CONFLICT(job_key) DO UPDATE SET last_success_at = excluded.last_success_at,
              counts = excluded.counts, updated_at = excluded.updated_at
            RETURNING last_success_at`
-        )
-        .bind(jobKey, JSON.stringify(counts)),
-    ]);
-    return (write.results[0] as { last_success_at: string }).last_success_at;
-  }
-  const { data, error } = await supabaseAdmin.rpc('record_cron_job_success', {
-    p_job_key: jobKey,
-    p_counts: counts,
-  });
-
-  if (error || typeof data !== 'string') {
-    throw new Error(
-      `Failed to record cron job success for ${jobKey}: ${error?.message ?? 'no timestamp returned'}`
-    );
-  }
-  return data;
+      )
+      .bind(jobKey, JSON.stringify(counts)),
+  ]);
+  return (write.results[0] as { last_success_at: string }).last_success_at;
 }
 
 /**
@@ -81,25 +67,20 @@ export async function getCronJobHealth(
   expectedKeys: readonly CronJobKey[] = EXPECTED_CRON_JOB_KEYS,
   maxAgeMinutesByJob: Partial<Record<CronJobKey, number>> = CRON_JOB_STALENESS_MINUTES
 ): Promise<ICronJobHealth[]> {
-  const db = configuredApplicationDatabase('APP_HEALTH_ON_D1');
-  const { data, error } = db
-    ? {
-        data: (
-          await db.batch([db.prepare('SELECT job_key,last_success_at,counts FROM cron_job_health')])
-        )[0].results as { job_key: string; last_success_at: string; counts: string }[],
-        error: null,
-      }
-    : await supabaseAdmin.from('cron_job_health').select('job_key,last_success_at,counts');
-
-  if (error) {
-    throw new Error(`Failed to read cron job health: ${error.message}`);
-  }
+  const db = configuredApplicationDatabase();
+  const [read] = await db.batch([
+    db.prepare('SELECT job_key,last_success_at,counts FROM cron_job_health'),
+  ]);
 
   const rows = new Map<string, { lastSuccessAt: string; counts: Record<string, unknown> }>();
-  for (const row of data ?? []) {
-    rows.set(row.job_key as string, {
-      lastSuccessAt: row.last_success_at as string,
-      counts: (db ? JSON.parse(row.counts) : (row.counts ?? {})) as Record<string, unknown>,
+  for (const row of read.results as {
+    job_key: string;
+    last_success_at: string;
+    counts: string;
+  }[]) {
+    rows.set(row.job_key, {
+      lastSuccessAt: row.last_success_at,
+      counts: JSON.parse(row.counts) as Record<string, unknown>,
     });
   }
 

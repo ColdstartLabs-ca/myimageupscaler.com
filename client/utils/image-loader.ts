@@ -5,7 +5,6 @@ import { clientEnv } from '@shared/config/env';
 const SITE_ORIGIN = 'https://myimageupscaler.com';
 const SITE_HOSTNAMES = new Set(['myimageupscaler.com', 'www.myimageupscaler.com']);
 const R2_PUBLIC_HOSTNAME = 'assets.myimageupscaler.com';
-const SUPABASE_PUBLIC_OBJECT_PREFIX = '/storage/v1/object/public/';
 
 function isUnsplashHost(hostname: string): boolean {
   return hostname === 'images.unsplash.com' || hostname.endsWith('.unsplash.com');
@@ -13,12 +12,6 @@ function isUnsplashHost(hostname: string): boolean {
 
 function isR2PublicAsset(hostname: string): boolean {
   return hostname === R2_PUBLIC_HOSTNAME;
-}
-
-function isSupabasePublicObject(url: URL): boolean {
-  return (
-    url.hostname.endsWith('.supabase.co') && url.pathname.startsWith(SUPABASE_PUBLIC_OBJECT_PREFIX)
-  );
 }
 
 function hasImageResizing(): boolean {
@@ -74,20 +67,6 @@ export default function imageLoader({ src, width, quality }: ImageLoaderProps): 
     url.searchParams.set('w', String(width));
     url.searchParams.set('q', String(requestedQuality));
     url.searchParams.set('fm', 'avif');
-    return url.toString();
-  }
-
-  if (isSupabasePublicObject(url)) {
-    url.pathname = url.pathname.replace(
-      SUPABASE_PUBLIC_OBJECT_PREFIX,
-      '/storage/v1/render/image/public/'
-    );
-    url.searchParams.delete('width');
-    url.searchParams.delete('quality');
-    url.searchParams.delete('format');
-    url.searchParams.set('width', String(width));
-    url.searchParams.set('quality', String(requestedQuality));
-    url.searchParams.set('format', 'avif');
     return url.toString();
   }
 

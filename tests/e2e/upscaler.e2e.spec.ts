@@ -55,34 +55,6 @@ async function setupAuthAndApiMocks(
     })
   );
 
-  // Mock Supabase auth endpoints and any auth-related calls
-  await page.route('**/auth/v1/session', async route => {
-    console.log('🔐 AUTH MOCK: Session endpoint called');
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        session: {
-          access_token: 'fake-test-token',
-          user: { id: 'test-user-id', email: 'test@example.com' },
-        },
-      }),
-    });
-  });
-
-  await page.route('**/auth/v1/user**', async route => {
-    console.log('🔐 AUTH MOCK: User endpoint called');
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        id: 'test-user-id',
-        email: 'test@example.com',
-        aud: 'authenticated',
-      }),
-    });
-  });
-
   // Mock the current account endpoint with credits
   await page.route('**/api/me', async route => {
     console.log('🔐 AUTH MOCK: /api/me called');
@@ -101,21 +73,6 @@ async function setupAuthAndApiMocks(
           subscription_tier: subscriptionTier,
         },
         subscription,
-      }),
-    });
-  });
-
-  // Mock any other auth endpoints that might be called
-  await page.route('**/auth/v1/**', async route => {
-    console.log('🔐 AUTH MOCK: Generic auth endpoint called:', route.request().url());
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        session: {
-          access_token: 'fake-test-token',
-          user: { id: 'test-user-id', email: 'test@example.com' },
-        },
       }),
     });
   });

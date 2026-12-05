@@ -1,7 +1,7 @@
 import { test, expect } from '../test-fixtures';
 import { BillingPage } from '../pages/BillingPage';
 import { BasePage } from '../pages/BasePage';
-import { setupAuthenticatedStateWithSupabase, type ITestUserData } from '../helpers/auth-helpers';
+import { setupAuthenticatedStateWithMocks, type ITestUserData } from '../helpers/auth-helpers';
 
 /**
  * Subscription Upgrade Proof E2E Tests
@@ -155,7 +155,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
   test.describe('Billing Page After Upgrade', () => {
     test('Billing page reflects new tier after upgrade from Hobby to Pro', async ({ page }) => {
       // Start with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -196,7 +196,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
           price_id: 'price_business_monthly',
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, businessUser);
+      await setupAuthenticatedStateWithMocks(page, businessUser);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -233,7 +233,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
           price_id: 'price_pro_monthly',
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, userWithCredits);
+      await setupAuthenticatedStateWithMocks(page, userWithCredits);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -253,7 +253,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
   test.describe('Dashboard After Upgrade', () => {
     test('Dashboard shows updated tier without stale cache after upgrade', async ({ page }) => {
       // Set up with Pro subscription directly (simulating post-upgrade state)
-      await setupAuthenticatedStateWithSupabase(page, createProSubscriber());
+      await setupAuthenticatedStateWithMocks(page, createProSubscriber());
 
       // Navigate to dashboard
       const dashboardPage = new BasePage(page);
@@ -269,7 +269,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
 
     test('Dashboard header reflects subscription status immediately', async ({ page }) => {
       // Set up with Pro subscription
-      await setupAuthenticatedStateWithSupabase(page, createProSubscriber());
+      await setupAuthenticatedStateWithMocks(page, createProSubscriber());
 
       // Navigate to dashboard
       const dashboardPage = new BasePage(page);
@@ -287,7 +287,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
   test.describe('Upgrade Flow Edge Cases', () => {
     test('Billing page handles concurrent upgrade requests gracefully', async ({ page }) => {
       // Set up with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -321,7 +321,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
           scheduled_change_date: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, userWithScheduledDowngrade);
+      await setupAuthenticatedStateWithMocks(page, userWithScheduledDowngrade);
 
       // Initialize billing page
       billingPage = new BillingPage(page);

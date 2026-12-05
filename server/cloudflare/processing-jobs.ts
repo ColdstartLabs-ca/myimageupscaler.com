@@ -1,5 +1,4 @@
 import { configuredApplicationDatabase } from './account-database';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 interface IProcessingJobWrite {
   user_id: string;
@@ -20,12 +19,7 @@ interface IProcessingJobWrite {
 }
 
 export async function writeProcessingJob(row: IProcessingJobWrite): Promise<void> {
-  const db = configuredApplicationDatabase('PROCESSING_JOBS_ON_D1');
-  if (!db) {
-    const { error } = await supabaseAdmin.from('processing_jobs').insert(row);
-    if (error) throw new Error(error.message, { cause: error });
-    return;
-  }
+  const db = configuredApplicationDatabase();
   const now = new Date().toISOString().replace('Z', '000Z');
   await db.batch([
     db
@@ -61,9 +55,8 @@ export async function writeProcessingJob(row: IProcessingJobWrite): Promise<void
 
 export async function readLatestConfiguredProcessingJobs(
   userIds: string[]
-): Promise<Record<string, unknown>[] | undefined> {
-  const db = configuredApplicationDatabase('PROCESSING_JOBS_ON_D1');
-  if (!db) return;
+): Promise<Record<string, unknown>[]> {
+  const db = configuredApplicationDatabase();
   const [jobs] = await db.batch([
     db
       .prepare(

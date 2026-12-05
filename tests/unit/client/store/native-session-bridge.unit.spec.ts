@@ -1,83 +1,42 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clientEnv } from '@shared/config/env';
-import { bridgeBrowserSession, signOutOfBrowserSession } from '@client/utils/native-session-bridge';
+import {
+  hasNativeSessionHint,
+  revokeBrowserNativeSession,
+  setNativeSessionHint,
+} from '@client/utils/native-session-bridge';
 
-const fetchMock = vi.fn<typeof fetch>();
+const NATIVE_HINT_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_native_session`;
 
-beforeEach(() => {
-  vi.stubGlobal('fetch', fetchMock);
-  clientEnv.ENABLE_NATIVE_SESSION_BRIDGE = 'true';
-});
-
-afterEach(async () => {
-  fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
-  await signOutOfBrowserSession(async () => {});
-  clientEnv.ENABLE_NATIVE_SESSION_BRIDGE = 'false';
-  vi.restoreAllMocks();
+afterEach(() => {
   vi.unstubAllGlobals();
-  fetchMock.mockReset();
 });
 
-describe('native browser session bridge', () => {
-  it('keeps legacy authentication independent when bridging is disabled', async () => {
-    clientEnv.ENABLE_NATIVE_SESSION_BRIDGE = 'false';
-    const legacySignOut = vi.fn().mockResolvedValue('legacy response');
-    bridgeBrowserSession('source-token');
-    await expect(signOutOfBrowserSession(legacySignOut)).resolves.toBe('legacy response');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('deduplicates an exchange and drains it before native and legacy sign-out', async () => {
-    let finishExchange!: (response: Response) => void;
-    fetchMock.mockImplementationOnce(
-      () => new Promise<Response>(resolve => (finishExchange = resolve))
+describe('native browser session hint', () => {
+  it('reads the readable flag the browser uses to ask /api/me', () => {
+    vi.mocked(localStorage.getItem).mockImplementation(key =>
+      key === NATIVE_HINT_KEY ? '1' : null
     );
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
-    const legacySignOut = vi.fn().mockResolvedValue('legacy response');
-    bridgeBrowserSession('source-token');
-    bridgeBrowserSession('source-token');
-    await Promise.resolve();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ authorization: 'Bearer source-token' });
-
-    const signedOut = signOutOfBrowserSession(legacySignOut);
-    bridgeBrowserSession('refreshed-token');
-    expect(legacySignOut).not.toHaveBeenCalled();
-    finishExchange(new Response(null, { status: 204 }));
-    await expect(signedOut).resolves.toBe('legacy response');
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/auth/bridge',
-      '/api/auth/sign-out',
-    ]);
-    expect(fetchMock.mock.invocationCallOrder[1]).toBeLessThan(
-      legacySignOut.mock.invocationCallOrder[0]
-    );
+    expect(hasNativeSessionHint()).toBe(true);
+    vi.mocked(localStorage.getItem).mockReturnValue(null);
+    expect(hasNativeSessionHint()).toBe(false);
   });
 
-  it('spends the refresh token once when an expired access token cannot bridge', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    bridgeBrowserSession('expired-token', 'refresh-token-value');
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/auth/bridge',
-      '/api/auth/legacy-exchange',
-    ]);
-    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
-      refreshToken: 'refresh-token-value',
-    });
+  it('keeps and clears the flag', () => {
+    setNativeSessionHint(true);
+    expect(localStorage.setItem).toHaveBeenCalledWith(NATIVE_HINT_KEY, '1');
+    setNativeSessionHint(false);
+    expect(localStorage.removeItem).toHaveBeenCalledWith(NATIVE_HINT_KEY);
   });
 
-  it('does not exchange a refresh token when the bridge succeeds or no token exists', async () => {
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
-    bridgeBrowserSession('live-token', 'refresh-token-value');
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
-    bridgeBrowserSession('expired-token');
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/auth/bridge',
-      '/api/auth/bridge',
-    ]);
+  it('clears the flag and revokes the session cookie on sign-out', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await revokeBrowserNativeSession();
+
+    expect(localStorage.removeItem).toHaveBeenCalledWith(NATIVE_HINT_KEY);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/sign-out');
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('POST');
   });
 });

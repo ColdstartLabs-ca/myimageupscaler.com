@@ -1,6 +1,5 @@
 import { startNativeOAuth } from '@client/utils/native-oauth';
 import { useState, useCallback } from 'react';
-import { createClient } from '@shared/utils/supabase/client';
 import { useToastStore } from '@client/store/toastStore';
 import { setAuthIntent } from '@client/utils/authRedirectManager';
 
@@ -22,20 +21,8 @@ export const useGoogleSignIn = (): {
         }
 
         if (await startNativeOAuth('google', returnTo)) return;
-        const supabase = createClient();
-        const { error } = await supabase.auth.signInWithOAuth({
-          provider: 'google',
-          options: {
-            redirectTo: `${window.location.origin}/auth/callback${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`,
-            scopes: 'email profile',
-            queryParams: { access_type: 'offline', prompt: 'select_account' },
-          },
-        });
-
-        if (error) {
-          showToast({ message: error.message, type: 'error' });
-          setLoading(false);
-        }
+        showToast({ message: 'Google sign-in is unavailable. Try again later.', type: 'error' });
+        setLoading(false);
         // Note: Don't setLoading(false) on success - page will redirect
       } catch (err) {
         console.error('Error during Google sign-in:', err);

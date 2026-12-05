@@ -5,11 +5,10 @@
  * and every claim is restored from its immutable archive unless the object is
  * proven gone and the atomic finish confirms the exact row delete. The executor
  * never deletes an archive, a user-wide row, or a saved_images row directly.
- * Registry, claim, recover, finish, and release live in SQL; this file only
+ * Registry, claim, recover, finish, and release live in D1; this file only
  * drives them and does the R2 identity checks.
  */
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import {
   configuredApplicationDatabase,
   type IAccountDatabase,
@@ -97,15 +96,6 @@ function parseLength(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function readFinishState(data: unknown): 'completed' | 'restore_required' | 'unknown' {
-  if (data === 'completed' || data === 'restore_required') return data;
-  if (data && typeof data === 'object') {
-    const state = (data as { state?: unknown }).state;
-    if (state === 'completed' || state === 'restore_required') return state;
-  }
-  return 'unknown';
-}
-
 /** The registry snapshot must bind exactly to the row identity and be R2-backed. */
 function savedRowBinds(row: IGalleryExpiryRegistryRow): boolean {
   if (row.saved_row === null || typeof row.saved_row !== 'object') return false;
@@ -137,24 +127,14 @@ function isValidBinding(row: IGalleryExpiryRegistryRow): boolean {
 async function savedImageExists(
   imageId: string,
   userId: string,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<boolean> {
-  if (database) {
-    const [row] = await database.batch([
-      database
-        .prepare('SELECT id FROM saved_images WHERE id = ? AND user_id = ?')
-        .bind(imageId, userId),
-    ]);
-    return row.results.length === 1;
-  }
-  const { data, error } = await supabaseAdmin
-    .from('saved_images')
-    .select('id')
-    .eq('id', imageId)
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (error) throw new Error(`Failed to load saved image: ${error.message}`);
-  return data !== null;
+  const [row] = await database.batch([
+    database
+      .prepare('SELECT id FROM saved_images WHERE id = ? AND user_id = ?')
+      .bind(imageId, userId),
+  ]);
+  return row.results.length === 1;
 }
 
 async function headIdentity(key: string): Promise<IHeadIdentity> {
@@ -204,27 +184,17 @@ async function restoreRow(row: IGalleryExpiryRegistryRow): Promise<string> {
 async function releaseRow(
   row: IGalleryExpiryRegistryRow,
   sourceEtag: string,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<void> {
-  if (database) {
-    if (!(await releaseD1GalleryExpiry(database, row.image_id, row.attempt_id, sourceEtag))) {
-      throw new Error('D1 gallery expiry release did not match a deleting attempt');
-    }
-    return;
+  if (!(await releaseD1GalleryExpiry(database, row.image_id, row.attempt_id, sourceEtag))) {
+    throw new Error('D1 gallery expiry release did not match a deleting attempt');
   }
-  const { data, error } = await supabaseAdmin.rpc('release_gallery_expiry_image', {
-    p_image_id: row.image_id,
-    p_attempt_id: row.attempt_id,
-    p_source_etag: sourceEtag,
-  });
-  if (error) throw new Error(`Failed to release gallery expiry image: ${error.message}`);
-  if (data !== true) throw new Error('Gallery expiry release did not match a deleting attempt');
 }
 
 /** Restore from the archive and release the claim only on verified success. */
 async function restoreAndRelease(
   row: IGalleryExpiryRegistryRow,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<boolean> {
   try {
     const etag = await restoreRow(row);
@@ -243,7 +213,7 @@ async function restoreAndRelease(
 async function resolveRestore(
   row: IGalleryExpiryRegistryRow,
   counters: IVerifiedGalleryExpiryResult,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<boolean> {
   if (await restoreAndRelease(row, database)) {
     counters.recovered += 1;
@@ -255,40 +225,24 @@ async function resolveRestore(
 
 async function finishClaim(
   row: IGalleryExpiryRegistryRow,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<string> {
-  if (database) return finishD1GalleryExpiry(database, row.image_id, row.attempt_id, new Date());
-  const { data, error } = await supabaseAdmin.rpc('finish_gallery_expiry_image', {
-    p_image_id: row.image_id,
-    p_attempt_id: row.attempt_id,
-  });
-  if (error) throw new Error(`Failed to finish gallery expiry image: ${error.message}`);
-  return readFinishState(data);
+  return finishD1GalleryExpiry(database, row.image_id, row.attempt_id, new Date());
 }
 
 async function leaseRecoverable(
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<IGalleryExpiryRegistryRow[] | null> {
   try {
-    if (database) return await leaseD1GalleryExpiry(database, new Date(), 'deleting');
-    const { data, error } = await supabaseAdmin.rpc('recover_gallery_expiry_images', {
-      p_limit: 1,
-    });
-    if (error) return null;
-    return (data ?? []) as IGalleryExpiryRegistryRow[];
+    return await leaseD1GalleryExpiry(database, new Date(), 'deleting');
   } catch {
     return null;
   }
 }
 
-async function claimOne(database?: IAccountDatabase): Promise<IGalleryExpiryRegistryRow[] | null> {
+async function claimOne(database: IAccountDatabase): Promise<IGalleryExpiryRegistryRow[] | null> {
   try {
-    if (database) return await leaseD1GalleryExpiry(database, new Date(), 'ready');
-    const { data, error } = await supabaseAdmin.rpc('claim_gallery_expiry_images', {
-      p_limit: 1,
-    });
-    if (error) return null;
-    return (data ?? []) as IGalleryExpiryRegistryRow[];
+    return await leaseD1GalleryExpiry(database, new Date(), 'ready');
   } catch {
     return null;
   }
@@ -305,7 +259,7 @@ async function claimOne(database?: IAccountDatabase): Promise<IGalleryExpiryRegi
 async function recoverOne(
   row: IGalleryExpiryRegistryRow,
   counters: IVerifiedGalleryExpiryResult,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<'continue' | 'stop'> {
   if (!isValidBinding(row)) {
     counters.failed += 1;
@@ -347,7 +301,7 @@ async function recoverOne(
 async function expireOne(
   row: IGalleryExpiryRegistryRow,
   counters: IVerifiedGalleryExpiryResult,
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<'continue' | 'stop'> {
   if (!isValidBinding(row)) {
     counters.failed += 1;
@@ -438,7 +392,7 @@ export async function runVerifiedGalleryExpiry(): Promise<IVerifiedGalleryExpiry
     recovered: 0,
     failed: 0,
   };
-  const database = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
+  const database = configuredApplicationDatabase();
   const deadline = Date.now() + RUN_BUDGET_MS;
   let handled = 0;
   let stopNewClaims = false;
@@ -446,7 +400,7 @@ export async function runVerifiedGalleryExpiry(): Promise<IVerifiedGalleryExpiry
   while (!stopNewClaims && handled < MAX_ITEMS_PER_RUN && Date.now() < deadline) {
     const rows = await leaseRecoverable(database);
     if (rows === null) {
-      if (database) counters.failed += 1;
+      counters.failed += 1;
       stopNewClaims = true;
       break;
     }

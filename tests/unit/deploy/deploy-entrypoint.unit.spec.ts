@@ -44,17 +44,16 @@ describe('yarn deploy safety gates', () => {
     );
   });
 
-  test('applies and verifies production migrations only after the database backup', () => {
-    const backup = 'if ! node "$PROJECT_ROOT/scripts/storage/database-backup-gate.mjs"; then';
+  test('applies D1 migrations before the tests and has no Supabase database gate', () => {
     const migrationGate =
       'source "$SCRIPT_DIR/steps/00-database-migrations.sh" && deploy_database_migrations';
 
-    expect(deployScript).toContain(backup);
     expect(deployScript).toContain(migrationGate);
-    expect(deployScript.indexOf(backup)).toBeLessThan(deployScript.indexOf(migrationGate));
     expect(deployScript.indexOf(migrationGate)).toBeLessThan(
       deployScript.indexOf('if [ "$SKIP_TESTS" = "false" ]; then')
     );
+    expect(deployScript).not.toContain('database-backup-gate');
+    expect(deployScript).not.toMatch(/supabase/i);
     expect(deployScript).not.toContain('--skip-migrations');
   });
 

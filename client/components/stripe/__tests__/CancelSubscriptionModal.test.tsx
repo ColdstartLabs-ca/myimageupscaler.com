@@ -5,14 +5,6 @@ import { CancelSubscriptionModal } from '@client/components/stripe/CancelSubscri
 import { resolveCancellationRetentionOffer } from '@shared/config/cancellation-retention';
 import React from 'react';
 
-vi.mock('@server/supabase/supabaseClient', () => ({
-  supabase: {
-    auth: {
-      getSession: vi.fn().mockResolvedValue({ data: { session: { access_token: 'token' } } }),
-    },
-  },
-}));
-
 // Mock translations for stripe.cancelSubscription
 const mockTranslations = {
   title: 'Cancel Subscription',

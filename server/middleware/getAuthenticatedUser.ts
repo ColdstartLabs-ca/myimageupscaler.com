@@ -3,8 +3,6 @@ import {
   accountProfileStatement,
   configuredAccountDatabase,
 } from '@server/cloudflare/account-database';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
-import { UserRepository } from '@shared/repositories';
 import { NextRequest } from 'next/server';
 import { CREDIT_COSTS } from '@shared/config/credits.config';
 import { serverEnv } from '@shared/config/env';
@@ -59,12 +57,9 @@ export async function getAuthenticatedUser(req: NextRequest): Promise<IUserProfi
 
   try {
     const db = configuredAccountDatabase();
-    if (db) {
-      const [profiles] = await db.batch([accountProfileStatement(db, userId)]);
-      const profile = accountProfile(profiles.results);
-      return profile && { ...profile };
-    }
-    return await new UserRepository(supabaseAdmin).getOrCreate(userId);
+    const [profiles] = await db.batch([accountProfileStatement(db, userId)]);
+    const profile = accountProfile(profiles.results);
+    return profile && { ...profile };
   } catch (error) {
     console.error('Error in getAuthenticatedUser:', error);
     return null;

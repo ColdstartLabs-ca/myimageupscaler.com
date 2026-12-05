@@ -9,7 +9,6 @@ import {
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import type { ICheckoutSessionRequest } from '@/shared/types/stripe.types';
 import { stripe } from '@server/stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
 import { clientEnv, serverEnv } from '@shared/config/env';
 import { STRIPE_PRICES, assertKnownPriceId, resolvePlanOrPack } from '@shared/config/stripe';
@@ -205,133 +204,9 @@ function createTestResolvedPrice(priceId: string): ReturnType<typeof assertKnown
   };
 }
 
-/**
- * Extracts user from authentication token
- */
-async function authenticateUser(token: string) {
-  let user: {
-    id: string;
-    email?: string;
-    user_metadata?: Record<string, string>;
-    app_metadata?: Record<string, string>;
-  } | null = null;
-  let authError: {
-    message: string;
-    status?: number;
-  } | null = null;
-
-  // Test-token authentication is available only in the test environment. The
-  // headers are not trusted as an environment switch in a deployed build.
-  const isTestMode = serverEnv.ENV === 'test';
-
-  if (isTestMode) {
-    // In test mode, only accept mock tokens
-    if (token.startsWith('test_token_')) {
-      let mockUserId: string;
-      if (token.startsWith('test_token_mock_user_')) {
-        mockUserId = token.replace('test_token_mock_user_', '');
-      } else {
-        mockUserId = token.replace('test_token_', '');
-      }
-      user = {
-        id: mockUserId,
-        email: `test-${mockUserId}@example.com`,
-      };
-    } else {
-      authError = { message: 'Invalid test token', status: 401 };
-    }
-  } else {
-    const result = await supabaseAdmin.auth.getUser(token);
-    user = result.data.user;
-    authError = result.error;
-  }
-
-  return { user, authError };
-}
-
-/**
- * Checks for existing active subscription
- */
-async function checkExistingSubscription(
-  user: { id: string },
-  resolvedPrice: { type: string } | null,
-  token: string
-) {
-  // Only check for existing subscription if purchasing a subscription plan
-  if (!resolvedPrice || resolvedPrice.type !== 'plan') {
-    return null;
-  }
-
-  let existingSubscription = null;
-
-  if (serverEnv.ENV === 'test' && token.startsWith('test_token_')) {
-    // For mock users, check if subscription status is encoded in the token
-    const tokenParts = token.split('_');
-    if (tokenParts.length > 5) {
-      const subscriptionStatus = tokenParts[tokenParts.length - 2];
-      if (['active', 'trialing'].includes(subscriptionStatus)) {
-        existingSubscription = { status: subscriptionStatus };
-      }
-    }
-  } else {
-    const { data: subscriptionData } = await supabaseAdmin
-      .from('subscriptions')
-      .select('id, status, price_id')
-      .eq('user_id', user.id)
-      .in('status', ['active', 'trialing'])
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    existingSubscription = subscriptionData;
-  }
-
-  return existingSubscription;
-}
-
-/**
- * Gets or creates Stripe customer ID
- */
-async function getOrCreateCustomerId(
-  user: { id: string; email?: string },
-  token: string
-): Promise<string> {
-  let customerId = null;
-
-  if (!(serverEnv.ENV === 'test' && token.startsWith('test_token_'))) {
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('stripe_customer_id')
-      .eq('id', user.id)
-      .single();
-
-    customerId = profile?.stripe_customer_id;
-  }
-
-  if (!customerId) {
-    // Create a new Stripe customer
-    const customer = await stripe.customers.create({
-      email: user.email,
-      metadata: {
-        supabase_user_id: user.id,
-      },
-    });
-
-    customerId = customer.id;
-
-    // Update the profile with the new customer ID
-    await supabaseAdmin
-      .from('profiles')
-      .update({ stripe_customer_id: customerId })
-      .eq('id', user.id);
-  }
-
-  return customerId;
-}
-
 export async function POST(request: NextRequest) {
   try {
-    const database = configuredApplicationDatabase('CHECKOUT_ON_D1');
+    const database = configuredApplicationDatabase();
     // 1. Parse and validate request body
     let body: ICheckoutSessionRequest;
     try {
@@ -400,24 +275,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Get the authenticated user from the Authorization header
-    const authHeader = request.headers.get('authorization');
-    if (!database && !authHeader) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Missing authorization header',
-          },
-        },
-        { status: 401 }
-      );
-    }
-
-    // Extract the JWT token
-    const token = authHeader?.replace('Bearer ', '') ?? '';
-
     // Test-token and relaxed price handling are available only in the test
     // environment; request headers cannot enable them in production.
     const isTestMode = serverEnv.ENV === 'test';
@@ -450,26 +307,11 @@ export async function POST(request: NextRequest) {
     }
 
     // 3. Authenticate user
-    const nativeAuth = database ? await verifyApiAuth(request) : null;
-    if (nativeAuth && 'error' in nativeAuth) return nativeAuth.error;
-    const { user, authError } = nativeAuth
-      ? { user: nativeAuth.user, authError: null }
-      : await authenticateUser(token);
+    const auth = await verifyApiAuth(request);
+    if ('error' in auth) return auth.error;
+    const { user } = auth;
 
-    if (authError || !user) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Invalid authentication token',
-          },
-        },
-        { status: 401 }
-      );
-    }
-
-    const checkoutOrigin = database && new URL(clientEnv.BASE_URL).origin;
+    const checkoutOrigin = new URL(clientEnv.BASE_URL).origin;
     if (checkoutOrigin) {
       const safeReturn = (value: unknown) => {
         if (value === undefined) return true;
@@ -491,8 +333,8 @@ export async function POST(request: NextRequest) {
         );
       }
     }
-    const account = database ? await readD1CheckoutAccount(database, user.id) : null;
-    if (database && !account) {
+    const account = await readD1CheckoutAccount(database, user.id);
+    if (!account) {
       return NextResponse.json(
         {
           success: false,
@@ -562,9 +404,8 @@ export async function POST(request: NextRequest) {
       );
     }
     // 4. Check if user already has an active subscription (only for subscription purchases)
-    const existingSubscription = account
-      ? resolvedPrice?.type === 'plan' && account.has_active_subscription === 1
-      : await checkExistingSubscription(user, resolvedPrice, token);
+    const existingSubscription =
+      resolvedPrice?.type === 'plan' && account.has_active_subscription === 1;
 
     if (existingSubscription) {
       return NextResponse.json(
@@ -582,21 +423,6 @@ export async function POST(request: NextRequest) {
 
     // 5. Handle test mode mock response
     if (isTestMode) {
-      // Create mock customer ID if it doesn't exist
-      let customerId = `cus_test_${user.id}`;
-
-      // Only try to update profile for non-mock users
-      if (!token.startsWith('test_token_mock_user_')) {
-        try {
-          await supabaseAdmin
-            .from('profiles')
-            .update({ stripe_customer_id: customerId })
-            .eq('id', user.id);
-        } catch {
-          // Ignore errors in test mode
-        }
-      }
-
       // Return mock checkout session for testing
       const baseUrl = checkoutOrigin || request.headers.get('origin') || clientEnv.BASE_URL;
       const mockSessionId = `cs_test_${Date.now()}_${Math.random().toString(36).substring(7)}`;
@@ -614,9 +440,8 @@ export async function POST(request: NextRequest) {
     }
 
     // 6. Get or create Stripe customer
-    let customerId = database
-      ? (account?.stripe_customer_id ?? (await replaceD1CheckoutCustomer(database, user, null)))
-      : await getOrCreateCustomerId(user, token);
+    let customerId =
+      account.stripe_customer_id ?? (await replaceD1CheckoutCustomer(database, user, null));
 
     // 6.5. Detect country and resolve regional pricing
     const country =
@@ -639,25 +464,15 @@ export async function POST(request: NextRequest) {
       const armId = parseInt(banditArmIdStr, 10);
       if (!isNaN(armId) && armId > 0) {
         try {
-          const database = configuredApplicationDatabase('BANDITS_ON_D1');
-          const arm = database
-            ? ((
-                await database.batch([
-                  database
-                    .prepare(
-                      'SELECT discount_percent, region FROM pricing_bandit_arms WHERE id = ? AND is_active = 1'
-                    )
-                    .bind(armId),
-                ])
-              )[0].results[0] as { discount_percent: number; region: string } | undefined)
-            : (
-                await supabaseAdmin
-                  .from('pricing_bandit_arms')
-                  .select('discount_percent, region, is_active')
-                  .eq('id', armId)
-                  .eq('is_active', true)
-                  .single()
-              ).data;
+          const arm = (
+            await database.batch([
+              database
+                .prepare(
+                  'SELECT discount_percent, region FROM pricing_bandit_arms WHERE id = ? AND is_active = 1'
+                )
+                .bind(armId),
+            ])
+          )[0].results[0] as { discount_percent: number; region: string } | undefined;
           if (arm && arm.region === resolvedPricingRegion) {
             regionalDiscountPercent = arm.discount_percent;
           }
@@ -670,15 +485,7 @@ export async function POST(request: NextRequest) {
     // 6.6. Log region mismatch for monitoring (non-blocking, does not affect checkout)
     if (country && !isTestMode) {
       try {
-        const profile = database
-          ? account
-          : (
-              await supabaseAdmin
-                .from('profiles')
-                .select('signup_country')
-                .eq('id', user.id)
-                .single()
-            ).data;
+        const profile = account;
 
         if (profile?.signup_country && profile.signup_country !== country) {
           const signupRegion = getPricingRegion(profile.signup_country);
@@ -980,8 +787,7 @@ export async function POST(request: NextRequest) {
     }
 
     const saveCloudflareConsent = async (): Promise<boolean> => {
-      if (!database || !autoTopUp || !autoTopUpConsentVersion || resolvedPrice?.type !== 'pack')
-        return true;
+      if (!autoTopUp || !autoTopUpConsentVersion || resolvedPrice?.type !== 'pack') return true;
       return saveD1CheckoutConsent(database, {
         id: autoTopUpConsentVersion,
         userId: user.id,
@@ -993,23 +799,7 @@ export async function POST(request: NextRequest) {
     };
 
     if (autoTopUp && autoTopUpConsentVersion && resolvedPrice?.type === 'pack') {
-      const pendingError = database
-        ? !(await saveCloudflareConsent().catch(() => false))
-        : (
-            await supabaseAdmin.from('auto_top_up_checkout_consents').upsert(
-              {
-                consent_version: autoTopUpConsentVersion,
-                user_id: user.id,
-                checkout_session_id: null,
-                threshold_credits: autoTopUp.thresholdCredits,
-                pack_key: resolvedPrice.key,
-                stripe_price_id: validatedPriceId,
-                stripe_customer_id: customerId,
-                consented_at: new Date().toISOString(),
-              },
-              { onConflict: 'consent_version', ignoreDuplicates: true }
-            )
-          ).error;
+      const pendingError = !(await saveCloudflareConsent().catch(() => false));
       if (pendingError) {
         return NextResponse.json(
           {
@@ -1026,48 +816,24 @@ export async function POST(request: NextRequest) {
 
     const clearPendingConsent = async (failureReason: string, checkoutSessionId?: string) => {
       if (!autoTopUpConsentVersion) return;
-      if (database) {
-        try {
-          await clearD1CheckoutConsent(
-            database,
-            user.id,
-            autoTopUpConsentVersion,
-            failureReason,
-            checkoutSessionId
-          );
-        } catch (error) {
-          console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', error);
-        }
-        return;
+      try {
+        await clearD1CheckoutConsent(
+          database,
+          user.id,
+          autoTopUpConsentVersion,
+          failureReason,
+          checkoutSessionId
+        );
+      } catch (error) {
+        console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', error);
       }
-      const { error: consentError } = await supabaseAdmin
-        .from('auto_top_up_checkout_consents')
-        .delete()
-        .eq('user_id', user.id)
-        .eq('consent_version', autoTopUpConsentVersion);
-      if (consentError) {
-        console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', consentError);
-      }
-      // Clean up pending rows created by an older deployment without touching
-      // a currently active setting.
-      await supabaseAdmin
-        .from('auto_top_up_settings')
-        .update({
-          pending_enabled: false,
-          failure_reason: failureReason,
-          ...(checkoutSessionId ? { checkout_session_id: checkoutSessionId } : {}),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('user_id', user.id)
-        .eq('consent_version', autoTopUpConsentVersion)
-        .eq('pending_enabled', true);
     };
 
     let session: Stripe.Checkout.Session;
-    const createStripeCheckoutSession = (idempotencySuffix = '') => {
+    const createStripeCheckoutSession = () => {
       if (!checkoutIdempotency) return stripe.checkout.sessions.create(sessionParams);
       return stripe.checkout.sessions.create(sessionParams, {
-        idempotencyKey: `${checkoutIdempotency.key}${idempotencySuffix}`,
+        idempotencyKey: checkoutIdempotency.key,
       });
     };
 
@@ -1080,41 +846,29 @@ export async function POST(request: NextRequest) {
         sessionError.code === 'resource_missing' &&
         sessionError.param === 'customer'
       ) {
-        if (database) {
-          try {
-            customerId = await replaceD1CheckoutCustomer(database, user, customerId);
-            sessionParams.customer = customerId;
-            await clearPendingConsent('stripe_customer_replaced');
-            delete checkoutMetadata.auto_top_up_consent_version;
-            checkoutIdempotency = await buildCheckoutIdempotencyKey({
-              funnelAttemptId: validatedFunnelMetadata.funnel_attempt_id,
-              sessionParams,
-            });
-            if (autoTopUp) {
-              autoTopUpConsentVersion = checkoutIdempotency
-                ? consentVersionFromHash(checkoutIdempotency.hash)
-                : crypto.randomUUID();
-              checkoutMetadata.auto_top_up_consent_version = autoTopUpConsentVersion;
-            }
-            if (!(await saveCloudflareConsent())) throw new Error('Checkout consent changed');
-          } catch (retryError) {
-            await clearPendingConsent('checkout_customer_recovery_failed');
-            throw retryError;
-          }
-        } else {
-          const freshCustomer = await stripe.customers.create({
-            email: user.email,
-            metadata: { supabase_user_id: user.id },
+        try {
+          customerId = await replaceD1CheckoutCustomer(database, user, customerId);
+          sessionParams.customer = customerId;
+          await clearPendingConsent('stripe_customer_replaced');
+          delete checkoutMetadata.auto_top_up_consent_version;
+          checkoutIdempotency = await buildCheckoutIdempotencyKey({
+            funnelAttemptId: validatedFunnelMetadata.funnel_attempt_id,
+            sessionParams,
           });
-          await supabaseAdmin
-            .from('profiles')
-            .update({ stripe_customer_id: freshCustomer.id })
-            .eq('id', user.id);
-          customerId = freshCustomer.id;
+          if (autoTopUp) {
+            autoTopUpConsentVersion = checkoutIdempotency
+              ? consentVersionFromHash(checkoutIdempotency.hash)
+              : crypto.randomUUID();
+            checkoutMetadata.auto_top_up_consent_version = autoTopUpConsentVersion;
+          }
+          if (!(await saveCloudflareConsent())) throw new Error('Checkout consent changed');
+        } catch (retryError) {
+          await clearPendingConsent('checkout_customer_recovery_failed');
+          throw retryError;
         }
         sessionParams.customer = customerId;
         try {
-          session = await createStripeCheckoutSession(database ? '' : ':customer-retry');
+          session = await createStripeCheckoutSession();
         } catch (retryError) {
           await clearPendingConsent('checkout_session_retry_failed');
           throw retryError;
@@ -1126,27 +880,13 @@ export async function POST(request: NextRequest) {
     }
 
     if (autoTopUp && autoTopUpConsentVersion) {
-      const attachedConsent = database
-        ? await attachD1CheckoutConsent(
-            database,
-            user.id,
-            autoTopUpConsentVersion,
-            session.id,
-            customerId
-          ).catch(() => false)
-        : await (async () => {
-            const { data, error } = await supabaseAdmin
-              .from('auto_top_up_checkout_consents')
-              .update({
-                checkout_session_id: session.id,
-                stripe_customer_id: customerId,
-              })
-              .eq('user_id', user.id)
-              .eq('consent_version', autoTopUpConsentVersion)
-              .select('user_id')
-              .maybeSingle();
-            return !error && Boolean(data);
-          })();
+      const attachedConsent = await attachD1CheckoutConsent(
+        database,
+        user.id,
+        autoTopUpConsentVersion,
+        session.id,
+        customerId
+      ).catch(() => false);
       if (!attachedConsent) {
         try {
           await stripe.checkout.sessions.expire(session.id);

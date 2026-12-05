@@ -2,8 +2,7 @@
 
 import { Suspense } from 'react';
 import { useEffect, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { createClient } from '@shared/utils/supabase/client';
+import { useRouter } from 'next/navigation';
 import { ForgotPasswordSetNewPasswordForm } from '@client/components/modal/auth/ForgotPasswordSetNewPasswordForm';
 import { Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -13,7 +12,6 @@ function ResetPasswordContent() {
   const [nativeToken, setNativeToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
-  const searchParams = useSearchParams();
   const t = useTranslations('auth.resetPassword');
 
   useEffect(() => {
@@ -25,62 +23,15 @@ function ResetPasswordContent() {
         return;
       }
 
-      const code = searchParams.get('code');
-      const supabase = createClient();
-
-      // First check if we already have a session (auto-exchange might have happened)
-      const {
-        data: { session: existingSession },
-      } = await supabase.auth.getSession();
-
-      if (existingSession) {
-        setStatus('success');
-        return;
-      }
-
-      if (!code) {
-        setError(t('invalidCode'));
-        setStatus('error');
-        return;
-      }
-
-      // Attempt to exchange the code for a session
-      try {
-        const { data, error } = await supabase.auth.exchangeCodeForSession(code);
-
-        if (data.session) {
-          setStatus('success');
-          return;
-        }
-
-        if (error) {
-          console.error('Code exchange failed:', error);
-
-          // Double check if session was established despite error (race condition)
-          const {
-            data: { session: recheckSession },
-          } = await supabase.auth.getSession();
-          if (recheckSession) {
-            setStatus('success');
-            return;
-          }
-
-          setError(error.message);
-          setStatus('error');
-          return;
-        }
-      } catch (err) {
-        console.error('Reset password error:', err);
-        setError(t('unexpectedError'));
-        setStatus('error');
-      }
+      setError(t('invalidCode'));
+      setStatus('error');
     };
 
     handleReset();
-  }, [searchParams, t]);
+  }, [t]);
 
   const handlePasswordSet = () => {
-    router.push(nativeToken ? '/' : '/dashboard');
+    router.push('/');
   };
 
   const setNativePassword = async (newPassword: string) => {
@@ -122,7 +73,7 @@ function ResetPasswordContent() {
         {status === 'success' && (
           <ForgotPasswordSetNewPasswordForm
             onClose={handlePasswordSet}
-            onSetPassword={nativeToken ? setNativePassword : undefined}
+            onSetPassword={setNativePassword}
           />
         )}
       </div>

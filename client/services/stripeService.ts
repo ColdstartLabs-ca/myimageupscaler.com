@@ -1,6 +1,5 @@
 import type { CancellationReasonKey } from '@shared/config/cancellation-retention';
 import { fetchCurrentUser } from '@/client/utils/current-user';
-import { clientEnv } from '@shared/config/env';
 import type { ICurrentUserResponse } from '@shared/types/current-user';
 import type {
   ICheckoutSessionRequest,
@@ -14,47 +13,13 @@ import type {
   ICheckoutRescueOfferResponse,
 } from '@shared/types/checkout-offer';
 
-// Load the Supabase client on first use so anonymous visitors skip the SDK.
-async function getSupabase() {
-  return (await import('@server/supabase/supabaseClient')).supabase;
-}
-
 async function getBillingMutationHeaders(): Promise<Record<string, string>> {
-  const supabase = await getSupabase();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const accessToken = session?.access_token;
-  if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
-    throw new Error('User not authenticated');
-  }
-  return {
-    'Content-Type': 'application/json',
-    ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
-  };
+  return { 'Content-Type': 'application/json' };
 }
 
 async function getCurrentBillingAccount(): Promise<ICurrentUserResponse | null> {
   try {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const userId = session?.user?.id;
-    if (!session?.access_token || !userId) {
-      if (clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') return null;
-      return await fetchCurrentUser();
-    }
-
-    const account = await fetchCurrentUser(session.access_token);
-    if (
-      account.userId !== userId ||
-      (account.profile && account.profile.id !== userId) ||
-      (account.subscription && account.subscription.user_id !== userId)
-    ) {
-      return null;
-    }
-    return account;
+    return await fetchCurrentUser();
   } catch (error) {
     console.error('Error fetching billing account:', error);
     return null;
@@ -318,7 +283,7 @@ async function createCheckoutSessionInternal(
 
 /**
  * Frontend service for Stripe operations
- * All methods interact with the backend API routes or Supabase
+ * All methods interact with the backend API routes
  */
 export class StripeService {
   /**
@@ -542,19 +507,8 @@ export class StripeService {
     limit: number = 50,
     offset: number = 0
   ): Promise<ICreditHistoryResponse> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    const accessToken = session?.access_token;
-    if (!accessToken && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch(`/api/credits/history?limit=${limit}&offset=${offset}`, {
       cache: 'no-store',
-      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     });
 
     if (!response.ok) {

@@ -2,20 +2,13 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
 // Mock all dependencies
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
-
 vi.mock('@server/rateLimit', () => ({
   rateLimit: { limit: vi.fn() },
   publicRateLimit: { limit: vi.fn() },
 }));
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://test.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   serverEnv: {
     ENV: 'test',
     AMPLITUDE_API_KEY: 'test_amplitude_api_key',
@@ -23,8 +16,9 @@ vi.mock('@shared/config/env', () => ({
   isDevelopment: () => false,
 }));
 
-vi.mock('@shared/utils/supabase/middleware', () => ({
-  updateSession: vi.fn(),
+vi.mock('@lib/middleware/auth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@lib/middleware/auth')>()),
+  handlePageAuth: vi.fn(),
 }));
 
 describe('Trailing Slash Normalization', () => {
@@ -43,10 +37,10 @@ describe('Trailing Slash Normalization', () => {
   describe('Locale paths with trailing slashes', () => {
     test('should 301 redirect /ja/ to /ja', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/ja/', {
@@ -61,10 +55,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /pt/ to /pt', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/pt/', {
@@ -79,10 +73,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /de/ to /de', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/de/', {
@@ -97,10 +91,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /fr/ to /fr', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/fr/', {
@@ -115,10 +109,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /es/ to /es', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/es/', {
@@ -133,10 +127,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /it/ to /it', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/it/', {
@@ -153,18 +147,15 @@ describe('Trailing Slash Normalization', () => {
   describe('Nested paths with trailing slashes', () => {
     test('should 301 redirect /de/tools/transparent-background-maker/ to without slash', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
-      const request = new NextRequest(
-        'http://localhost/de/tools/transparent-background-maker/',
-        {
-          method: 'GET',
-        }
-      );
+      const request = new NextRequest('http://localhost/de/tools/transparent-background-maker/', {
+        method: 'GET',
+      });
 
       const response = await middleware(request);
 
@@ -176,10 +167,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /tools/image-upscaler/ to without slash', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/tools/image-upscaler/', {
@@ -194,10 +185,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /ja/scale/ to without slash', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/ja/scale/', {
@@ -212,10 +203,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should 301 redirect /formats/webp/ to without slash', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/formats/webp/', {
@@ -232,10 +223,10 @@ describe('Trailing Slash Normalization', () => {
   describe('Special paths that should NOT redirect', () => {
     test('should NOT redirect root /', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/', {
@@ -304,10 +295,10 @@ describe('Trailing Slash Normalization', () => {
   describe('Query parameters and hash preservation', () => {
     test('should preserve query params during redirect', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/ja/?page=2', {
@@ -325,10 +316,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should preserve multiple query params during redirect', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/de/tools/test/?page=2&sort=name', {
@@ -348,10 +339,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should preserve hash during redirect', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/ja/#section', {
@@ -371,10 +362,10 @@ describe('Trailing Slash Normalization', () => {
   describe('Paths without trailing slashes should not redirect', () => {
     test('should NOT redirect /ja (no trailing slash)', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/ja', {
@@ -394,10 +385,10 @@ describe('Trailing Slash Normalization', () => {
 
     test('should NOT redirect /tools/image-upscaler (no trailing slash)', async () => {
       const { middleware } = await import('../../../middleware');
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/tools/image-upscaler', {

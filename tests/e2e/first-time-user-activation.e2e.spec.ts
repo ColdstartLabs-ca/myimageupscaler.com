@@ -30,19 +30,6 @@ function getFirstTimeUserInitScript(): string {
  * Helper to set up auth mocks for authenticated user tests
  */
 async function setupAuthMocks(page: import('@playwright/test').Page, credits = 1000) {
-  await page.route('**/auth/v1/session', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        session: {
-          access_token: 'fake-test-token',
-          user: { id: 'test-user-id', email: 'test@example.com' },
-        },
-      }),
-    });
-  });
-
   await page.route('**/api/me', async route => {
     await route.fulfill({
       status: 200,

@@ -1,12 +1,8 @@
 import type { ICurrentUserResponse } from '@shared/types/current-user';
 
-export async function fetchCurrentUser(
-  accessToken?: string,
-  signal?: AbortSignal
-): Promise<ICurrentUserResponse> {
+export async function fetchCurrentUser(signal?: AbortSignal): Promise<ICurrentUserResponse> {
   const response = await fetch('/api/me', {
     cache: 'no-store',
-    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     signal,
   });
 

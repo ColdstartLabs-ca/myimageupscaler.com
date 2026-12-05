@@ -1,10 +1,7 @@
-import { clientEnv } from '@shared/config/env';
-
 export async function startNativeOAuth(
   provider: 'google' | 'facebook' | 'microsoft',
   returnTo?: string
 ): Promise<boolean> {
-  if (clientEnv.ENABLE_NATIVE_OAUTH !== 'true') return false;
   const completion = new URLSearchParams({ native: '1' });
   if (returnTo) completion.set('returnTo', returnTo);
   const response = await fetch('/api/auth/sign-in/social', {

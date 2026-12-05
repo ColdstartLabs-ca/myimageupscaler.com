@@ -1,6 +1,6 @@
 /**
  * Blog Sitemap Route
- * Contains all published blog posts from both static JSON and Supabase database
+ * Contains all published blog posts from both static JSON and the D1 database
  */
 
 import { NextResponse } from 'next/server';

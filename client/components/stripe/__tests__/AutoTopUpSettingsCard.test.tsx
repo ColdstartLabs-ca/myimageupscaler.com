@@ -2,16 +2,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { AutoTopUpSettingsCard } from '../AutoTopUpSettingsCard';
 
-vi.mock('@server/supabase/supabaseClient', () => ({
-  supabase: {
-    auth: {
-      getSession: vi.fn().mockResolvedValue({
-        data: { session: { access_token: 'test-token' } },
-      }),
-    },
-  },
-}));
-
 describe('AutoTopUpSettingsCard', () => {
   beforeEach(() => vi.restoreAllMocks());
 

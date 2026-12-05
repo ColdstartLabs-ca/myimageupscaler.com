@@ -26,7 +26,6 @@ const {
   mockSetHasCheckedEligibility,
   mockSetDiscountSource,
   mockFetch,
-  mockGetSession,
 } = vi.hoisted(() => ({
   mockOnAnalyticsEvent: vi.fn(),
   mockOffAnalyticsEvent: vi.fn(),
@@ -37,7 +36,6 @@ const {
   mockSetHasCheckedEligibility: vi.fn(),
   mockSetDiscountSource: vi.fn(),
   mockFetch: vi.fn(),
-  mockGetSession: vi.fn(),
 }));
 
 vi.mock('@client/analytics/analyticsClient', () => ({
@@ -55,14 +53,6 @@ vi.mock('@client/store/engagementDiscountStore', () => ({
     setDiscountSource: mockSetDiscountSource,
     wasDismissed: false,
     hasCheckedEligibility: false,
-  }),
-}));
-
-vi.mock('@shared/utils/supabase/client', () => ({
-  createClient: () => ({
-    auth: {
-      getSession: mockGetSession,
-    },
   }),
 }));
 
@@ -112,11 +102,6 @@ describe('useUpgradeAbandonmentDetector', () => {
 
     // Clear session guard
     sessionStorage.removeItem(ABANDONMENT_FIRED_KEY);
-
-    // Default: authenticated session
-    mockGetSession.mockResolvedValue({
-      data: { session: { access_token: 'test_token' } },
-    });
 
     // Default: eligible response
     mockFetch.mockResolvedValue({
@@ -207,8 +192,8 @@ describe('useUpgradeAbandonmentDetector', () => {
       expect(mockFetch).toHaveBeenCalledWith(
         '/api/engagement-discount/eligibility',
         expect.objectContaining({
-          method: 'GET',
-          headers: expect.objectContaining({ Authorization: 'Bearer test_token' }),
+          method: 'POST',
+          headers: {},
         })
       );
     });

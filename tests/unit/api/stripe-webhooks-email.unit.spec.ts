@@ -1,81 +1,35 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { PaymentHandler } from '@/app/api/webhooks/stripe/handlers/payment.handler';
 import Stripe from 'stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getEmailService } from '@server/services/email.service';
 
-const { markUserConvertedMock, cloudflareContext } = vi.hoisted(() => ({
-  markUserConvertedMock: vi.fn(),
-  cloudflareContext: vi.fn(),
-}));
+const { markUserConvertedMock, cloudflareContext, associateCustomer, writeSubscription } =
+  vi.hoisted(() => ({
+    markUserConvertedMock: vi.fn(),
+    cloudflareContext: vi.fn(),
+    associateCustomer: vi.fn(),
+    writeSubscription: vi.fn(),
+  }));
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
 
-const mockProfilesUpdateEq = vi.fn(() => Promise.resolve({ error: null }));
-const mockProfilesUpdate = vi.fn(() => ({
-  eq: mockProfilesUpdateEq,
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: vi.fn(() => ({ bind: vi.fn() })),
+    batch: vi.fn().mockResolvedValue([{ results: [] }]),
+  }),
 }));
-const mockSubscriptionsUpsert = vi.fn(() => Promise.resolve({ error: null }));
-
-// Mock dependencies
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn((table: string) => {
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() => ({
-            eq: vi.fn(() => ({
-              single: vi.fn(() =>
-                Promise.resolve({
-                  data: null,
-                  error: { code: 'PGRST116' },
-                })
-              ),
-              maybeSingle: vi.fn(() =>
-                Promise.resolve({
-                  data: { id: 'user-123', stripe_customer_id: 'cus_test' },
-                  error: null,
-                })
-              ),
-              limit: vi.fn(() => ({
-                maybeSingle: vi.fn(() => Promise.resolve({ data: null })),
-              })),
-            })),
-          })),
-          update: mockProfilesUpdate,
-        };
-      }
-
-      if (table === 'subscriptions') {
-        return {
-          upsert: mockSubscriptionsUpsert,
-        };
-      }
-
-      return {
-        select: vi.fn(() => ({
-          eq: vi.fn(() => ({
-            single: vi.fn(() =>
-              Promise.resolve({
-                data: null,
-                error: { code: 'PGRST116' },
-              })
-            ),
-            maybeSingle: vi.fn(() =>
-              Promise.resolve({
-                data: { id: 'user-123', stripe_customer_id: 'cus_test' },
-                error: null,
-              })
-            ),
-            limit: vi.fn(() => ({
-              maybeSingle: vi.fn(() => Promise.resolve({ data: null })),
-            })),
-          })),
-        })),
-      };
-    }),
-    rpc: vi.fn(() => Promise.resolve({ error: null })),
-  },
+vi.mock('@server/cloudflare/checkout', () => ({ associateD1StripeCustomer: associateCustomer }));
+vi.mock('@server/cloudflare/subscription-sync', () => ({
+  observeD1Subscription: vi.fn(async () => ({ user_id: 'user-123' })),
+  writeD1Subscription: writeSubscription,
 }));
+vi.mock('@server/cloudflare/subscription-invoice', () => ({
+  applyD1SubscriptionInvoice: vi.fn(),
+  recordD1RetentionRefund: vi.fn(),
+}));
+
+const addPurchasedCredits = vi.fn();
+const flush = vi.fn();
 
 vi.mock('@server/analytics', () => ({
   trackServerEvent: vi.fn(() => Promise.resolve()),
@@ -137,10 +91,14 @@ describe('Stripe Webhooks - Email Integration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    cloudflareContext.mockReturnValue(undefined);
-    mockProfilesUpdateEq.mockClear();
-    mockProfilesUpdate.mockClear();
-    mockSubscriptionsUpsert.mockClear();
+    addPurchasedCredits.mockResolvedValue(6);
+    flush.mockResolvedValue(undefined);
+    cloudflareContext.mockReturnValue({
+      env: {
+        CREDIT_AUTHORITY_NAME: 'billing',
+        CREDIT_AUTHORITY: { getByName: () => ({ addPurchasedCredits, flush }) },
+      },
+    });
     markUserConvertedMock.mockResolvedValue(1);
 
     // Reset email service mock
@@ -189,18 +147,17 @@ describe('Stripe Webhooks - Email Integration', () => {
         userId: 'user-123',
       });
 
-      expect(mockProfilesUpdate).toHaveBeenCalledWith({
-        stripe_customer_id: 'cus_test',
-        subscription_status: 'active',
-        subscription_tier: 'pro_monthly',
-      });
-      expect(mockSubscriptionsUpsert).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'sub_1234567890',
-          user_id: 'user-123',
-          status: 'active',
-          price_id: 'price_test',
-        })
+      expect(associateCustomer).toHaveBeenCalledWith(
+        expect.anything(),
+        'user-123',
+        'cus_test',
+        null
+      );
+      expect(writeSubscription).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ user_id: 'user-123' }),
+        expect.objectContaining({ id: 'sub_1234567890' }),
+        expect.objectContaining({ priceId: 'price_test', plan: { key: 'pro_monthly' } })
       );
       expect(markUserConvertedMock).toHaveBeenCalledWith({
         userId: 'user-123',
@@ -353,15 +310,6 @@ describe('Stripe Webhooks - Email Integration', () => {
 
   describe('Checkout Session Completed - Credit Pack', () => {
     it('grants purchased credits through the configured Durable Object using the expanded payment identity', async () => {
-      const addPurchasedCredits = vi.fn().mockResolvedValue(6);
-      const flush = vi.fn().mockResolvedValue(undefined);
-      cloudflareContext.mockReturnValue({
-        env: {
-          CREDIT_PACK_WRITES_ON_DO: '1',
-          CREDIT_AUTHORITY_NAME: 'billing',
-          CREDIT_AUTHORITY: { getByName: () => ({ addPurchasedCredits, flush }) },
-        },
-      });
       const session = {
         id: 'cs_preview',
         mode: 'payment',
@@ -378,10 +326,6 @@ describe('Stripe Webhooks - Email Integration', () => {
         expect.any(String)
       );
       expect(flush).toHaveBeenCalledOnce();
-      expect(supabaseAdmin.rpc).not.toHaveBeenCalledWith(
-        'add_purchased_credits',
-        expect.anything()
-      );
     });
 
     it('should send payment success email for credit pack', async () => {
@@ -521,7 +465,7 @@ describe('Stripe Webhooks - Email Integration', () => {
         amount_total: 2999, // $29.99
         subscription: 'sub_test',
         metadata: {
-          user_id: 'user-test',
+          user_id: 'user-123',
         },
       } as unknown as Stripe.Checkout.Session;
 
@@ -549,7 +493,7 @@ describe('Stripe Webhooks - Email Integration', () => {
         amount_total: 0,
         subscription: 'sub_test',
         metadata: {
-          user_id: 'user-free',
+          user_id: 'user-123',
         },
       } as unknown as Stripe.Checkout.Session;
 

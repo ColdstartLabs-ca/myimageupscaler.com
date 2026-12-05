@@ -33,33 +33,6 @@ export class UpscalerMockHelper {
   async setupAuthMocks(config: IAuthMockConfig = {}): Promise<void> {
     const { credits = 1000, subscription = null } = config;
 
-    // Mock Supabase auth session
-    await this.page.route('**/auth/v1/session', async (route: Route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          session: {
-            access_token: 'fake-test-token',
-            user: { id: 'test-user-id', email: 'test@example.com' },
-          },
-        }),
-      });
-    });
-
-    // Mock Supabase auth user
-    await this.page.route('**/auth/v1/user**', async (route: Route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          id: 'test-user-id',
-          email: 'test@example.com',
-          aud: 'authenticated',
-        }),
-      });
-    });
-
     // Mock current account endpoint with configurable credits
     await this.page.route('**/api/me', async (route: Route) => {
       await route.fulfill({
@@ -75,20 +48,6 @@ export class UpscalerMockHelper {
             purchased_credits_balance: 0,
           },
           subscription: subscription,
-        }),
-      });
-    });
-
-    // Catch-all for other auth endpoints
-    await this.page.route('**/auth/v1/**', async (route: Route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          session: {
-            access_token: 'fake-test-token',
-            user: { id: 'test-user-id', email: 'test@example.com' },
-          },
         }),
       });
     });

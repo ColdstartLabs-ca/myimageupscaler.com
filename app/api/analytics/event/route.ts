@@ -4,8 +4,6 @@ import { createLogger } from '@server/monitoring/logger';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
 import { verifyApiAuth } from '@lib/middleware/auth';
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serializeError } from '@shared/utils/errors';
 import { getRevenueRecoveryService } from '@server/services/revenue-recovery.service';
 import { FUNNEL_SCHEMA_VERSION } from '@server/analytics/types';
@@ -344,25 +342,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let userId: string | undefined;
     const authHeader = req.headers.get('authorization');
 
-    if (authHeader) {
-      const token = authHeader.replace('Bearer ', '');
-
+    if (serverEnv.ENV === 'test' && authHeader?.startsWith('Bearer test_token_')) {
       // Handle mock authentication in test environment
       // Token format: test_token_{userId} where userId is 'mock_user_{uniquePart}'
-      if (serverEnv.ENV === 'test' && token.startsWith('test_token_')) {
-        const mockUserId = token.replace('test_token_', '');
-        userId = mockUserId;
-        logger.info('Using mock authentication for analytics in test environment');
-      } else {
-        const {
-          data: { user },
-        } = await supabaseAdmin.auth.getUser(token);
-        userId = user?.id;
-      }
-    } else if (
-      req.headers.get('cookie') &&
-      configuredApplicationDatabase('REVENUE_RECOVERY_ON_D1')
-    ) {
+      userId = authHeader.replace('Bearer ', '').replace('test_token_', '');
+      logger.info('Using mock authentication for analytics in test environment');
+    } else if (authHeader || req.headers.get('cookie')) {
       const authentication = await verifyApiAuth(req);
       if ('error' in authentication) {
         if (authentication.error.status === 403) return authentication.error;

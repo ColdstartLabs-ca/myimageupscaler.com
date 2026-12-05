@@ -1,7 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
-import { trackServerEvent } from '@server/analytics';
 import { GoogleGenAI } from '@google/genai';
 import { serverEnv } from '@shared/config/env';
 import type { IUpscaleInput, IUpscaleConfig } from '@shared/validation/upscale.schema';
@@ -10,14 +6,9 @@ import { calculateFinalProviderAwareCredits } from '@shared/config/subscription.
 import { getSubscriptionConfig } from '@shared/config/subscription.config';
 import type {
   IImageProcessor,
-  ICreditDeduction,
   IImageProcessorResult,
   IProcessImageOptions,
 } from './image-processor.interface';
-import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
-import { creditManager } from './replicate/utils/credit-manager';
-import { recordProcessingCostTelemetry } from './cost-telemetry.service';
-import { bindReservationToWorkerRay } from './reservation-worker-binding';
 
 /**
  * Custom error class for insufficient credits
@@ -30,11 +21,6 @@ export class InsufficientCreditsError extends Error {
     this.name = 'InsufficientCreditsError';
     this.availableCredits = availableCredits;
   }
-}
-
-function getAvailableCreditsFromError(message: string): number | undefined {
-  const match = /Available:\s*(\d+)/i.exec(message);
-  return match ? Number(match[1]) : undefined;
 }
 
 /**
@@ -206,88 +192,12 @@ export class ImageGenerationService implements IImageProcessor {
    * @throws AIGenerationError if AI generation fails
    */
   async processImage(
-    userId: string,
-    input: IUpscaleInput,
-    options?: IProcessImageOptions
+    _userId: string,
+    _input: IUpscaleInput,
+    _options?: IProcessImageOptions
   ): Promise<IImageProcessorResult> {
-    // No non-Replicate model is registered, so this Supabase-only path is unreachable on Cloudflare.
-    if (configuredCreditAuthority()) {
-      throw new Error('Synchronous image processing has no credit authority path');
-    }
-    const jobId = options?.reservationJobId ?? randomUUID();
-    // Use pre-calculated credit cost if provided, otherwise calculate locally
-    const creditCost = options?.creditCost ?? calculateCreditCost(input.config);
-
-    // Step 1: Reserve credits atomically using the durable v3 contract.
-    const { data: balanceResult, error: creditError } = await supabaseAdmin.rpc(
-      'consume_credits_v3',
-      {
-        p_user_id: userId,
-        p_amount: creditCost,
-        p_job_id: jobId,
-        p_description: `Image processing via Gemini (${creditCost} credits)`,
-      }
-    );
-
-    if (creditError) {
-      // Check if it's an insufficient credits error
-      if (creditError.message?.includes('Insufficient credits')) {
-        throw new InsufficientCreditsError(
-          creditError.message,
-          getAvailableCreditsFromError(creditError.message)
-        );
-      }
-      throw new Error(`Failed to deduct credits: ${creditError.message}`);
-    }
-
-    // Extract total balance from result (returns array with single row)
-    const result = balanceResult?.[0] ?? {};
-    const newBalance = result.new_total_balance ?? 0;
-    const deduction: ICreditDeduction = {
-      amount: creditCost,
-      jobId,
-      newBalance,
-      subscriptionAmount: result.consumed_subscription ?? creditCost,
-      purchasedAmount: result.consumed_purchased ?? 0,
-    };
-    await bindReservationToWorkerRay(userId, jobId, options?.workerRayId);
-    options?.onCreditsDeducted?.(deduction);
-
-    // Track credits deducted event
-    await trackServerEvent(
-      'credits_deducted',
-      {
-        amount: creditCost,
-        newBalance,
-        description: `Image processing (${input.config.qualityTier} tier, ${creditCost} credits)`,
-      },
-      { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
-    );
-
-    try {
-      // Step 2: Generate the image
-      const result = await this.callGemini(input);
-      if (options?.costAttribution) {
-        await recordProcessingCostTelemetry({
-          userId,
-          jobId,
-          attribution: options.costAttribution,
-        });
-      }
-
-      return {
-        ...result,
-        creditsRemaining: newBalance,
-      };
-    } catch (error) {
-      // Step 3: Refund the exact v3 reservation on failure
-      await creditManager.refundReservation(
-        userId,
-        deduction,
-        'Credit refund for failed Gemini processing'
-      );
-      throw error;
-    }
+    // No non-Replicate model is registered and the credit authority has no synchronous path.
+    throw new Error('Synchronous image processing has no credit authority path');
   }
 
   /**

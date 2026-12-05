@@ -3,7 +3,6 @@ import { normalizeCoreEventProperties } from '@server/analytics/core-event-contr
 import { cloudflareUpscaleStore } from '@server/cloudflare/async-upscale-store';
 import { beginCutoverWrite, CutoverWriteFencedError } from '@server/cloudflare/cutover-write';
 import { createLogger } from '@server/monitoring/logger';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { isGpuContentionError } from '@server/utils/retry';
 import { serverEnv } from '@shared/config/env';
 import { getHourlyProcessingLimit } from '@shared/config/subscription.utils';
@@ -192,13 +191,11 @@ async function rpc<T>(name: string, args: Record<string, unknown>, jobId?: strin
       name === 'admit_async_upscale_job' && jobId
         ? await beginCutoverWrite(
             'upscale-admission:' + jobId + ':' + crypto.randomUUID(),
-            cloudflare ? 'cloudflare' : 'supabase'
+            'cloudflare'
           )
         : undefined;
-    const { data, error } = cloudflare
-      ? { data: await cloudflare(name, args), error: null }
-      : await supabaseAdmin.rpc(name, args);
-    if (error || data === null || data === undefined) throw unavailable(jobId);
+    const data = await cloudflare(name, args);
+    if (data === null || data === undefined) throw unavailable(jobId);
     if (finish) {
       const result = data as IJobResult;
       if (result.outcome === 'admitted' && result.reservation?.job_id === jobId) {
@@ -1019,10 +1016,7 @@ export const asyncUpscaleService = {
     const boundedConcurrency = Math.min(Math.max(Math.floor(concurrency), 1), 2);
     const cloudflare = cloudflareUpscaleStore();
     const args = { p_limit: boundedLimit };
-    const { data, error } = cloudflare
-      ? { data: await cloudflare('list_due_async_upscale_jobs', args), error: null }
-      : await supabaseAdmin.rpc('list_due_async_upscale_jobs', args);
-    if (error) throw new Error(`Failed to list due async upscale jobs: ${error.message}`);
+    const data = await cloudflare('list_due_async_upscale_jobs', args);
 
     const jobs = (Array.isArray(data) ? data : data ? [data] : []) as IDueAsyncJob[];
     const totalDue = Number(jobs[0]?.due_count ?? 0);

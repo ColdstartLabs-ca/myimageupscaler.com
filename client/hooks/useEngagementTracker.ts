@@ -17,8 +17,6 @@ import {
 import { useEngagementDiscountStore } from '@client/store/engagementDiscountStore';
 import { analytics } from '@client/analytics';
 import { useUserData, useUserStore } from '@client/store/userStore';
-import { clientEnv } from '@shared/config/env';
-import { createClient } from '@shared/utils/supabase/client';
 import type { IEngagementSignals, IThresholdsStatus } from '@shared/types/engagement-discount';
 
 /**
@@ -146,27 +144,13 @@ export function useEngagementTracker(): IUseEngagementTrackerReturn {
     try {
       let accessToken: string | null = null;
 
-      // In Playwright test mode, bypass Supabase session (cookie-based auth doesn't
-      // work reliably in test environments). Use the test token accepted by verifyApiAuth
-      // when ENV=test.
+      // In Playwright test mode, bypass the session cookie (it doesn't work reliably in test
+      // environments). Use the test token accepted by verifyApiAuth when ENV=test.
       if (
         typeof window !== 'undefined' &&
         (window as Window & { playwrightTest?: boolean }).playwrightTest === true
       ) {
         accessToken = 'test_auth_token_for_testing_only';
-      } else {
-        // Get the Supabase access token for Bearer auth
-        const supabase = createClient();
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-
-        if (!session?.access_token && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') {
-          // Not authenticated - skip silently
-          setHasCheckedEligibility(true);
-          return;
-        }
-        accessToken = session?.access_token ?? null;
       }
 
       const response = await fetch('/api/engagement-discount/eligibility', {

@@ -3,8 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 const signupPaths = [
   'client/components/modal/auth/AuthenticationModal.tsx',
-  'client/store/auth/authOperations.ts',
-  'client/store/auth/types.ts',
   'client/store/userStore.ts',
   'app/[locale]/auth/callback/page.tsx',
   'app/[locale]/auth/confirm/page.tsx',

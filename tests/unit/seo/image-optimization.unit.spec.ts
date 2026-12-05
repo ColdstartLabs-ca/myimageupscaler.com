@@ -40,7 +40,7 @@ describe('custom image optimization', () => {
 
   it('uses original assets on workers.dev preview hosts', () => {
     const original = clientEnv.BASE_URL;
-    clientEnv.BASE_URL = 'https://miu-supabase-exit-preview.jfurtado141.workers.dev';
+    clientEnv.BASE_URL = 'https://miu-preview.jfurtado141.workers.dev';
     try {
       expect(getCdnImageUrl('/logo/horizontal-logo-compact.png', 100)).toBe(
         '/logo/horizontal-logo-compact.png'
@@ -53,20 +53,11 @@ describe('custom image optimization', () => {
     }
   });
 
-  it('should route the acceptance blog hero through Supabase image transforms', () => {
-    const result = imageLoader({
-      src: 'https://xqysaylskffsfwunczbd.supabase.co/storage/v1/object/public/blog-images/2026/06/1782083222853-fixing-pixelated-photos-featured-v2.webp',
-      width: 390,
-    });
-    const url = new URL(result);
+  it('should pass a legacy Supabase blog hero through untouched', () => {
+    const src =
+      'https://xqysaylskffsfwunczbd.supabase.co/storage/v1/object/public/blog-images/2026/06/1782083222853-fixing-pixelated-photos-featured-v2.webp';
 
-    expect(url.hostname).toBe('xqysaylskffsfwunczbd.supabase.co');
-    expect(url.pathname).toBe(
-      '/storage/v1/render/image/public/blog-images/2026/06/1782083222853-fixing-pixelated-photos-featured-v2.webp'
-    );
-    expect(url.searchParams.get('width')).toBe('390');
-    expect(url.searchParams.get('quality')).toBe('75');
-    expect(url.searchParams.get('format')).toBe('avif');
+    expect(imageLoader({ src, width: 390 })).toBe(src);
   });
 
   it('should preserve the required DiceBear passthrough', () => {

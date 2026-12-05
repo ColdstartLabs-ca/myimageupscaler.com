@@ -33,14 +33,3 @@ export async function readNativeSessionUser(
     .all<INativeSessionUser>();
   return user ?? null;
 }
-
-export async function usesNativePasswordAuthority(
-  database: NativeAuthDatabase,
-  userId: string
-): Promise<boolean> {
-  const { results } = await database
-    .prepare('SELECT 1 FROM native_password_authority WHERE user_id = ?')
-    .bind(userId)
-    .all();
-  return results.length > 0;
-}

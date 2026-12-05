@@ -6,13 +6,6 @@ import {
   getSessionFromCtx,
 } from 'better-auth/api';
 import { nativeEmailChangeEndpoints, type SendNativeEmailChange } from './native-email-change';
-import {
-  claimRefreshToken,
-  finishRefreshToken,
-  releaseRefreshToken,
-} from './legacy-session-exchange';
-import { usesNativePasswordAuthority } from './native-session';
-import { setSessionCookie } from 'better-auth/cookies';
 import { compare } from 'bcryptjs';
 import { z } from 'zod';
 
@@ -25,69 +18,6 @@ const legacyBcrypt = /^\$2[aby]\$10\$[./0-9A-Za-z]{53}$/;
 const signInEmail = z.string().email().max(254);
 const activeBlock = `SELECT 1 FROM legacy_identity_blocks
   WHERE user_id = ? AND (deleted = 1 OR julianday(banned_until) > julianday('now'))`;
-
-type LinkContext = Parameters<typeof setSessionCookie>[0];
-
-async function linkLegacySession(
-  database: NativeAuthDatabase,
-  protectNativePasswords: boolean,
-  ctx: LinkContext,
-  userId: string,
-  email: string,
-  legacySessionId: string
-): Promise<Response> {
-  const { internalAdapter } = ctx.context;
-  const user = await internalAdapter.findUserById(userId);
-  if (!user?.emailVerified || user.email.toLowerCase() !== email.toLowerCase()) {
-    throw new APIError('CONFLICT', { message: 'Verified identity is unavailable' });
-  }
-  const { results: blocked } = await database.prepare(activeBlock).bind(userId).all();
-  if (blocked.length) {
-    throw new APIError('UNAUTHORIZED', { message: 'Verified identity is unavailable' });
-  }
-
-  if (protectNativePasswords && (await usesNativePasswordAuthority(database, userId))) {
-    throw new APIError('UNAUTHORIZED', { message: 'Native sign-in required' });
-  }
-
-  const current = await getSessionFromCtx(ctx, {
-    disableCookieCache: true,
-    disableRefresh: true,
-  });
-  if (current && current.user.id !== userId) {
-    throw new APIError('CONFLICT', {
-      message: 'Existing session belongs to another account',
-    });
-  }
-
-  const findLinkedSession = async () => {
-    const {
-      results: [linked],
-    } = await database
-      .prepare('SELECT token FROM session WHERE legacySessionId = ? AND userId = ?')
-      .bind(legacySessionId, userId)
-      .all<{ token: string }>();
-    return linked ? (await internalAdapter.findSession(linked.token))?.session : undefined;
-  };
-  await database
-    .prepare(
-      'DELETE FROM session WHERE legacySessionId = ? AND userId = ? AND julianday(expiresAt) <= julianday(?)'
-    )
-    .bind(legacySessionId, userId, new Date().toISOString())
-    .all();
-  let session = await findLinkedSession();
-  if (!session) {
-    try {
-      session = await internalAdapter.createSession(userId, false, { legacySessionId }, true);
-    } catch (error) {
-      session = await findLinkedSession();
-      if (!session) throw error;
-    }
-  }
-  if (current?.session.id === session.id) return new Response(null, { status: 204 });
-  await setSessionCookie(ctx, { session, user });
-  return new Response(null, { status: 204 });
-}
 
 const nativeCutoverAuth = (
   database: NativeAuthDatabase,
@@ -191,55 +121,6 @@ const nativeCutoverAuth = (
         if (!updated.results.length)
           throw new APIError('CONFLICT', { message: 'Password change interrupted' });
         return ctx.json({ success: true });
-      }
-    ),
-    bridgeLegacySession: createAuthEndpoint.serverOnly(
-      {
-        method: 'POST',
-        body: z.object({
-          userId: z.string().uuid(),
-          email: signInEmail,
-          legacySessionId: z.string().uuid(),
-        }),
-      },
-      ctx =>
-        linkLegacySession(
-          database,
-          protectNativePasswords,
-          ctx,
-          ctx.body.userId,
-          ctx.body.email,
-          ctx.body.legacySessionId
-        )
-    ),
-    exchangeLegacyRefresh: createAuthEndpoint.serverOnly(
-      { method: 'POST', body: z.object({ refreshToken: z.string().min(1).max(512) }) },
-      async ctx => {
-        const { refreshToken } = ctx.body;
-        const claim = await claimRefreshToken(database, refreshToken);
-        if (!claim)
-          throw new APIError('UNAUTHORIZED', { message: 'Verified identity is unavailable' });
-        let response: Response;
-        try {
-          const user = await ctx.context.internalAdapter.findUserById(claim.userId);
-          if (!user)
-            throw new APIError('CONFLICT', { message: 'Verified identity is unavailable' });
-          response = await linkLegacySession(
-            database,
-            protectNativePasswords,
-            ctx,
-            user.id,
-            user.email,
-            claim.sessionId
-          );
-        } catch (error) {
-          // The token produced no session, so the customer may retry once the cause is gone.
-          await releaseRefreshToken(database, refreshToken);
-          throw error;
-        }
-        // Outside the try: a failure here leaves the claim closed instead of reopening it.
-        await finishRefreshToken(database, refreshToken);
-        return response;
       }
     ),
   },

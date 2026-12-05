@@ -1,12 +1,10 @@
-import { stripe, STRIPE_WEBHOOK_SECRET } from '@server/stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
-import { serverEnv, isTest } from '@shared/config/env';
+import { stripe } from '@server/stripe';
+import { serverEnv } from '@shared/config/env';
 import { trackServerEvent, trackRevenue } from '@server/analytics';
 import { recordPaymentFailure, trackPaymentRecovered } from '@server/analytics/paymentRecovery';
 import type { IPaymentFailedProperties } from '@server/analytics/types';
 import {
   assertKnownPriceId,
-  calculateBalanceWithExpiration,
   getPlanByKey,
   getPlanByPriceId,
   resolvePlanOrPack,
@@ -167,37 +165,14 @@ async function recordRetentionBillingEvent(
     eventType: 'invoice_paid' | 'billing_error';
     amountCents?: number;
   },
-  database?: IAccountDatabase
+  database: IAccountDatabase
 ): Promise<void> {
   if (!params.subscriptionId) return;
   try {
-    if (database) {
-      await recordD1RetentionBillingEvent(database, {
-        ...params,
-        subscriptionId: params.subscriptionId,
-      });
-      return;
-    }
-    const { data: cohort } = await supabaseAdmin
-      .from('subscription_retention_events')
-      .select('user_id, variant')
-      .eq('subscription_id', params.subscriptionId)
-      .in('event_type', ['offer_shown', 'holdout_assigned'])
-      .limit(1)
-      .maybeSingle();
-    if (!cohort) return;
-    const { error } = await supabaseAdmin.from('subscription_retention_events').upsert(
-      {
-        event_key: `${params.eventType}:${params.sourceId}`,
-        subscription_id: params.subscriptionId,
-        user_id: cohort.user_id,
-        event_type: params.eventType,
-        variant: cohort.variant,
-        amount_cents: params.amountCents ?? 0,
-      },
-      { onConflict: 'event_key', ignoreDuplicates: true }
-    );
-    if (error) console.warn('[RETENTION_MEASUREMENT] Failed to record billing event', error);
+    await recordD1RetentionBillingEvent(database, {
+      ...params,
+      subscriptionId: params.subscriptionId,
+    });
   } catch (error) {
     console.warn('[RETENTION_MEASUREMENT] Failed to record billing event', error);
   }
@@ -221,10 +196,9 @@ export class InvoiceHandler {
   static async handleInvoicePaymentSucceeded(
     eventObject: Stripe.Invoice | Stripe.InvoicePayment
   ): Promise<void> {
-    const database = configuredApplicationDatabase('SUBSCRIPTION_INVOICES_ON_D1');
+    const database = configuredApplicationDatabase();
     let invoice: Stripe.Invoice;
     if (eventObject.object === 'invoice_payment') {
-      if (!database) return;
       const reference =
         typeof eventObject.invoice === 'string' ? eventObject.invoice : eventObject.invoice?.id;
       if (!reference || eventObject.status !== 'paid')
@@ -263,12 +237,10 @@ export class InvoiceHandler {
     }
     const customerId =
       typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
-    if (database && (!invoice.id || !customerId || invoice.status !== 'paid')) {
+    if (!invoice.id || !customerId || invoice.status !== 'paid') {
       throw new Error('Incomplete or unpaid subscription invoice');
     }
-    const d1Account = database
-      ? await readD1InvoiceAccount(database, customerId!, subscriptionId, invoice.id)
-      : undefined;
+    const d1Account = await readD1InvoiceAccount(database, customerId, subscriptionId, invoice.id);
 
     const subscriptionMetadata =
       invoiceWithSub.parent?.subscription_details?.metadata ??
@@ -306,17 +278,7 @@ export class InvoiceHandler {
     // both handlers converge on one dedupe key.
     const initialSourceObjectId = invoice.id;
     if (billingReason === 'subscription_create') {
-      const refId = `invoice_${invoice.id}`;
-      const existingCredit = d1Account
-        ? d1Account.existing_grant
-        : (
-            await supabaseAdmin
-              .from('credit_transactions')
-              .select('id')
-              .eq('reference_id', refId)
-              .limit(1)
-              .maybeSingle()
-          ).data;
+      const existingCredit = d1Account.existing_grant;
 
       if (existingCredit) {
         console.log(
@@ -325,15 +287,7 @@ export class InvoiceHandler {
         // Still fire purchase_confirmed as a fallback — the checkout handler may have
         // skipped analytics if price resolution failed (see payment.handler.ts).
         // Fire-and-forget; never blocks the webhook.
-        const skipProfile =
-          d1Account ??
-          (
-            await supabaseAdmin
-              .from('profiles')
-              .select('id, subscription_tier')
-              .eq('stripe_customer_id', customerId ?? '')
-              .maybeSingle()
-          ).data;
+        const skipProfile = d1Account;
         if (skipProfile?.id && hasRecognizedCharge) {
           await trackPaymentRecovered({
             userId: skipProfile.id,
@@ -391,39 +345,7 @@ export class InvoiceHandler {
     }
 
     // Get the user ID from the customer
-    const profile =
-      d1Account ??
-      (
-        await supabaseAdmin
-          .from('profiles')
-          .select('id, subscription_tier, subscription_credits_balance, purchased_credits_balance')
-          .eq('stripe_customer_id', customerId ?? '')
-          .maybeSingle()
-      ).data;
-
-    // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
-    // In production, throw error so Stripe will retry
-    if (!profile) {
-      if (isTest()) {
-        console.warn(
-          `[WEBHOOK_TEST_MODE] No profile found for customer ${customerId} - skipping in test mode`,
-          {
-            invoiceId: invoice.id,
-            subscriptionId,
-            customerId,
-            timestamp: new Date().toISOString(),
-          }
-        );
-        return; // Return early in test mode - webhook returns 200
-      }
-      console.error(`[WEBHOOK_RETRY] No profile found for customer ${customerId}`, {
-        invoiceId: invoice.id,
-        subscriptionId,
-        customerId,
-        timestamp: new Date().toISOString(),
-      });
-      throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
-    }
+    const profile = d1Account;
 
     const userId = profile.id;
 
@@ -495,21 +417,16 @@ export class InvoiceHandler {
     if (priceId) {
       try {
         assertKnownPriceId(priceId);
-        if (database) basePriceId = priceId;
+        basePriceId = priceId;
       } catch {
         // Throwaway price ID from price_data — resolve via subscription metadata
-        try {
-          const sub = await stripe.subscriptions.retrieve(subscriptionId);
-          const providerCustomer =
-            typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
-          if (database && (sub.id !== subscriptionId || providerCustomer !== customerId)) {
-            throw new Error('Stripe invoice subscription ownership could not be verified');
-          }
-          const subPlanKey = sub.metadata?.plan_key || fallbackPlanKey;
-          if (subPlanKey) basePriceId = getBasePriceIdByPlanKey(subPlanKey) ?? priceId;
-        } catch (error) {
-          if (database) throw error;
+        const sub = await stripe.subscriptions.retrieve(subscriptionId);
+        const providerCustomer = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
+        if (sub.id !== subscriptionId || providerCustomer !== customerId) {
+          throw new Error('Stripe invoice subscription ownership could not be verified');
         }
+        const subPlanKey = sub.metadata?.plan_key || fallbackPlanKey;
+        if (subPlanKey) basePriceId = getBasePriceIdByPlanKey(subPlanKey) ?? priceId;
       }
     }
 
@@ -532,25 +449,6 @@ export class InvoiceHandler {
       throw error;
     }
 
-    // In test environment, use simplified logic
-    const isTestMode =
-      serverEnv.ENV === 'test' ||
-      serverEnv.STRIPE_SECRET_KEY?.includes('test') ||
-      !STRIPE_WEBHOOK_SECRET ||
-      STRIPE_WEBHOOK_SECRET === 'whsec_test_YOUR_STRIPE_WEBHOOK_SECRET_HERE' ||
-      STRIPE_WEBHOOK_SECRET === 'whsec_test_secret';
-
-    if (!database && !isTestMode) {
-      // In production, fetch the full subscription to ensure we have latest status
-      try {
-        await stripe.subscriptions.retrieve(subscriptionId);
-        // Defer to subscription handler for the update
-        // This ensures consistency between invoice and subscription events
-      } catch (error) {
-        console.error('Failed to retrieve subscription from Stripe:', error);
-      }
-    }
-
     // Get plan details from unified resolver
     const planDetails = resolvePlanOrPack(basePriceId);
     if (!planDetails || planDetails.type !== 'plan') {
@@ -566,11 +464,8 @@ export class InvoiceHandler {
     }
 
     const creditsToAdd = planDetails.creditsPerCycle!;
-    // Calculate total balance from both pools
-    const currentBalance =
-      (profile.subscription_credits_balance ?? 0) + (profile.purchased_credits_balance ?? 0);
-    // The first invoice grants the full first month, never capped or expired: checkout does the same
-    // (add_subscription_credits). Whichever handler runs first owns invoice_<id>, so a cap here would
+    // The first invoice grants the full first month, never capped or expired: checkout does the same.
+    // Whichever handler runs first owns invoice_<id>, so a cap here would
     // zero Business (maxRollover 0) and holders of purchased credits.
     const isInitialGrant = billingReason === 'subscription_create';
     const maxRollover = isInitialGrant
@@ -584,10 +479,10 @@ export class InvoiceHandler {
       ? 'never'
       : (planConfig?.creditsExpiration?.mode ?? 'never');
     let actualCreditsToAdd: number;
-    if (database && billingReason === 'subscription_update') {
+    if (billingReason === 'subscription_update') {
       // The subscription change applies the tier difference with its own durable reference.
       actualCreditsToAdd = 0;
-    } else if (database) {
+    } else {
       actualCreditsToAdd = await applyD1SubscriptionInvoice(
         userId,
         invoice.id,
@@ -596,81 +491,6 @@ export class InvoiceHandler {
         expirationMode,
         planDetails.name
       );
-    } else {
-      const { newBalance, expiredAmount } = calculateBalanceWithExpiration({
-        currentBalance,
-        newCredits: creditsToAdd,
-        expirationMode,
-        maxRollover,
-      });
-
-      // If credits are expiring, call the expiration RPC first
-      if (expiredAmount > 0) {
-        console.log(
-          `Expiring ${expiredAmount} credits for user ${userId} (mode: ${expirationMode})`
-        );
-
-        try {
-          const { data: expiredCount, error: expireError } = await supabaseAdmin.rpc(
-            'expire_subscription_credits',
-            {
-              target_user_id: userId,
-              expiration_reason: expirationMode === 'end_of_cycle' ? 'cycle_end' : 'rolling_window',
-              subscription_stripe_id: subscriptionId,
-              cycle_end_date: invoice.period_end
-                ? new Date(invoice.period_end * 1000).toISOString()
-                : null,
-            }
-          );
-
-          if (expireError) {
-            console.error('Error expiring credits:', expireError);
-            throw new Error(`Failed to expire subscription credits: ${expireError.message}`);
-          } else {
-            console.log(`Successfully expired ${expiredCount ?? 0} credits for user ${userId}`);
-          }
-        } catch (error) {
-          console.error('Exception expiring credits:', error);
-          throw error;
-        }
-      }
-
-      // Now add the new subscription credits
-      actualCreditsToAdd = newBalance - (expiredAmount > 0 ? 0 : currentBalance);
-
-      if (actualCreditsToAdd > 0) {
-        // Build description based on expiration
-        let description = `Monthly subscription renewal - ${planDetails.name} plan`;
-
-        if (expiredAmount > 0) {
-          description += ` (${expiredAmount} credits expired, ${actualCreditsToAdd} new credits added)`;
-        } else if (actualCreditsToAdd < creditsToAdd) {
-          description += ` (capped from ${creditsToAdd} due to rollover limit of ${maxRollover})`;
-        }
-
-        // MEDIUM-5: Use consistent invoice reference format for refund correlation
-        const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-          target_user_id: userId,
-          amount: actualCreditsToAdd,
-          ref_id: `invoice_${invoice.id}`,
-          description,
-        });
-
-        if (error) {
-          console.error('Error adding subscription credits:', error);
-          throw new Error(
-            `Failed to add subscription credits for invoice ${invoice.id}: ${error.message}`
-          );
-        } else {
-          console.log(
-            `Added ${actualCreditsToAdd} subscription credits to user ${userId} from ${planDetails.name} plan (balance: ${currentBalance} → ${newBalance}, mode: ${expirationMode})`
-          );
-        }
-      } else if (expiredAmount === 0) {
-        console.log(
-          `Skipped adding credits for user ${userId}: already at max rollover (${currentBalance}/${maxRollover})`
-        );
-      }
     }
 
     // Track recurring analytics only for a paid, positive recurring charge. The first invoice
@@ -776,7 +596,7 @@ export class InvoiceHandler {
    * Handle failed invoice payment
    */
   static async handleInvoicePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
-    const database = configuredApplicationDatabase('SUBSCRIPTION_INVOICES_ON_D1');
+    const database = configuredApplicationDatabase();
     const customerId =
       typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
     const invoiceSubscription =
@@ -788,48 +608,15 @@ export class InvoiceHandler {
       ).subscription;
     const subscriptionId =
       typeof invoiceSubscription === 'string' ? invoiceSubscription : invoiceSubscription?.id;
-    if (database && (!subscriptionId || !customerId)) return;
-    const d1Profile = database
-      ? await applyD1InvoiceFailure(database, customerId!, subscriptionId!, invoice.id)
-      : undefined;
-    if (database && !d1Profile) return;
+    if (!subscriptionId || !customerId) return;
+    const d1Profile = await applyD1InvoiceFailure(database, customerId, subscriptionId, invoice.id);
+    if (!d1Profile) return;
     await recordRetentionBillingEvent(
       { subscriptionId, sourceId: invoice.id, eventType: 'billing_error' },
       database
     );
 
-    // Get the user ID from the customer
-    const profile =
-      d1Profile ??
-      (
-        await supabaseAdmin
-          .from('profiles')
-          .select('id')
-          .eq('stripe_customer_id', customerId ?? '')
-          .maybeSingle()
-      ).data;
-
-    // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
-    // In production, throw error so Stripe will retry
-    if (!profile) {
-      if (isTest()) {
-        console.warn(
-          `[WEBHOOK_TEST_MODE] No profile found for customer ${customerId} - skipping in test mode`,
-          {
-            invoiceId: invoice.id,
-            customerId,
-            timestamp: new Date().toISOString(),
-          }
-        );
-        return; // Return early in test mode - webhook returns 200
-      }
-      console.error(`[WEBHOOK_RETRY] No profile found for customer ${customerId}`, {
-        invoiceId: invoice.id,
-        customerId,
-        timestamp: new Date().toISOString(),
-      });
-      throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
-    }
+    const profile = d1Profile;
 
     const userId = profile.id;
 
@@ -842,16 +629,6 @@ export class InvoiceHandler {
       failureType: this.mapStripeErrorType(invoice.last_finalization_error?.code),
       recoveryChannel: 'invoice_retry',
     });
-
-    // Update profile to indicate payment issue
-    if (!database) {
-      const { error } = await supabaseAdmin
-        .from('profiles')
-        .update({ subscription_status: 'past_due' })
-        .eq('id', userId);
-      if (error) console.error('Error updating profile for failed payment:', error);
-      else console.log(`Marked user ${userId} subscription as past_due`);
-    }
 
     // Track payment failure analytics (fire-and-forget — don't risk webhook retry on analytics failure)
     const lines = (invoice.lines?.data ?? []) as IStripeInvoiceLineItemExtended[];

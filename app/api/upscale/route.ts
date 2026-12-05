@@ -1,6 +1,4 @@
-import { getCloudflareContext } from '@opennextjs/cloudflare';
-import { randomBytes, createHash } from 'node:crypto';
-import type { IUpscaleResponse, ModelId, QualityTier } from '@/shared/types/coreflow.types';
+import type { ModelId, QualityTier } from '@/shared/types/coreflow.types';
 import {
   BoundedJsonBodyTooLargeError,
   readBoundedJsonBody,
@@ -12,15 +10,12 @@ import { parseGa4CookieContext } from '@shared/analytics/ga4-cookie-context';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
 import { createLogger } from '@server/monitoring/logger';
 import { upscaleRateLimit } from '@server/rateLimit';
-import { batchLimitCheck } from '@server/services/batch-limit.service';
 import { AsyncUpscaleError, asyncUpscaleService } from '@server/services/async-upscale.service';
 import { ensureAntiFreeloaderProfile } from '@server/services/anti-freeloader.service';
 import {
   AIGenerationError,
   InsufficientCreditsError,
 } from '@server/services/image-generation.service';
-import { ImageProcessorFactory } from '@server/services/image-processor.factory';
-import type { ICreditDeduction } from '@server/services/image-processor.interface';
 import { LLMImageAnalyzer } from '@server/services/llm-image-analyzer';
 import {
   getAutoEligibleModels,
@@ -36,8 +31,6 @@ import {
   getScalePreservingFallbackCandidates,
   resolveScalePreservingModel,
 } from '@server/services/scale-preserving-model';
-import { creditManager } from '@server/services/replicate/utils/credit-manager';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv, isProduction } from '@shared/config/env';
 import { MODEL_COSTS } from '@shared/config/model-costs.config';
 import {
@@ -67,9 +60,6 @@ import {
 import { NextRequest, NextResponse } from 'next/server';
 import { z, ZodError } from 'zod';
 
-// Delay between AI analysis and image processing to avoid Replicate rate limits
-// Replicate enforces 1 req/sec for low-credit accounts, with ~30s reset on 429
-const RATE_LIMIT_DELAY_MS = 5000;
 const TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE =
   'Image processing is temporarily unavailable due to a provider issue. Your credits have not been charged. Please try again shortly or contact our support team.';
 
@@ -86,30 +76,12 @@ function getSafeReplicateClientMessage(code: string): string {
   }
 }
 
-/**
- * Delay helper to avoid Replicate rate limits when using smart analysis
- */
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 function normalizePaidTier(tier: string | null | undefined): SubscriptionTier {
   // 'starter' is an alias for 'hobby' (the lowest paid tier)
   if (tier === 'starter' || tier === 'hobby' || tier === 'pro' || tier === 'business') {
     return tier === 'starter' ? 'hobby' : tier;
   }
   return 'hobby';
-}
-
-function isHttpsProviderOutput(value: unknown): value is string {
-  if (typeof value !== 'string' || !value.trim()) return false;
-
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password;
-  } catch {
-    return false;
-  }
 }
 
 async function trackCreditWallShown(
@@ -244,11 +216,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   let resolvedTier: QualityTier | undefined;
   let resolvedModelId: ModelId | undefined;
   let inputDimensions: { width: number; height: number } | null = null;
-  let creditDeduction: ICreditDeduction | undefined;
   let routeRefundAttempted = false;
-  let providerAttemptStarted = false;
-  let batchSlotAcquired = false;
-  let processingProvider: string | undefined;
   let coreTerminalEventEmitted = false;
   const requestId = req.headers.get('x-request-id') || req.headers.get('cf-ray') || undefined;
   const ga4Context = parseGa4CookieContext(req.headers.get('cookie'), serverEnv.GA_MEASUREMENT_ID);
@@ -256,7 +224,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     ...(ga4Context.gaClientId ? { gaClientId: ga4Context.gaClientId } : {}),
     ...(ga4Context.gaSessionId ? { gaSessionId: ga4Context.gaSessionId } : {}),
   };
-  let creditsRefunded = false;
   let asyncHandoff = false;
   let replayError: AsyncUpscaleError | undefined;
   let latestFailure: { failureReason: string } | null = null;
@@ -295,7 +262,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             status: 'failed',
             input_image_path: 'inline://redacted',
             output_image_path: null,
-            credits_used: creditDeduction?.amount ?? 0,
+            credits_used: 0,
             processing_mode: 'standard',
             error_message: failure.failureReason,
             settings: {
@@ -308,7 +275,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             model_id: resolvedModelId ?? null,
             quality_tier: resolvedTier ?? requestedQualityTier ?? null,
             scale: requestedScale ?? null,
-            credits_charged: creditsRefunded ? 0 : (creditDeduction?.amount ?? 0),
+            credits_charged: 0,
           });
         } catch (error) {
           logger.warn('Failed to record upscale failure row', {
@@ -337,7 +304,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         {
           telemetrySource: 'server',
           ...normalizeCoreEventProperties('processing_failed', {
-            provider: processingProvider,
             model: resolvedModelId,
             qualityTier: resolvedTier ?? requestedQualityTier,
             durationMs: Date.now() - startTime,
@@ -354,80 +320,20 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
   };
 
-  const trackImageUpscaled = async (properties: Record<string, unknown>): Promise<void> => {
-    if (!userId || coreTerminalEventEmitted) return;
-
-    coreTerminalEventEmitted = true;
-    try {
-      await trackServerEvent(
-        'image_upscaled',
-        { ...normalizeCoreEventProperties('image_upscaled', properties) },
-        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId, ...ga4EventContext }
-      );
-    } catch {
-      logger.warn('Failed to track image_upscaled event', {
-        failureReason: 'analytics_delivery_failed',
-      });
-    }
-  };
-
   const refundAfterRouteFailure = async (
     failureReason: string,
-    errorDetails: Record<string, unknown> = {},
-    releaseBatchSlot = true
+    errorDetails: Record<string, unknown> = {}
   ): Promise<void> => {
     if (!userId || routeRefundAttempted) {
       return;
     }
 
+    // The route holds no credit reservation: async admission owns the debit and its refund.
     routeRefundAttempted = true;
-    // Every processor owns the reservation after it invokes onCreditsDeducted.
-    // Route-level cleanup still releases the batch slot, but must not issue a
-    // second refund while a timed-out provider call is unwinding.
-    const processorOwnsRefund = providerAttemptStarted && Boolean(creditDeduction);
-    const refunded = processorOwnsRefund
-      ? true
-      : creditDeduction
-        ? await creditManager.refundReservation(
-            userId,
-            creditDeduction,
-            `Route-level refund after upscale failure: ${failureReason}`
-          )
-        : true;
-    creditsRefunded = refunded;
-    const batchSlotReleased =
-      refunded && releaseBatchSlot && batchSlotAcquired
-        ? await batchLimitCheck.release(userId)
-        : false;
-    if (batchSlotReleased) {
-      batchSlotAcquired = false;
-    }
-
     logFailure(
-      creditDeduction
-        ? processorOwnsRefund
-          ? 'credit_refund_owned_by_processor'
-          : refunded
-            ? 'credits_refunded_after_route_failure'
-            : 'credit_refund_failed_after_route_failure'
-        : batchSlotReleased
-          ? 'batch_slot_released_before_credit_deduction'
-          : 'batch_slot_release_failed_before_credit_deduction',
-      {
-        originalFailureReason: failureReason,
-        ...(creditDeduction
-          ? {
-              jobId: creditDeduction.jobId,
-              amount: creditDeduction.amount,
-              subscriptionAmount: creditDeduction.subscriptionAmount,
-              purchasedAmount: creditDeduction.purchasedAmount,
-            }
-          : {}),
-        batchSlotReleaseRequired: releaseBatchSlot,
-        batchSlotReleased,
-        ...errorDetails,
-      },
-      refunded && (!releaseBatchSlot || !batchSlotAcquired || batchSlotReleased) ? 'warn' : 'error'
+      'no_credit_reservation_to_refund',
+      { originalFailureReason: failureReason, ...errorDetails },
+      'warn'
     );
   };
 
@@ -485,13 +391,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Read the durable grant decision first. If setup commits concurrently, the
     // following profile read will see either the granted balance or remain pending.
     const cloudflareAccount = await readConfiguredUpscaleAccount(userId);
-    const { data: grantDecision, error: grantDecisionError } =
-      cloudflareAccount?.grant ??
-      (await supabaseAdmin
-        .from('free_credit_grants')
-        .select('user_id')
-        .eq('user_id', userId)
-        .maybeSingle());
+    const { data: grantDecision, error: grantDecisionError } = cloudflareAccount.grant;
 
     if (grantDecisionError && !(serverEnv.ENV === 'test' && userId.startsWith('mock_user_'))) {
       logFailure('account_setup_decision_lookup_failed', {}, 'error');
@@ -505,15 +405,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // 3. Get user's subscription status and tier to determine limits.
     // Also check purchased_credits_balance to grant paid model access to credit purchasers.
-    const { data: rawProfile, error: profileError } =
-      cloudflareAccount?.profile ??
-      (await supabaseAdmin
-        .from('profiles')
-        .select(
-          'subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance, is_flagged_freeloader, region_tier, signup_country, created_at'
-        )
-        .eq('id', userId)
-        .single());
+    const { data: rawProfile, error: profileError } = cloudflareAccount.profile;
 
     if (profileError && !(serverEnv.ENV === 'test' && userId.startsWith('mock_user_'))) {
       logFailure('account_profile_lookup_failed', {}, 'error');
@@ -556,9 +448,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       };
     })();
 
-    const profile = await ensureAntiFreeloaderProfile(req, userId, effectiveRawProfile, {
-      persist: false,
-    });
+    const profile = await ensureAntiFreeloaderProfile(req, userId, effectiveRawProfile);
 
     if (isAccountSetupPending(profile, Boolean(grantDecision))) {
       logFailure('account_setup_pending');
@@ -814,7 +704,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // 10. New 3-branch logic for quality tier processing
     let resolvedEnhancements = config.additionalOptions;
-    let didRunAIAnalysis = false;
     const modelRegistry = ModelRegistry.getInstance();
 
     // Analysis calls an external LLM. Never pay for it when the request is
@@ -865,7 +754,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         customInstructions:
           analysis.enhancementPrompt || config.additionalOptions.customInstructions,
       };
-      didRunAIAnalysis = true;
       logger.info('AI analysis completed for Auto tier', {
         userId,
         recommendedTier: resolvedTier,
@@ -899,7 +787,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         customInstructions:
           analysis.enhancementPrompt || config.additionalOptions.customInstructions,
       };
-      didRunAIAnalysis = true;
       // Log clearly that we're using the user's selected model, not AI's recommendation
       logger.info('AI enhancement analysis completed - using user-selected model', {
         userId,
@@ -1160,16 +1047,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
               config.nanoBananaProConfig?.resolution
             ),
           });
-    const providerCostAttribution =
-      resolvedModelId !== billingModelId
-        ? {
-            ...providerCostPricing,
-            providerCostUsd:
-              modelRegistry.getModel(resolvedModelId)?.costPerRun ??
-              providerCostPricing.providerCostUsd,
-          }
-        : providerCostPricing;
-
     // The shared provider-aware calculator includes model-specific multipliers
     // for models that do not own a dedicated quality tier.
     creditCost = providerAware.finalCredits;
@@ -1259,349 +1136,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json(result.body, { status: result.status, headers: result.headers });
     }
 
-    // 4. Check batch limit (after rate limit, before processing)
-    // HIGH-8/9 FIX: Use atomic checkAndIncrement to prevent race conditions
-    const batchCheck = await batchLimitCheck.checkAndIncrement(userId, userTier);
-    if (!batchCheck.allowed) {
-      logFailure('batch_limit_exceeded', {
-        tier: userTier,
-        current: batchCheck.current,
-        limit: batchCheck.limit,
-      });
-      const { body, status } = createErrorResponse(
-        ErrorCodes.BATCH_LIMIT_EXCEEDED,
-        `Batch limit exceeded. Your plan allows ${batchCheck.limit} images per hour. ` +
-          `You've processed ${batchCheck.current}. Upgrade for higher limits.`,
-        429,
-        {
-          current: batchCheck.current,
-          limit: batchCheck.limit,
-          resetAt: batchCheck.resetAt.toISOString(),
-          upgradeUrl: '/pricing',
-        }
-      );
-      return NextResponse.json(body, {
-        status,
-        headers: {
-          'X-Batch-Limit': batchCheck.limit.toString(),
-          'X-Batch-Current': batchCheck.current.toString(),
-          'X-Batch-Reset': batchCheck.resetAt.toISOString(),
-        },
-      });
-    }
-    batchSlotAcquired = true;
-
-    // 11. Process image with resolved model and settings
-    let processor;
-    try {
-      processor = ImageProcessorFactory.createProcessorForModel(resolvedModelId);
-    } catch {
-      await refundAfterRouteFailure('selected_processor_unavailable');
-      throw new AsyncUpscaleError(
-        TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE,
-        ErrorCodes.AI_UNAVAILABLE,
-        503
-      );
-    }
-
-    logger.info('Using image processor', {
-      provider: processor.providerName,
-      resolvedTier,
-      resolvedModelId,
-      resolvedEnhancements,
-      creditCost,
-    });
-    processingProvider = processor.providerName;
-
-    // Track upscale started event (before processing begins)
-    await trackServerEvent(
-      'image_upscale_started',
-      {
-        telemetrySource: 'server',
-        inputWidth: inputDimensions?.width,
-        inputHeight: inputDimensions?.height,
-        scaleFactor: config.scale,
-        qualityTier: resolvedTier,
-        modelUsed: resolvedModelId,
-      },
-      { apiKey: serverEnv.AMPLITUDE_API_KEY, userId, ...ga4EventContext }
+    // Every registered model runs on Replicate and returns above through the async admission.
+    // There is no synchronous provider path.
+    throw new AsyncUpscaleError(
+      TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE,
+      ErrorCodes.AI_UNAVAILABLE,
+      503
     );
-
-    // Add delay between AI analysis and image processing to avoid Replicate rate limits
-    // Both the analysis (Qwen VL) and processing (upscale models) use Replicate API
-    if (didRunAIAnalysis) {
-      logger.info('Adding rate limit delay after AI analysis', { delayMs: RATE_LIMIT_DELAY_MS });
-      await delay(RATE_LIMIT_DELAY_MS);
-    }
-
-    // Pass pre-calculated creditCost to ensure consistent billing
-    // Add 2-minute timeout to prevent hung requests
-    const PROCESSING_TIMEOUT_MS = 120000;
-
-    const providerPermitAcquired = await providerHealthService.acquireProcessingPermit();
-    if (!providerPermitAcquired) {
-      const batchSlotReleased = await batchLimitCheck.release(userId);
-      if (batchSlotReleased) {
-        batchSlotAcquired = false;
-      }
-      logFailure('provider_circuit_probe_in_progress', { batchSlotReleased });
-      const { body, status } = createErrorResponse(
-        ErrorCodes.AI_UNAVAILABLE,
-        TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE,
-        503,
-        {
-          providerUnavailable: true,
-          suppressPurchaseCtas: true,
-        }
-      );
-      return NextResponse.json(body, { status });
-    }
-
-    providerAttemptStarted = true;
-    const processingAbortController = new AbortController();
-    const processingDeadlineAt = Date.now() + PROCESSING_TIMEOUT_MS;
-    let processingTimeout: ReturnType<typeof setTimeout> | undefined;
-    const processingPromise = processor.processImage(userId, legacyInputForProcessor as never, {
-      creditCost,
-      reservationJobId: validatedInput.jobId,
-      workerRayId: req.headers.get('cf-ray') ?? undefined,
-      deadlineAt: processingDeadlineAt,
-      signal: processingAbortController.signal,
-      costAttribution: {
-        modelId: resolvedModelId,
-        qualityTier: resolvedTier,
-        scale: config.scale,
-        effectiveResolution: providerCostAttribution.effectiveResolution,
-        providerCostUsd: providerCostAttribution.providerCostUsd,
-        creditsCharged: creditCost,
-        pricingModel: providerCostAttribution.pricingModel,
-      },
-      onCreditsDeducted: deduction => {
-        creditDeduction = deduction;
-      },
-    });
-    const result = await Promise.race([
-      processingPromise,
-      new Promise<never>((_, reject) => {
-        processingTimeout = setTimeout(() => {
-          processingAbortController.abort();
-          // Keep the processor's reservation refund alive after the timeout response.
-          try {
-            getCloudflareContext().ctx.waitUntil(
-              processingPromise.then(
-                () => {},
-                () => {}
-              )
-            );
-          } catch {
-            // Local Next.js has no Workers execution context.
-          }
-          reject(
-            new ReplicateError(
-              'Image processing timeout - request took longer than 2 minutes',
-              'TIMEOUT'
-            )
-          );
-        }, PROCESSING_TIMEOUT_MS);
-      }),
-    ]).finally(() => {
-      if (processingTimeout) clearTimeout(processingTimeout);
-    });
-    providerAttemptStarted = false;
-
-    const hasInlineProviderOutput = typeof result.imageData === 'string';
-    if (hasInlineProviderOutput || !isHttpsProviderOutput(result.imageUrl)) {
-      logFailure('inline_provider_output_rejected', {
-        hasImageUrl: Boolean(result.imageUrl),
-        hasImageData: hasInlineProviderOutput,
-      });
-      await refundAfterRouteFailure('inline_provider_output_rejected', {
-        hasImageUrl: Boolean(result.imageUrl),
-        hasImageData: hasInlineProviderOutput,
-      });
-      await trackProcessingFailure({
-        errorType: 'inline_provider_output_rejected',
-        reason: 'inline_provider_output_rejected',
-        retryable: true,
-      });
-      const { body, status } = createErrorResponse(
-        ErrorCodes.AI_UNAVAILABLE,
-        TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE,
-        503,
-        { suppressPurchaseCtas: true }
-      );
-      return NextResponse.json(body, { status });
-    }
-
-    await providerHealthService.recordSuccess();
-
-    const deliveryToken = randomBytes(32).toString('base64url');
-    const deliveryTokenHash = createHash('sha256').update(deliveryToken).digest('hex');
-    const deliverableOutput = {
-      imageUrl: result.imageUrl,
-      mimeType: result.mimeType,
-      expiresAt: result.expiresAt,
-    };
-    let recordedDeliverableOutput = false;
-    if (creditDeduction) {
-      try {
-        recordedDeliverableOutput = await creditManager.recordDeliverableOutput(
-          userId,
-          creditDeduction.jobId,
-          {
-            imageUrl: deliverableOutput.imageUrl,
-            mimeType: deliverableOutput.mimeType,
-            expiresAt: deliverableOutput.expiresAt,
-            deliveryTokenHash,
-          }
-        );
-      } catch {
-        recordedDeliverableOutput = false;
-      }
-    }
-    if (!recordedDeliverableOutput) {
-      await refundAfterRouteFailure('durable_result_not_deliverable', {
-        hasImageUrl: Boolean(deliverableOutput.imageUrl),
-        hasImageData: Boolean(result.imageData),
-      });
-      await trackProcessingFailure({
-        errorType: 'durable_result_not_deliverable',
-        reason: 'durable_result_not_deliverable',
-        retryable: true,
-      });
-      const { body, status } = createErrorResponse(
-        ErrorCodes.AI_UNAVAILABLE,
-        TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE,
-        503,
-        { suppressPurchaseCtas: true }
-      );
-      return NextResponse.json(body, { status });
-    }
-
-    const durationMs = Date.now() - startTime;
-    const processingMetadata = result as typeof result & {
-      actualModelId?: unknown;
-      actualProviderCostUsd?: unknown;
-      providerAttemptCount?: unknown;
-    };
-    const actualProcessingModelId =
-      typeof processingMetadata.actualModelId === 'string'
-        ? processingMetadata.actualModelId
-        : resolvedModelId;
-    const actualProviderCostUsd =
-      typeof processingMetadata.actualProviderCostUsd === 'number'
-        ? processingMetadata.actualProviderCostUsd
-        : undefined;
-    const providerAttemptCount =
-      typeof processingMetadata.providerAttemptCount === 'number'
-        ? processingMetadata.providerAttemptCount
-        : undefined;
-
-    // Track upscale completion event (separate from image_upscaled for funnel analysis)
-    await trackServerEvent(
-      'upscale_completed',
-      {
-        telemetrySource: 'server',
-        durationMs,
-        modelUsed: actualProcessingModelId,
-        inputResolution: inputDimensions
-          ? `${inputDimensions.width}x${inputDimensions.height}`
-          : undefined,
-        outputResolution: inputDimensions
-          ? `${inputDimensions.width * config.scale}x${inputDimensions.height * config.scale}`
-          : undefined,
-        success: true,
-      },
-      { apiKey: serverEnv.AMPLITUDE_API_KEY, userId, ...ga4EventContext }
-    );
-
-    // Get the actual model config for display name
-    const modelConfig = modelRegistry.getModel(actualProcessingModelId);
-    const modelDisplayName = modelConfig?.displayName || actualProcessingModelId;
-
-    // Calculate output dimensions for dimension reporting
-    // For enhancement-only models (flux-2-pro, qwen-image-edit), dimensions don't change
-    // For true upscaling models, output = input * requested scale
-    const supportsUpscale = modelConfig?.capabilities?.includes('upscale') ?? false;
-    const actualScale = supportsUpscale ? config.scale : 1;
-
-    const dimensions = inputDimensions
-      ? {
-          input: { width: inputDimensions.width, height: inputDimensions.height },
-          output: {
-            width: inputDimensions.width * actualScale,
-            height: inputDimensions.height * actualScale,
-          },
-          actualScale,
-        }
-      : undefined;
-
-    // The canonical success event contains only bounded processing context.
-    await trackImageUpscaled({
-      qualityTier: resolvedTier,
-      scaleFactor: config.scale,
-      inputWidth: dimensions?.input.width,
-      inputHeight: dimensions?.input.height,
-      outputWidth: dimensions?.output.width,
-      outputHeight: dimensions?.output.height,
-      fileType: effectiveMimeType,
-      fileSizeBytes: inputFileSizeBytes,
-      durationMs,
-    });
-
-    logger.info('Upscale completed', {
-      userId,
-      durationMs,
-      creditsUsed: creditCost,
-      originalTier: config.qualityTier,
-      usedTier: resolvedTier,
-      modelUsed: actualProcessingModelId,
-      ...(actualProviderCostUsd !== undefined ? { actualProviderCostUsd } : {}),
-      ...(providerAttemptCount !== undefined ? { providerAttemptCount } : {}),
-      smartAnalysis: config.additionalOptions.smartAnalysis,
-    });
-
-    // Return successful response with enhanced information
-
-    const response: IUpscaleResponse = {
-      success: true,
-      expiresAt:
-        typeof deliverableOutput.expiresAt === 'number' ? deliverableOutput.expiresAt : undefined, // Expiry timestamp for staged output
-      mimeType: deliverableOutput.mimeType || 'image/png',
-      processing: {
-        modelUsed: actualProcessingModelId,
-        modelDisplayName,
-        processingTimeMs: durationMs,
-        creditsUsed: creditCost,
-        creditsRemaining: result.creditsRemaining,
-        reservationJobId: creditDeduction?.jobId,
-        deliveryToken,
-        ...(isInternalScaleFallback ? { dimensionPreservingFallback: true } : {}),
-      },
-      // Include usedTier for Auto tier responses so UI can show what was actually used
-      usedTier: config.qualityTier === 'auto' ? resolvedTier : undefined,
-      analysis: {
-        contentType: undefined, // Would be populated if analyze-image was called first
-        modelRecommendation: config.qualityTier === 'auto' ? undefined : actualProcessingModelId,
-      },
-      // Include dimension information for verification
-      dimensions,
-    };
-
-    // HIGH-8/9 FIX: increment is no longer needed - checkAndIncrement handles it atomically
-    // Get updated batch usage to include in response headers
-    const batchUsage = await batchLimitCheck.getUsage(userId, userTier);
-
-    // 12. Return successful response with enhanced information and batch headers
-    return NextResponse.json(response, {
-      headers: {
-        'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer',
-        'X-Batch-Limit': batchUsage.limit.toString(),
-        'X-Batch-Current': batchUsage.current.toString(),
-        'X-Batch-Reset': batchUsage.resetAt.toISOString(),
-      },
-    });
   } catch (error) {
     if (error instanceof AsyncUpscaleError) {
       const { body, status } = createErrorResponse(
@@ -1682,13 +1223,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       if (userId) {
         await trackCreditWallShown(userId, creditCost, availableCredits);
       }
-      if (providerAttemptStarted) {
-        await trackProcessingFailure({
-          errorType: 'insufficient_credits',
-          reason: 'insufficient_credits',
-          retryable: false,
-        });
-      }
       const { body, status } = createErrorResponse(
         ErrorCodes.INSUFFICIENT_CREDITS,
         `You have insufficient credits. This operation requires ${creditCost} credit${creditCost > 1 ? 's' : ''}.`,
@@ -1700,22 +1234,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Handle Replicate errors
     if (error instanceof ReplicateError) {
-      if (
-        providerAttemptStarted &&
-        !['SAFETY', 'INVALID_INPUT', 'IMAGE_TOO_LARGE'].includes(error.code)
-      ) {
-        await providerHealthService.recordFailure(
-          error.providerStatus === 402
-            ? 'billing'
-            : error.code === 'RATE_LIMITED'
-              ? 'rate_limited'
-              : error.code === 'AUTHENTICATION_FAILED'
-                ? 'authentication'
-                : error.code === 'TIMEOUT'
-                  ? 'timeout'
-                  : 'provider_unavailable'
-        );
-      }
       const isUserAttributableProviderError = [
         'SAFETY',
         'IMAGE_TOO_LARGE',
@@ -1748,14 +1266,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         },
         'error'
       );
-      await refundAfterRouteFailure(
-        `replicate_${String(error.code).toLowerCase()}`,
-        {
-          errorType: `replicate_${error.code}`,
-          replicateCode: error.code,
-        },
-        !['SAFETY', 'INVALID_INPUT', 'IMAGE_TOO_LARGE'].includes(error.code)
-      );
+      await refundAfterRouteFailure(`replicate_${String(error.code).toLowerCase()}`, {
+        errorType: `replicate_${error.code}`,
+        replicateCode: error.code,
+      });
 
       // Track processing failed event for Replicate errors
       if (userId) {
@@ -1787,11 +1301,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Handle AI generation errors
     if (error instanceof AIGenerationError) {
-      if (providerAttemptStarted && error.finishReason !== 'SAFETY') {
-        await providerHealthService.recordFailure(
-          error.message.toLowerCase().includes('timeout') ? 'timeout' : 'provider_unavailable'
-        );
-      }
       const statusCode = error.finishReason === 'SAFETY' ? 422 : 503;
       const errorCode =
         error.finishReason === 'SAFETY' ? ErrorCodes.INVALID_REQUEST : ErrorCodes.AI_UNAVAILABLE;
@@ -1803,14 +1312,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         },
         'error'
       );
-      await refundAfterRouteFailure(
-        `ai_generation_${String(error.finishReason).toLowerCase()}`,
-        {
-          errorType: `ai_generation_${error.finishReason}`,
-          finishReason: error.finishReason,
-        },
-        error.finishReason !== 'SAFETY'
-      );
+      await refundAfterRouteFailure(`ai_generation_${String(error.finishReason).toLowerCase()}`, {
+        errorType: `ai_generation_${error.finishReason}`,
+        finishReason: error.finishReason,
+      });
 
       // Track processing failed event for AI generation errors
       if (userId) {
@@ -1844,10 +1349,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     // Handle unexpected errors
-    const failedDuringProviderAttempt = providerAttemptStarted;
-    if (failedDuringProviderAttempt) {
-      await providerHealthService.recordFailure('internal');
-    }
     logFailure(
       'unexpected_internal_error',
       {
@@ -1879,9 +1380,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const { body, status } = createErrorResponse(
-      failedDuringProviderAttempt ? ErrorCodes.AI_UNAVAILABLE : ErrorCodes.INTERNAL_ERROR,
+      ErrorCodes.INTERNAL_ERROR,
       TEMPORARY_PROCESSING_UNAVAILABLE_MESSAGE,
-      failedDuringProviderAttempt ? 503 : 500
+      500
     );
     return NextResponse.json(body, { status });
   } finally {

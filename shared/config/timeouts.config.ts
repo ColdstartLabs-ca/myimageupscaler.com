@@ -72,7 +72,6 @@ export const TIMEOUTS = {
   STRIPE_TIMEOUT: 10000,
   REPLICATE_TIMEOUT: 300000, // 5 minutes
   GEMINI_TIMEOUT: 60000,
-  SUPABASE_TIMEOUT: 10000,
 
   // Misc utility timeouts
   PING_TIMEOUT: 3000,

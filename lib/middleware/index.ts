@@ -11,10 +11,5 @@ export {
   applyPublicRateLimit,
   applyUserRateLimit,
 } from './rateLimit';
-export {
-  verifyApiAuth,
-  addUserContextHeaders,
-  handlePageAuth,
-  legacyExchangePending,
-} from './auth';
+export { verifyApiAuth, addUserContextHeaders, handlePageAuth } from './auth';
 export { verifyBlogApiAuth, blogApiErrorResponse } from './blogApiAuth';

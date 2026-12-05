@@ -39,8 +39,30 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@opennextjs/cloudflare', () => ({
   getCloudflareContext: mocks.getCloudflareContext,
 }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
+vi.mock('@server/cloudflare/async-upscale-store', async importOriginal => {
+  const actual = await importOriginal<typeof import('@server/cloudflare/async-upscale-store')>();
+  return {
+    cloudflareUpscaleStore: () =>
+      mocks.getCloudflareContext()?.env?.CREDIT_AUTHORITY
+        ? actual.cloudflareUpscaleStore()
+        : async (name: string, args: Record<string, unknown>) => {
+            const { data, error } = await mocks.rpc(name, args);
+            if (error) throw new Error(error.message);
+            return data;
+          },
+  };
+});
+vi.mock('@server/cloudflare/upscale-account', () => ({
+  readConfiguredUpscaleAccount: async (userId: string) => ({
+    grant: await mocks
+      .from('free_credit_grants')
+      .select('user_id')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    profile: await mocks.from('profiles').select('*').eq('id', userId).single(),
+  }),
+  readModelEntitlementProfile: async (userId: string) =>
+    mocks.from('profiles').select('*').eq('id', userId).single(),
 }));
 vi.mock('@server/analytics', () => ({ trackServerEvent: mocks.track }));
 vi.mock('@server/monitoring/logger', () => ({
@@ -49,13 +71,6 @@ vi.mock('@server/monitoring/logger', () => ({
 vi.mock('@server/rateLimit', () => ({ upscaleRateLimit: { limit: mocks.rateLimit } }));
 vi.mock('@server/services/anti-freeloader.service', () => ({
   ensureAntiFreeloaderProfile: (_request: unknown, _owner: string, profile: unknown) => profile,
-}));
-vi.mock('@server/services/batch-limit.service', () => ({
-  batchLimitCheck: {
-    checkAndIncrement: mocks.batchCheck,
-    release: mocks.batchRelease,
-    getUsage: () => ({ current: 1, limit: 50, resetAt: new Date(Date.now() + 3600000) }),
-  },
 }));
 vi.mock('@server/services/provider-health.service', () => ({
   providerHealthService: {
@@ -1634,47 +1649,17 @@ describe('authenticated async upscale contract', () => {
     expect(mocks.refund).not.toHaveBeenCalled();
   });
 
-  it('retains the synchronous Gemini call lane and existing success payload', async () => {
+  it('fails closed for a model with no async provider path', async () => {
     const registry = ModelRegistry.getInstance();
-    // Current registry entries all use Replicate; this fixture selects the
-    // retained Gemini branch without replacing pricing or processing logic.
     const originalModel = registry.getModel.bind(registry);
     vi.spyOn(registry, 'getModel').mockImplementation(modelId => {
       const model = originalModel(modelId);
       return modelId === 'real-esrgan' && model ? { ...model, provider: 'gemini' } : model;
     });
-    mocks.createProcessor.mockReturnValue({
-      providerName: 'Gemini',
-      processImage: mocks.processImage,
-    });
-    mocks.processImage.mockImplementation(async (_owner, _input, options) => {
-      options.onCreditsDeducted({
-        jobId: JOB_ID,
-        amount: 1,
-        newBalance: 99,
-        subscriptionAmount: 1,
-        purchasedAmount: 0,
-      });
-      return {
-        imageUrl: 'https://replicate.delivery/gemini.png',
-        mimeType: 'image/png',
-        creditsRemaining: 99,
-      };
-    });
     const response = await route.POST(request());
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      success: true,
-      processing: {
-        reservationJobId: JOB_ID,
-        creditsUsed: 1,
-        creditsRemaining: 99,
-        deliveryToken: expect.any(String),
-      },
-    });
-    expect(mocks.processImage).toHaveBeenCalledOnce();
+    expect(response.status).toBe(503);
+    expect(mocks.processImage).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(rpcCalls('admit_async_upscale_job')).toEqual([]);
-    expect(mocks.recordOutput).toHaveBeenCalledOnce();
   });
 });

@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const captureAnalyticsIntentMock = vi.hoisted(() => vi.fn());
 const trackServerEventMock = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
-const getUserMock = vi.hoisted(() => vi.fn());
 const configuredDatabaseMock = vi.hoisted(() => vi.fn());
 const verifyApiAuthMock = vi.hoisted(() => vi.fn());
 
@@ -29,14 +28,6 @@ vi.mock('@server/services/revenue-recovery.service', () => ({
 
 vi.mock('@server/analytics', () => ({
   trackServerEvent: trackServerEventMock,
-}));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    auth: {
-      getUser: getUserMock,
-    },
-  },
 }));
 
 vi.mock('@shared/config/env', () => ({
@@ -71,7 +62,6 @@ describe('POST /api/analytics/event recovery intents', () => {
     configuredDatabaseMock.mockReturnValue(undefined);
     captureAnalyticsIntentMock.mockResolvedValue(true);
     trackServerEventMock.mockResolvedValue(true);
-    getUserMock.mockResolvedValue({ data: { user: null }, error: null });
   });
 
   test('should capture checkout recovery intent for authenticated analytics events', async () => {

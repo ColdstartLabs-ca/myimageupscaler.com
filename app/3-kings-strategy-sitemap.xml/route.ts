@@ -11,7 +11,6 @@
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { readThreeKingsSitemap } from '@server/cloudflare/three-kings-sitemap';
 import { NextResponse } from 'next/server';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 const CACHE_HEADERS = {
   'Content-Type': 'application/xml',
@@ -37,30 +36,9 @@ function emptyXml(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>`;
 }
 
-async function readLegacySitemap(): Promise<
-  { url: string; opportunity_score: number; last_refreshed_at: string }[]
-> {
-  const { data: syncRun } = await supabaseAdmin
-    .from('sync_runs')
-    .select('id, metadata')
-    .eq('job_type', 'three_kings_sitemap_refresh')
-    .eq('status', 'completed')
-    .order('completed_at', { ascending: false })
-    .limit(1)
-    .single();
-  if (!syncRun?.metadata?.refreshRunId) return [];
-  const { data: entries } = await supabaseAdmin
-    .from('three_kings_sitemap_entries')
-    .select('url, opportunity_score, last_refreshed_at')
-    .eq('refresh_run_id', syncRun.metadata.refreshRunId as string)
-    .order('opportunity_score', { ascending: false });
-  return entries ?? [];
-}
-
 export async function GET(): Promise<NextResponse> {
   try {
-    const database = configuredApplicationDatabase('THREE_KINGS_ON_D1');
-    const entries = database ? await readThreeKingsSitemap(database) : await readLegacySitemap();
+    const entries = await readThreeKingsSitemap(configuredApplicationDatabase());
     if (entries.length === 0) {
       return new NextResponse(emptyXml(), { headers: CACHE_HEADERS });
     }

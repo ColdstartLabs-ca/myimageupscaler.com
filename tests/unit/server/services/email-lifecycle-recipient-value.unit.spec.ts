@@ -4,6 +4,16 @@ import { EmailLifecycleService } from '@server/services/email-lifecycle.service'
 const sendMock = vi.hoisted(() => vi.fn());
 const healthStop = vi.hoisted(() => ({ value: false }));
 const healthSince = vi.hoisted(() => [] as string[]);
+const delivery = vi.hoisted(() => ({
+  lifecycleHealthStops: vi.fn(),
+  readDueLifecycleRows: vi.fn(),
+  readLifecycleQueueHealth: vi.fn(),
+  claimLifecycleDelivery: vi.fn(),
+  beginLifecycleDelivery: vi.fn(),
+  finishLifecycleDelivery: vi.fn(),
+  cancelExpiredLifecycleRows: vi.fn(),
+  readLifecycleSuppressionHistory: vi.fn(),
+}));
 const queueHealthRows = vi.hoisted(
   () =>
     [
@@ -132,42 +142,22 @@ vi.mock('@server/services/email-content-recommendation.service', () => ({
 vi.mock('@server/services/revenue-recovery.service', () => ({
   getRevenueRecoveryService: () => ({ queueEligibleRecoveryEmails: vi.fn() }),
 }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    rpc: vi.fn((name: string, args?: { p_since?: string }) => {
-      if (name === 'get_email_lifecycle_health') {
-        if (args?.p_since) healthSince.push(args.p_since);
-        return Promise.resolve({ data: [{ stop_recommended: healthStop.value }], error: null });
-      }
-      if (name === 'get_due_email_lifecycle_queue')
-        return Promise.resolve({ data: dueRows, error: null });
-      if (name === 'get_email_lifecycle_queue_health')
-        return Promise.resolve({ data: queueHealthRows, error: null });
-      if (name === 'claim_email_lifecycle_queue_row_for_delivery')
-        return Promise.resolve({ data: 'claimed', error: null });
-      return Promise.resolve({ data: null, error: null });
-    }),
-    from: vi.fn(() => {
-      const state: Record<string, unknown> = {};
-      const chain: Record<string, unknown> = {};
-      for (const method of ['eq', 'neq', 'in', 'gte', 'lte', 'order', 'limit']) {
-        chain[method] = vi.fn((field: string, value: unknown) => {
-          state[field] = value;
-          return chain;
-        });
-      }
-      chain.maybeSingle = vi.fn(async () => ({
-        data: { marketing_emails: true, product_updates: true },
-        error: null,
-      }));
-      chain.select = vi.fn(() => chain);
-      chain.insert = vi.fn(() => chain);
-      chain.update = vi.fn(() => chain);
-      chain.then = (resolve: (value: unknown) => unknown) =>
-        Promise.resolve(resolve({ data: [], error: null }));
-      return chain;
-    }),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: () => ({ bind: () => ({}) }),
+    batch: async () => [{ results: [] }],
+  }),
+}));
+vi.mock('@server/cloudflare/email-lifecycle-delivery', () => delivery);
+vi.mock('@server/cloudflare/lifecycle-holdout', () => ({
+  releaseD1LifecycleHoldout: vi.fn().mockResolvedValue(0),
+}));
+vi.mock('@server/cloudflare/email-preferences', () => ({
+  readEmailPreferences: vi.fn().mockResolvedValue({
+    marketing_emails: true,
+    product_updates: true,
+    low_credit_alerts: true,
+  }),
 }));
 
 describe('EmailLifecycleService recipient-value delivery integration', () => {
@@ -175,7 +165,27 @@ describe('EmailLifecycleService recipient-value delivery integration', () => {
     vi.clearAllMocks();
     healthStop.value = false;
     healthSince.length = 0;
+    delivery.lifecycleHealthStops.mockImplementation(async (_database: unknown, since: string) => {
+      healthSince.push(since);
+      return healthStop.value;
+    });
+    delivery.readDueLifecycleRows.mockImplementation(async () => dueRows);
+    delivery.readLifecycleQueueHealth.mockImplementation(async () => queueHealthRows[0]);
+    delivery.claimLifecycleDelivery.mockResolvedValue({ status: 'claimed', claimId: 'claim-1' });
+    delivery.beginLifecycleDelivery.mockResolvedValue(true);
+    delivery.finishLifecycleDelivery.mockResolvedValue(true);
+    delivery.cancelExpiredLifecycleRows.mockResolvedValue(0);
+    delivery.readLifecycleSuppressionHistory.mockResolvedValue({
+      same_campaign: 0,
+      pending_campaign: 0,
+      all_marketing: 0,
+      revenue_recent: 0,
+      revenue_total: 0,
+      lifecycle_total: 0,
+      failures: [],
+    });
     sendMock.mockResolvedValue({
+      success: true,
       skipped: false,
       provider: 'test',
       messageId: 'message-1',

@@ -250,23 +250,17 @@ describe('Subscription Change Fixes', () => {
      */
     it('should use always_invoice for upgrades to charge immediately', () => {
       const fs = require('fs');
-      const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
+      const source = fs.readFileSync('server/cloudflare/subscription-plan-change.ts', 'utf-8');
 
-      // Verify the upgrade path uses 'always_invoice', NOT 'create_prorations'
-      // The upgrade section follows the comment "// UPGRADE: Apply immediately with proration"
-      const upgradeSection = routeSource.split('// UPGRADE: Apply immediately with proration')[1];
-      expect(upgradeSection).toBeDefined();
-      expect(upgradeSection).toContain("proration_behavior: 'always_invoice'");
-      expect(upgradeSection).not.toContain("proration_behavior: 'create_prorations'");
+      expect(source).toContain("proration_behavior: 'always_invoice'");
+      expect(source).not.toContain("proration_behavior: 'create_prorations'");
     });
 
     it('should use error_if_incomplete to fail on payment failure', () => {
       const fs = require('fs');
-      const routeSource = fs.readFileSync('app/api/subscription/change/handler.ts', 'utf-8');
+      const source = fs.readFileSync('server/cloudflare/subscription-plan-change.ts', 'utf-8');
 
-      const upgradeSection = routeSource.split('// UPGRADE: Apply immediately with proration')[1];
-      expect(upgradeSection).toBeDefined();
-      expect(upgradeSection).toContain("payment_behavior: 'error_if_incomplete'");
+      expect(source).toContain("payment_behavior: 'error_if_incomplete'");
     });
   });
 

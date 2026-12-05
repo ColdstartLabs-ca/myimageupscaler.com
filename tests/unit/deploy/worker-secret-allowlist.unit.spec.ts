@@ -25,7 +25,6 @@ const SECRETS_STEP = 'scripts/deploy/steps/05-secrets.sh';
  * default. Each must reach the Worker, so each must be in the allowlist.
  */
 const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
-  { name: 'SUPABASE_SERVICE_ROLE_KEY', consumer: 'server/supabase/supabaseAdmin.ts' },
   { name: 'STRIPE_SECRET_KEY', consumer: 'app/api/checkout/route.ts' },
   { name: 'STRIPE_WEBHOOK_SECRET', consumer: 'app/api/webhooks/stripe/route.ts' },
   { name: 'REPLICATE_API_TOKEN', consumer: 'server/services/replicate.service.ts' },
@@ -41,7 +40,6 @@ const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
   { name: 'NEXT_PUBLIC_AZURE_CLIENT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
   { name: 'AZURE_CLIENT_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
   { name: 'AZURE_TENANT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
-  { name: 'SUPABASE_JWT_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
   { name: 'FREE_CREDIT_GRANT_SALT', consumer: 'server/cloudflare/credit-authority.mjs' },
   { name: 'BLOG_API_KEY', consumer: 'lib/middleware/blogApiAuth.ts' },
   { name: 'GA4_API_SECRET', consumer: 'server/analytics/analyticsService.ts' },
@@ -79,13 +77,7 @@ describe('Worker secret allowlist', () => {
   it('parses the allowlist out of the deploy step', () => {
     expect(allowlisted.length).toBeGreaterThan(10);
     expect(allowlisted).toContain('STRIPE_SECRET_KEY');
-    expect(allowlisted).toContain('NEXT_PUBLIC_SUPABASE_URL');
-  });
-
-  // A secret and a var with one name collide ("binding already in use") when the cutover
-  // version sets the flag with --var.
-  it('keeps *_ON_D1 and *_ON_DO flags out of the secret allowlist', () => {
-    expect(allowlisted.filter(name => /_ON_(D1|DO)$/.test(name))).toEqual([]);
+    expect(allowlisted.filter(name => /SUPABASE/.test(name))).toEqual([]);
   });
 
   it.each(REQUIRED_AT_RUNTIME)(

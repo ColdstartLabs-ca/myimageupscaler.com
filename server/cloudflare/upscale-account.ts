@@ -1,5 +1,4 @@
 import type { IAntiFreeloaderProfile } from '@server/services/anti-freeloader.service';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { configuredAccountDatabase } from './account-database';
 
 type D1UpscaleProfile = Omit<IAntiFreeloaderProfile, 'is_flagged_freeloader'> & {
@@ -29,15 +28,6 @@ export async function readModelEntitlementProfile(
 ): Promise<{ data: IModelEntitlementProfile | null; error: unknown }> {
   try {
     const database = configuredAccountDatabase();
-    if (!database) {
-      return await supabaseAdmin
-        .from('profiles')
-        .select(
-          'subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance'
-        )
-        .eq('id', userId)
-        .single();
-    }
     const [profiles] = await database.batch([
       database.prepare(`SELECT ${creditProfileColumns} ${creditProfileByOwner}`).bind(userId),
     ]);
@@ -50,12 +40,9 @@ export async function readModelEntitlementProfile(
   }
 }
 
-export async function readConfiguredUpscaleAccount(
-  userId: string
-): Promise<IUpscaleAccountRead | undefined> {
+export async function readConfiguredUpscaleAccount(userId: string): Promise<IUpscaleAccountRead> {
   try {
     const database = configuredAccountDatabase();
-    if (!database) return;
     const [grants, profiles] = await database.batch([
       database.prepare('SELECT user_id FROM free_credit_grants WHERE user_id = ?').bind(userId),
       database

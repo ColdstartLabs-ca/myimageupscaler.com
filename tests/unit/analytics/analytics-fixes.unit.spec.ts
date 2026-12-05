@@ -215,9 +215,10 @@ describe('Analytics Fixes - Structural Checks', () => {
       const fs = await import('fs');
       const setupSource = fs.readFileSync('app/api/users/setup/route.ts', 'utf-8');
       const upscaleSource = fs.readFileSync('app/api/upscale/route.ts', 'utf-8');
+      const asyncSource = fs.readFileSync('server/services/async-upscale.service.ts', 'utf-8');
 
       expect(setupSource).toContain("normalizeCoreEventProperties('account_created'");
-      expect(upscaleSource).toContain("normalizeCoreEventProperties('image_upscaled'");
+      expect(asyncSource).toContain("normalizeCoreEventProperties('image_upscaled'");
       expect(upscaleSource).toContain("normalizeCoreEventProperties('processing_failed'");
     });
 
@@ -225,8 +226,7 @@ describe('Analytics Fixes - Structural Checks', () => {
       const fs = await import('fs');
       const upscaleSource = fs.readFileSync('app/api/upscale/route.ts', 'utf-8');
       const helperStart = upscaleSource.indexOf('const trackProcessingFailure');
-      const helperEnd = upscaleSource.indexOf('const trackImageUpscaled');
-      const helperSource = upscaleSource.slice(helperStart, helperEnd);
+      const helperSource = upscaleSource.slice(helperStart);
 
       expect(helperSource).not.toContain('message: error.message');
       expect(helperSource).not.toContain('message: errorMessage');

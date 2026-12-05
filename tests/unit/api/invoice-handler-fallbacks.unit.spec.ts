@@ -1,8 +1,7 @@
 /**
  * Unit Tests: Invoice Handler Fallback Fixes
  *
- * Tests for invoice payment handler fixes focusing on:
- * 1. Test mode graceful handling of missing profiles
+ * Tests for invoice payment handler telemetry and account lookup failures.
  */
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -10,11 +9,21 @@ import { InvoiceHandler } from '../../../app/api/webhooks/stripe/handlers/invoic
 import Stripe from 'stripe';
 
 // Mock dependencies
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(),
-    rpc: vi.fn(),
-  },
+const d1 = vi.hoisted(() => ({
+  readAccount: vi.fn(),
+  applyInvoice: vi.fn(),
+  applyFailure: vi.fn(),
+  recordRetention: vi.fn(),
+}));
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({}),
+}));
+vi.mock('@server/cloudflare/subscription-invoice', () => ({
+  readD1InvoiceAccount: d1.readAccount,
+  applyD1SubscriptionInvoice: d1.applyInvoice,
+  applyD1InvoiceFailure: d1.applyFailure,
+  recordD1RetentionBillingEvent: d1.recordRetention,
 }));
 
 vi.mock('@server/stripe', () => ({
@@ -32,7 +41,6 @@ vi.mock('@shared/config/env', () => ({
     STRIPE_SECRET_KEY: 'sk_test_key',
     AMPLITUDE_API_KEY: 'test_key',
   },
-  isTest: vi.fn(() => true),
 }));
 
 vi.mock('@server/analytics', () => ({
@@ -45,7 +53,6 @@ vi.mock('@shared/config/subscription.utils', () => ({
   resolvePlanOrPack: vi.fn(),
   getPlanByPriceId: vi.fn(),
   getPlanByKey: vi.fn(),
-  calculateBalanceWithExpiration: vi.fn(),
 }));
 
 vi.mock('@shared/config/pricing-regions', () => ({
@@ -58,42 +65,21 @@ vi.mock('@server/cloudflare/subscription-sync', () => ({
   writeD1Subscription: vi.fn(),
 }));
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
-import { isTest } from '@shared/config/env';
 import { trackServerEvent, trackRevenue } from '@server/analytics';
 import {
   resolvePlanOrPack,
   getPlanByPriceId,
-  calculateBalanceWithExpiration,
   assertKnownPriceId,
 } from '@shared/config/subscription.utils';
 
 // Cast mocks
-const MockedSupabaseAdmin = supabaseAdmin as {
-  from: ReturnType<typeof vi.fn>;
-  rpc: ReturnType<typeof vi.fn>;
-};
-const MockedIsTest = isTest as ReturnType<typeof vi.fn>;
 const MockedResolvePlanOrPack = resolvePlanOrPack as ReturnType<typeof vi.fn>;
 const MockedAssertKnownPriceId = assertKnownPriceId as ReturnType<typeof vi.fn>;
 const MockedGetPlanByPriceId = getPlanByPriceId as ReturnType<typeof vi.fn>;
-const MockedCalculateBalanceWithExpiration = calculateBalanceWithExpiration as ReturnType<
-  typeof vi.fn
->;
 const MockedTrackServerEvent = trackServerEvent as ReturnType<typeof vi.fn>;
 const MockedTrackRevenue = trackRevenue as ReturnType<typeof vi.fn>;
 
-function makeQuery(result: unknown) {
-  const query: Record<string, ReturnType<typeof vi.fn>> = {};
-  for (const method of ['eq', 'in', 'limit', 'order']) {
-    query[method] = vi.fn(() => query);
-  }
-  query.maybeSingle = vi.fn().mockResolvedValue({ data: result, error: null });
-  query.single = vi.fn().mockResolvedValue({ data: result, error: null });
-  return query;
-}
-
-describe('InvoiceHandler - Test Mode Graceful Handling', () => {
+describe('InvoiceHandler - invoice payment telemetry', () => {
   let consoleSpy: {
     log: ReturnType<typeof vi.spyOn>;
     error: ReturnType<typeof vi.spyOn>;
@@ -107,7 +93,6 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    MockedSupabaseAdmin.rpc.mockResolvedValue({ error: null });
     consoleSpy = {
       log: vi.spyOn(console, 'log').mockImplementation(() => {}),
       error: vi.spyOn(console, 'error').mockImplementation(() => {}),
@@ -115,7 +100,15 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
     };
 
     // Default mocks
-    MockedIsTest.mockReturnValue(true);
+    d1.readAccount.mockResolvedValue({
+      id: 'user_123',
+      subscription_tier: 'pro',
+      subscription_credits_balance: 100,
+      purchased_credits_balance: 0,
+      existing_grant: 0,
+    });
+    d1.applyInvoice.mockResolvedValue(100);
+    d1.recordRetention.mockResolvedValue(undefined);
     MockedResolvePlanOrPack.mockReturnValue({
       type: 'plan',
       key: 'pro',
@@ -131,114 +124,34 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       maxRollover: 600,
     });
     MockedGetPlanByPriceId.mockReturnValue({ creditsExpiration: { mode: 'never' } });
-    MockedCalculateBalanceWithExpiration.mockReturnValue({
-      newBalance: 200,
-      expiredAmount: 0,
-    });
   });
 
   afterEach(() => {
     Object.values(consoleSpy).forEach(spy => spy.mockRestore());
   });
 
-  test('should skip processing gracefully when profile not found in test mode', async () => {
-    // Arrange - Invoice with no matching profile in test mode
+  test('should throw so Stripe retries when no account matches the invoice customer', async () => {
     const invoice = {
       id: mockInvoiceId,
       customer: mockCustomerId as string,
       subscription: mockSubscriptionId as string | Stripe.Subscription,
       billing_reason: 'subscription_cycle' as const,
+      status: 'paid' as const,
       amount_paid: 1000,
       currency: 'usd',
-      period_end: Math.floor(Date.now() / 1000) + 2592000,
       lines: {
         data: [
-          {
-            price: { id: mockPriceId },
-            type: 'subscription',
-            proration: false,
-            amount: 1000,
-          },
+          { price: { id: mockPriceId }, type: 'subscription', proration: false, amount: 1000 },
         ],
       },
     } as Stripe.Invoice;
+    d1.readAccount.mockRejectedValue(new Error('No account for Stripe invoice customer'));
 
-    MockedIsTest.mockReturnValue(true);
-
-    // Mock profile not found
-    MockedSupabaseAdmin.from.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          maybeSingle: vi.fn().mockResolvedValue({
-            data: null,
-            error: null,
-          }),
-        }),
-      }),
-    } as never);
-
-    // Act - Should NOT throw
-    await expect(InvoiceHandler.handleInvoicePaymentSucceeded(invoice)).resolves.toBeUndefined();
-
-    // Assert - Logged test mode warning
-    expect(consoleSpy.warn).toHaveBeenCalledTimes(2);
-    expect(consoleSpy.warn).toHaveBeenCalledWith(
-      '[RETENTION_MEASUREMENT] Failed to record billing event',
-      expect.anything()
-    );
-    expect(consoleSpy.warn).toHaveBeenCalledWith(
-      expect.stringContaining('[WEBHOOK_TEST_MODE]'),
-      expect.any(Object)
-    );
-  });
-
-  test('should throw error when profile not found in production mode', async () => {
-    // Arrange - Invoice with no matching profile in production
-    const invoice = {
-      id: mockInvoiceId,
-      customer: mockCustomerId as string,
-      subscription: mockSubscriptionId as string | Stripe.Subscription,
-      billing_reason: 'subscription_cycle' as const,
-      amount_paid: 1000,
-      currency: 'usd',
-      period_end: Math.floor(Date.now() / 1000) + 2592000,
-      lines: {
-        data: [
-          {
-            price: { id: mockPriceId },
-            type: 'subscription',
-            proration: false,
-            amount: 1000,
-          },
-        ],
-      },
-    } as Stripe.Invoice;
-
-    MockedIsTest.mockReturnValue(false);
-
-    // Mock profile not found
-    MockedSupabaseAdmin.from.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          maybeSingle: vi.fn().mockResolvedValue({
-            data: null,
-            error: null,
-          }),
-        }),
-      }),
-    } as never);
-
-    // Act & Assert - Should throw to trigger webhook retry
     await expect(InvoiceHandler.handleInvoicePaymentSucceeded(invoice)).rejects.toThrow(
-      'Profile not found for customer'
+      'No account for Stripe invoice customer'
     );
-
-    // Assert - Logged retry error
-    expect(consoleSpy.error).toHaveBeenCalledTimes(1);
-    expect(consoleSpy.error).toHaveBeenCalledWith(
-      expect.stringContaining('[WEBHOOK_RETRY]'),
-      expect.any(Object)
-    );
+    expect(d1.applyInvoice).not.toHaveBeenCalled();
+    expect(MockedTrackRevenue).not.toHaveBeenCalled();
   });
 
   test('should emit one renewal and one revenue event for a paid subscription-cycle invoice', async () => {
@@ -254,24 +167,6 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       period_end: 1_735_689_600,
       lines: { data: [{ price: { id: mockPriceId }, type: 'subscription', amount: 2900 }] },
     } as unknown as Stripe.Invoice;
-
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'subscription_retention_events')
-        return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() =>
-            makeQuery({
-              id: 'user_123',
-              subscription_tier: 'pro',
-              subscription_credits_balance: 100,
-              purchased_credits_balance: 0,
-            })
-          ),
-        };
-      }
-      return {};
-    });
 
     await InvoiceHandler.handleInvoicePaymentSucceeded(invoice);
 
@@ -315,25 +210,6 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       lines: { data: [{ price: { id: mockPriceId }, type: 'subscription', amount: 2900 }] },
     } as unknown as Stripe.Invoice;
 
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'subscription_retention_events')
-        return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'credit_transactions') return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() =>
-            makeQuery({
-              id: 'user_123',
-              subscription_tier: 'pro',
-              subscription_credits_balance: 100,
-              purchased_credits_balance: 0,
-            })
-          ),
-        };
-      }
-      return {};
-    });
-
     await InvoiceHandler.handleInvoicePaymentSucceeded(invoice);
 
     expect(MockedTrackServerEvent).not.toHaveBeenCalledWith(
@@ -355,6 +231,14 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
   });
 
   test('keeps GA4 client and session ids on initial revenue when credits were already granted', async () => {
+    d1.readAccount.mockResolvedValue({
+      id: 'user_123',
+      subscription_tier: 'pro',
+      subscription_credits_balance: 0,
+      purchased_credits_balance: 0,
+      existing_grant: 1,
+    });
+    d1.applyInvoice.mockResolvedValue(0);
     const invoice = {
       id: mockInvoiceId,
       customer: mockCustomerId,
@@ -370,19 +254,6 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       },
       lines: { data: [{ price: { id: mockPriceId }, type: 'subscription', amount: 2900 }] },
     } as unknown as Stripe.Invoice;
-
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'subscription_retention_events')
-        return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'credit_transactions')
-        return { select: vi.fn(() => makeQuery({ id: 'credit_tx_existing' })) };
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() => makeQuery({ id: 'user_123', subscription_tier: 'pro' })),
-        };
-      }
-      return {};
-    });
 
     await InvoiceHandler.handleInvoicePaymentSucceeded(invoice);
 
@@ -407,35 +278,20 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       lines: { data: [{ price: { id: mockPriceId }, type: 'subscription', amount: 0 }] },
     };
 
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'subscription_retention_events')
-        return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() =>
-            makeQuery({
-              id: 'user_123',
-              subscription_tier: 'pro',
-              subscription_credits_balance: 100,
-              purchased_credits_balance: 0,
-            })
-          ),
-        };
-      }
-      return {};
-    });
-
     await InvoiceHandler.handleInvoicePaymentSucceeded({
       ...baseInvoice,
       paid: true,
       amount_paid: 0,
     } as unknown as Stripe.Invoice);
-    await InvoiceHandler.handleInvoicePaymentSucceeded({
-      ...baseInvoice,
-      paid: false,
-      status: 'open',
-      amount_paid: 2900,
-    } as unknown as Stripe.Invoice);
+    await expect(
+      InvoiceHandler.handleInvoicePaymentSucceeded({
+        ...baseInvoice,
+        paid: false,
+        status: 'open',
+        amount_paid: 2900,
+      } as unknown as Stripe.Invoice)
+    ).rejects.toThrow('Incomplete or unpaid subscription invoice');
+    expect(d1.applyInvoice).toHaveBeenCalledTimes(1);
 
     expect(MockedTrackServerEvent).not.toHaveBeenCalledWith(
       'subscription_renewed',
@@ -456,29 +312,13 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       lines: { data: [{ price: { id: mockPriceId }, type: 'subscription', amount: 2900 }] },
     };
 
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'subscription_retention_events')
-        return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() =>
-            makeQuery({
-              id: 'user_123',
-              subscription_tier: 'pro',
-              subscription_credits_balance: 100,
-              purchased_credits_balance: 0,
-            })
-          ),
-        };
-      }
-      return {};
-    });
-
-    await InvoiceHandler.handleInvoicePaymentSucceeded({
-      ...baseInvoice,
-      id: '',
-      currency: 'usd',
-    } as unknown as Stripe.Invoice);
+    await expect(
+      InvoiceHandler.handleInvoicePaymentSucceeded({
+        ...baseInvoice,
+        id: '',
+        currency: 'usd',
+      } as unknown as Stripe.Invoice)
+    ).rejects.toThrow('Incomplete or unpaid subscription invoice');
     await InvoiceHandler.handleInvoicePaymentSucceeded({
       ...baseInvoice,
       id: mockInvoiceId,
@@ -509,28 +349,14 @@ describe('InvoiceHandler - Test Mode Graceful Handling', () => {
       lines: { data: [{ price: { id: mockPriceId }, type: 'subscription', amount: 2900 }] },
     } as unknown as Stripe.Invoice;
 
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'subscription_retention_events')
-        return { select: vi.fn(() => makeQuery(null)) };
-      if (table === 'profiles') {
-        return {
-          select: vi.fn(() =>
-            makeQuery({
-              id: 'user_123',
-              subscription_tier: 'pro',
-              subscription_credits_balance: 100,
-              purchased_credits_balance: 0,
-            })
-          ),
-        };
-      }
-      return {};
-    });
-
     await expect(InvoiceHandler.handleInvoicePaymentSucceeded(invoice)).resolves.toBeUndefined();
-    expect(MockedSupabaseAdmin.rpc).toHaveBeenCalledWith(
-      'add_subscription_credits',
-      expect.objectContaining({ ref_id: `invoice_${mockInvoiceId}` })
+    expect(d1.applyInvoice).toHaveBeenCalledWith(
+      'user_123',
+      mockInvoiceId,
+      100,
+      600,
+      'never',
+      'Pro'
     );
   });
 });

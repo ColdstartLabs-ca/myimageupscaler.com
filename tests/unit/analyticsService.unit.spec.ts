@@ -16,13 +16,6 @@ vi.mock('@shared/config/env', async importOriginal => {
 
 const configuredApplicationDatabase = vi.hoisted(() => vi.fn());
 vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(() => {
-      throw new Error('Unexpected legacy telemetry writer');
-    }),
-  },
-}));
 
 const fetchMock = vi.fn();
 

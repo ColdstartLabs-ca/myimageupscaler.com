@@ -10,7 +10,7 @@ import {
   PricingCardSkeleton,
 } from '@client/components/stripe';
 import { StripeService } from '@client/services/stripeService';
-import { shouldInitSupabaseEagerly } from '@client/store/userStore';
+import { hasNativeSessionHint } from '@client/utils/native-session-bridge';
 import { clientEnv } from '@shared/config/env';
 import {
   STRIPE_PRICES,
@@ -274,8 +274,8 @@ export default function PricingPageClient({ initialGeo }: IPricingPageClientProp
   useEffect(() => {
     const loadUserData = async () => {
       try {
-        // Anonymous visitors have no session, so skip the SDK.
-        if (!shouldInitSupabaseEagerly()) {
+        // Anonymous visitors have no session, so skip the account requests.
+        if (!hasNativeSessionHint()) {
           setProfile(null);
           setSubscription(null);
           return;

@@ -38,7 +38,7 @@ interface IExtractedMetadata {
 }
 
 /**
- * POST /api/blog/images/upload - Upload an image to Supabase Storage
+ * POST /api/blog/images/upload - Upload an image to R2 storage
  *
  * Accepts two formats:
  * 1. multipart/form-data with file field and optional metadata fields
@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Compress and upload to Supabase Storage
+    // Compress and upload to R2 storage
     const result = await uploadBlogImage(buffer, filename, mimeType);
 
     logger.info('Image uploaded successfully', { id: result.id, url: result.url });
@@ -224,10 +224,7 @@ export async function POST(request: NextRequest) {
       if (error.message.includes('Invalid data URI')) {
         return blogApiErrorResponse('INVALID_DATA_URI', error.message, 400);
       }
-      if (
-        error.message.includes('Storage upload failed') ||
-        error.message.includes('Supabase Storage')
-      ) {
+      if (error.message.includes('Storage upload failed')) {
         return blogApiErrorResponse('UPLOAD_FAILED', error.message, 500);
       }
       if (error.message.includes('Failed to save blog image metadata')) {

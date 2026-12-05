@@ -19,7 +19,6 @@
  */
 
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 import { buildSavedKey } from './r2-storage.service';
 
@@ -69,34 +68,18 @@ export async function resolveGalleryObjectKeys(
   }
 
   const imageIds = [...ownedPathById.keys()];
-  const db = configuredApplicationDatabase('GALLERY_READS_ON_D1');
-  const { data, error } = db
-    ? {
-        data: (
-          await db.batch([
-            db
-              .prepare(
-                `SELECT image_id,user_id,storage_path,sha256,archive_key FROM gallery_expiry_backups
+  const db = configuredApplicationDatabase();
+  const [registry] = await db.batch([
+    db
+      .prepare(
+        `SELECT image_id,user_id,storage_path,sha256,archive_key FROM gallery_expiry_backups
              WHERE user_id = ? AND state IN ('ready', 'deleting')
                AND image_id IN (SELECT value FROM json_each(?))`
-              )
-              .bind(userId, JSON.stringify(imageIds)),
-          ])
-        )[0].results,
-        error: null,
-      }
-    : await supabaseAdmin
-        .from('gallery_expiry_backups')
-        .select('image_id,user_id,storage_path,sha256,archive_key')
-        .eq('user_id', userId)
-        .in('state', ['ready', 'deleting'])
-        .in('image_id', imageIds);
+      )
+      .bind(userId, JSON.stringify(imageIds)),
+  ]);
 
-  if (error) {
-    throw new Error(`Failed to load gallery expiry registry: ${error.message}`);
-  }
-
-  for (const entry of (data ?? []) as IGalleryExpiryBackupEntry[]) {
+  for (const entry of registry.results as IGalleryExpiryBackupEntry[]) {
     const ownedPath = ownedPathById.get(entry?.image_id);
     const isOwnedProof =
       ownedPath !== undefined &&

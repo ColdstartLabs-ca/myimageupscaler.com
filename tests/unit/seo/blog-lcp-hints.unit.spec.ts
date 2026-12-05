@@ -6,9 +6,7 @@ describe('blog LCP connection hints', () => {
   it('preconnects to the origins used by blog hero images', () => {
     const layout = readFileSync(resolve('app/[locale]/layout.tsx'), 'utf8');
 
-    expect(layout).toContain(
-      '<link rel="preconnect" href="https://xqysaylskffsfwunczbd.supabase.co"'
-    );
+    expect(layout).not.toContain('supabase.co');
     expect(layout).toContain('<link rel="preconnect" href="https://images.unsplash.com"');
   });
 

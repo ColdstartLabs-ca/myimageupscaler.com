@@ -7,7 +7,7 @@ import { DEFAULT_ENHANCEMENT_SETTINGS } from '@shared/types/coreflow.types';
 describe('Replicate storage URL input', () => {
   it('preserves an HTTPS image reference instead of wrapping it as base64', () => {
     const signedUrl =
-      'https://example.supabase.co/storage/v1/object/sign/upscale-inputs/user/image.png?token=signed';
+      'https://assets.myimageupscaler.com/upscale-inputs/user/image.png?token=signed';
 
     const context = createModelInputContext({
       imageData: signedUrl,
@@ -24,7 +24,7 @@ describe('Replicate storage URL input', () => {
 
   it('preserves validated dimensions for URL-backed Seedream inputs', () => {
     const signedUrl =
-      'https://example.supabase.co/storage/v1/object/sign/upscale-inputs/user/image.png?token=signed';
+      'https://assets.myimageupscaler.com/upscale-inputs/user/image.png?token=signed';
 
     const input = buildModelInput('seedream', {
       imageData: signedUrl,

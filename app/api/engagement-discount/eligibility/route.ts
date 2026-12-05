@@ -16,55 +16,16 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { checkEligibility, offerDiscount } from '@server/services/engagement-discount.service';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
 import type { IEligibilityCheckResponse } from '@shared/types/engagement-discount';
 
-/**
- * Extract and validate the user from the Authorization header.
- */
-async function getAuthenticatedUser(request: NextRequest): Promise<string | null> {
-  const authHeader = request.headers.get('authorization');
-  if (!authHeader?.startsWith('Bearer ')) {
-    return null;
-  }
-
-  const token = authHeader.replace('Bearer ', '');
-
-  // Handle test mode
-  if (serverEnv.ENV === 'test' && token.startsWith('test_token_')) {
-    const mockUserId = token.replace('test_token_', '').replace('mock_user_', '');
-    return mockUserId;
-  }
-
-  try {
-    const {
-      data: { user },
-      error,
-    } = await supabaseAdmin.auth.getUser(token);
-    if (error || !user) {
-      return null;
-    }
-    return user.id;
-  } catch {
-    return null;
-  }
-}
-
 async function checkAndOffer(
   request: NextRequest
 ): Promise<NextResponse<IEligibilityCheckResponse>> {
   try {
-    const database = configuredApplicationDatabase('ENGAGEMENT_DISCOUNT_ON_D1');
-    if (request.method === 'POST' && !database) {
-      return NextResponse.json({ eligible: false }, { status: 404 });
-    }
-    const userId = database
-      ? request.headers.get('x-user-id')
-      : await getAuthenticatedUser(request);
+    const userId = request.headers.get('x-user-id');
     if (!userId) {
       return NextResponse.json(
         {

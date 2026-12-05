@@ -1,41 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { from, trackServerEvent, cloudflareContext } = vi.hoisted(() => ({
-  from: vi.fn(),
+const { trackServerEvent, cloudflareContext } = vi.hoisted(() => ({
   trackServerEvent: vi.fn(),
   cloudflareContext: vi.fn(),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
 vi.mock('@server/analytics', () => ({ trackServerEvent }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from } }));
 vi.mock('@shared/config/env', () => ({
   serverEnv: { ENV: 'production', AMPLITUDE_API_KEY: 'test-amplitude-key' },
 }));
 
 import { recordPaymentFailure, trackPaymentRecovered } from '@server/analytics/paymentRecovery';
 
-function chain<T>(result: T) {
-  const query: Record<string, ReturnType<typeof vi.fn>> = {};
-  for (const method of ['eq', 'in', 'is', 'order', 'limit']) {
-    query[method] = vi.fn(() => query);
-  }
-  query.maybeSingle = vi.fn().mockResolvedValue(result);
-  query.upsert = vi.fn().mockResolvedValue(result);
-  query.update = vi.fn(() => query);
-  return query;
+function useDatabase(...batchResults: Array<Array<Record<string, unknown>>>) {
+  const bind = vi.fn().mockReturnValue('query');
+  const prepare = vi.fn().mockReturnValue({ bind });
+  const batch = vi.fn();
+  for (const results of batchResults) batch.mockResolvedValueOnce([{ results }]);
+  batch.mockResolvedValue([{ results: [] }]);
+  cloudflareContext.mockReturnValue({ env: { APP_DB: { prepare, batch } } });
+  return { bind, prepare, batch };
 }
 
 describe('payment recovery correlation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    cloudflareContext.mockReturnValue(undefined);
     trackServerEvent.mockResolvedValue(true);
   });
 
   it('persists a bounded failure record with stable source identity', async () => {
-    const failureTable = chain({ error: null });
-    from.mockReturnValue(failureTable);
+    const { bind, prepare } = useDatabase();
 
     await recordPaymentFailure({
       failureObjectId: 'pi_failed_1',
@@ -47,31 +42,29 @@ describe('payment recovery correlation', () => {
       recoveryChannel: 'email retry',
     });
 
-    expect(failureTable.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        failure_object_id: 'pi_failed_1',
-        amount_cents: 499,
-        currency: 'usd',
-        failure_type: 'card_declined',
-        recovery_channel: 'email_retry',
-      }),
-      { onConflict: 'failure_object_id', ignoreDuplicates: true }
+    expect(prepare).toHaveBeenCalledWith(
+      expect.stringContaining('ON CONFLICT(failure_object_id) DO NOTHING')
+    );
+    expect(bind).toHaveBeenCalledWith(
+      'pi_failed_1',
+      'user_1',
+      'credit_pack',
+      499,
+      'usd',
+      'card_declined',
+      'email_retry'
     );
   });
 
   it('emits payment_recovered with the original failure and marks it once', async () => {
-    const lookup = chain({
-      data: {
+    const { bind } = useDatabase([
+      {
         failure_object_id: 'in_failed_1',
         purchase_type: 'subscription',
         failure_type: 'card_declined',
         recovery_channel: 'invoice_retry',
       },
-      error: null,
-    });
-    const update = chain({ error: null });
-    const updateCall = vi.fn(() => update);
-    from.mockReturnValue({ select: vi.fn(() => lookup), update: updateCall });
+    ]);
 
     await expect(
       trackPaymentRecovered({
@@ -85,6 +78,7 @@ describe('payment recovery correlation', () => {
       })
     ).resolves.toBe(true);
 
+    expect(bind).toHaveBeenNthCalledWith(1, 'user_1', 'in_failed_1', 'pi_failed_1');
     expect(trackServerEvent).toHaveBeenCalledWith(
       'payment_recovered',
       expect.objectContaining({
@@ -98,12 +92,16 @@ describe('payment recovery correlation', () => {
         deduplicate: true,
       })
     );
-    expect(updateCall).toHaveBeenCalledWith(
-      expect.objectContaining({ recovery_source_object_id: 'in_recovered_1' })
+    expect(bind).toHaveBeenNthCalledWith(
+      2,
+      expect.any(String),
+      'in_recovered_1',
+      'in_failed_1',
+      'user_1'
     );
   });
 
-  it('records and closes an owner-scoped correlation through D1 when configured', async () => {
+  it('records and closes an owner-scoped correlation through D1', async () => {
     const bind = vi.fn().mockReturnValue('query');
     const prepare = vi.fn().mockReturnValue({ bind });
     const batch = vi
@@ -123,9 +121,8 @@ describe('payment recovery correlation', () => {
       ])
       .mockResolvedValueOnce([{ results: [] }]);
     cloudflareContext.mockReturnValue({
-      env: { PAYMENT_RECOVERY_ON_D1: '1', APP_DB: { prepare, batch } },
+      env: { APP_DB: { prepare, batch } },
     });
-    from.mockClear();
 
     await recordPaymentFailure({
       failureObjectId: 'pi_pending',
@@ -158,12 +155,10 @@ describe('payment recovery correlation', () => {
       'pi_pending',
       'owner'
     );
-    expect(from).not.toHaveBeenCalled();
   });
 
   it('does not emit recovery without an open failure record', async () => {
-    const lookup = chain({ data: null, error: null });
-    from.mockReturnValue({ select: vi.fn(() => lookup) });
+    useDatabase([]);
 
     await expect(
       trackPaymentRecovered({

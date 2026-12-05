@@ -1,5 +1,4 @@
 import { InputField } from '@client/components/form/InputField';
-import { useUserStore } from '@client/store/userStore';
 import { useToastStore } from '@client/store/toastStore';
 import { useTranslations } from 'next-intl';
 import React from 'react';
@@ -12,7 +11,7 @@ interface ISetNewPasswordForm {
 
 interface IProps {
   onClose: () => void;
-  onSetPassword?: (password: string) => Promise<void>;
+  onSetPassword: (password: string) => Promise<void>;
 }
 
 export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose, onSetPassword }) => {
@@ -22,7 +21,6 @@ export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose, on
     formState: { errors, isSubmitting },
     watch,
   } = useForm<ISetNewPasswordForm>();
-  const { updatePassword } = useUserStore();
   const { showToast } = useToastStore();
   const t = useTranslations('auth.setNewPassword');
 
@@ -32,7 +30,7 @@ export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose, on
         showToast({ message: t('passwordsDoNotMatch'), type: 'error' });
         return;
       }
-      await (onSetPassword ?? updatePassword)(data.newPassword);
+      await onSetPassword(data.newPassword);
       showToast({ message: t('passwordUpdatedSuccess'), type: 'success' });
       onClose();
     } catch (error) {

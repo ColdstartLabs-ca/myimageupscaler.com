@@ -9,7 +9,6 @@ import {
   R2_PUBLIC_BUCKET,
 } from '@server/services/r2-storage.service';
 import { decodeImageDimensions } from '@shared/validation/upscale.schema';
-import { supabaseAdmin } from '../supabase/supabaseAdmin';
 import type {
   IBlogImageMetadataWithDb,
   ISaveBlogImageMetadataInput,
@@ -418,53 +417,29 @@ function decodeBlogImage(row: BlogImageRow): IBlogImageMetadataWithDb {
 export async function saveBlogImageMetadata(
   metadata: ISaveBlogImageMetadataInput
 ): Promise<IBlogImageMetadataWithDb> {
-  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
-  if (db) {
-    const [saved] = await db.batch([
-      db
-        .prepare(
-          `INSERT INTO blog_images
-         (id,url,storage_path,alt_text,tags,description,image_type,width,height,prompt,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *`
-        )
-        .bind(
-          crypto.randomUUID(),
-          metadata.url,
-          metadata.storage_path,
-          metadata.alt_text,
-          JSON.stringify(metadata.tags),
-          metadata.description,
-          metadata.image_type,
-          metadata.width,
-          metadata.height,
-          metadata.prompt ?? null,
-          new Date().toISOString().replace('Z', '000Z')
-        ),
-    ]);
-    return decodeBlogImage(saved.results[0] as BlogImageRow);
-  }
-  const { data, error } = await supabaseAdmin
-    .from('blog_images')
-    .insert({
-      url: metadata.url,
-      storage_path: metadata.storage_path,
-      alt_text: metadata.alt_text,
-      tags: metadata.tags,
-      description: metadata.description,
-      image_type: metadata.image_type,
-      width: metadata.width,
-      height: metadata.height,
-      prompt: metadata.prompt ?? null,
-      used_in_posts: [],
-    })
-    .select()
-    .single();
-
-  if (error) {
-    throw new Error(`Failed to save blog image metadata: ${error.message}`);
-  }
-
-  return data as IBlogImageMetadataWithDb;
+  const db = configuredApplicationDatabase();
+  const [saved] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO blog_images
+       (id,url,storage_path,alt_text,tags,description,image_type,width,height,prompt,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *`
+      )
+      .bind(
+        crypto.randomUUID(),
+        metadata.url,
+        metadata.storage_path,
+        metadata.alt_text,
+        JSON.stringify(metadata.tags),
+        metadata.description,
+        metadata.image_type,
+        metadata.width,
+        metadata.height,
+        metadata.prompt ?? null,
+        new Date().toISOString().replace('Z', '000Z')
+      ),
+  ]);
+  return decodeBlogImage(saved.results[0] as BlogImageRow);
 }
 
 /**
@@ -484,52 +459,24 @@ export interface ISearchBlogImagesResult {
 export async function searchBlogImages(
   query: ISearchBlogImagesQuery
 ): Promise<ISearchBlogImagesResult> {
-  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
-  if (db) {
-    const filter = `FROM blog_images
-      WHERE (?1 IS NULL OR image_type = ?1)
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(?2) requested
-          WHERE NOT EXISTS (SELECT 1 FROM json_each(blog_images.tags) tag WHERE tag.value = requested.value)
-        )`;
-    const type = query.image_type ?? null;
-    const tags = JSON.stringify(query.tags ?? []);
-    const [images, count] = await db.batch([
-      db
-        .prepare(`SELECT * ${filter} ORDER BY created_at DESC, id LIMIT ?3 OFFSET ?4`)
-        .bind(type, tags, query.limit, query.offset),
-      db.prepare(`SELECT count(*) AS total ${filter}`).bind(type, tags),
-    ]);
-    return {
-      data: (images.results as BlogImageRow[]).map(decodeBlogImage),
-      total: (count.results[0] as { total: number }).total,
-    };
-  }
-  let dbQuery = supabaseAdmin
-    .from('blog_images')
-    .select('*', { count: 'exact' })
-    .order('created_at', { ascending: false })
-    .range(query.offset, query.offset + query.limit - 1);
-
-  // Filter by image_type if provided
-  if (query.image_type) {
-    dbQuery = dbQuery.eq('image_type', query.image_type);
-  }
-
-  // Filter by tags if provided (uses PostgreSQL array containment operator)
-  if (query.tags && query.tags.length > 0) {
-    dbQuery = dbQuery.contains('tags', query.tags);
-  }
-
-  const { data, error, count } = await dbQuery;
-
-  if (error) {
-    throw new Error(`Failed to search blog images: ${error.message}`);
-  }
-
+  const db = configuredApplicationDatabase();
+  const filter = `FROM blog_images
+    WHERE (?1 IS NULL OR image_type = ?1)
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(?2) requested
+        WHERE NOT EXISTS (SELECT 1 FROM json_each(blog_images.tags) tag WHERE tag.value = requested.value)
+      )`;
+  const type = query.image_type ?? null;
+  const tags = JSON.stringify(query.tags ?? []);
+  const [images, count] = await db.batch([
+    db
+      .prepare(`SELECT * ${filter} ORDER BY created_at DESC, id LIMIT ?3 OFFSET ?4`)
+      .bind(type, tags, query.limit, query.offset),
+    db.prepare(`SELECT count(*) AS total ${filter}`).bind(type, tags),
+  ]);
   return {
-    data: (data as IBlogImageMetadataWithDb[]) ?? [],
-    total: count ?? 0,
+    data: (images.results as BlogImageRow[]).map(decodeBlogImage),
+    total: (count.results[0] as { total: number }).total,
   };
 }
 
@@ -540,25 +487,12 @@ export async function searchBlogImages(
  * @returns The blog image metadata or null if not found
  */
 export async function getBlogImageByUrl(url: string): Promise<IBlogImageMetadataWithDb | null> {
-  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
-  if (db) {
-    const [images] = await db.batch([
-      db.prepare('SELECT * FROM blog_images WHERE url = ?').bind(url),
-    ]);
-    const row = images.results[0] as BlogImageRow | undefined;
-    return row ? decodeBlogImage(row) : null;
-  }
-  const { data, error } = await supabaseAdmin
-    .from('blog_images')
-    .select('*')
-    .eq('url', url)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`Failed to get blog image by URL: ${error.message}`);
-  }
-
-  return data as IBlogImageMetadataWithDb | null;
+  const db = configuredApplicationDatabase();
+  const [images] = await db.batch([
+    db.prepare('SELECT * FROM blog_images WHERE url = ?').bind(url),
+  ]);
+  const row = images.results[0] as BlogImageRow | undefined;
+  return row ? decodeBlogImage(row) : null;
 }
 
 /**
@@ -571,21 +505,10 @@ export async function updateBlogImageUsedInPosts(
   imageId: string,
   postSlugs: string[]
 ): Promise<void> {
-  const db = configuredApplicationDatabase('BLOG_IMAGES_ON_D1');
-  if (db) {
-    await db.batch([
-      db
-        .prepare('UPDATE blog_images SET used_in_posts = ? WHERE id = ?')
-        .bind(JSON.stringify(postSlugs), imageId),
-    ]);
-    return;
-  }
-  const { error } = await supabaseAdmin
-    .from('blog_images')
-    .update({ used_in_posts: postSlugs })
-    .eq('id', imageId);
-
-  if (error) {
-    throw new Error(`Failed to update blog image used_in_posts: ${error.message}`);
-  }
+  const db = configuredApplicationDatabase();
+  await db.batch([
+    db
+      .prepare('UPDATE blog_images SET used_in_posts = ? WHERE id = ?')
+      .bind(JSON.stringify(postSlugs), imageId),
+  ]);
 }

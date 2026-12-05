@@ -13,26 +13,26 @@ import { PaymentHandler } from '../../../app/api/webhooks/stripe/handlers/paymen
 import Stripe from 'stripe';
 
 // Mock dependencies
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          single: vi.fn(() => Promise.resolve({ data: null, error: null })),
-          maybeSingle: vi.fn(() => Promise.resolve({ data: null, error: null })),
-        })),
-      })),
-      update: vi.fn(() => ({
-        eq: vi.fn(() => Promise.resolve({ error: null })),
-      })),
-    })),
-    rpc: vi.fn(() =>
-      Promise.resolve({
-        data: null,
-        error: null,
-      })
-    ),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: vi.fn(() => ({ bind: vi.fn() })),
+    batch: vi.fn().mockResolvedValue([{ results: [] }]),
+  }),
+}));
+vi.mock('@server/cloudflare/subscription-invoice', () => ({
+  applyD1SubscriptionInvoice: vi.fn(),
+  recordD1RetentionRefund: vi.fn(),
+}));
+vi.mock('@server/cloudflare/checkout', () => ({ associateD1StripeCustomer: vi.fn() }));
+vi.mock('@server/cloudflare/subscription-sync', () => ({
+  observeD1Subscription: vi.fn(async () => ({ user_id: 'user_test_123' })),
+  writeD1Subscription: vi.fn(),
+}));
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: () => ({
+    authority: { addPurchasedCredits: vi.fn(), flush: vi.fn() },
+    env: {},
+  }),
 }));
 
 vi.mock('@server/stripe', () => ({
@@ -146,6 +146,8 @@ function createMockSession(
     },
     payment_method_types: ['card'],
     subscription: 'sub_test_123',
+    customer: 'cus_test_123',
+    invoice: 'in_test_123',
     ...overrides,
   } as unknown as Stripe.Checkout.Session;
 }

@@ -16,8 +16,6 @@
 import { useEffect, useRef } from 'react';
 import { onAnalyticsEvent, offAnalyticsEvent } from '@client/analytics/analyticsClient';
 import { useEngagementDiscountStore } from '@client/store/engagementDiscountStore';
-import { clientEnv } from '@shared/config/env';
-import { createClient } from '@shared/utils/supabase/client';
 
 // sessionStorage key to enforce once-per-session firing
 const ABANDONMENT_FIRED_KEY = 'abandonment_detector_fired';
@@ -82,14 +80,6 @@ export function useUpgradeAbandonmentDetector({
           (window as Window & { playwrightTest?: boolean }).playwrightTest === true
         ) {
           accessToken = 'test_auth_token_for_testing_only';
-        } else {
-          const supabase = createClient();
-          const {
-            data: { session },
-          } = await supabase.auth.getSession();
-
-          if (!session?.access_token && clientEnv.ENABLE_NATIVE_SESSION_BRIDGE !== 'true') return;
-          accessToken = session?.access_token ?? null;
         }
 
         const response = await fetch('/api/engagement-discount/eligibility', {

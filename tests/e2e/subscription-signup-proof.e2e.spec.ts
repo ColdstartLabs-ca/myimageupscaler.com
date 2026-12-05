@@ -2,12 +2,11 @@ import { test, expect } from '../test-fixtures';
 import { BillingPage } from '../pages/BillingPage';
 import { BasePage } from '../pages/BasePage';
 import {
-  setupAuthenticatedStateWithSupabase,
+  setupAuthenticatedStateWithMocks,
   createTestUser,
   type ITestUserData,
 } from '../helpers/auth-helpers';
 import { CheckoutMock } from '../helpers/checkout-mock';
-import { mockSupabaseForUser } from '../helpers/supabase-mock';
 
 /**
  * Subscription Signup Proof E2E Tests
@@ -115,7 +114,7 @@ test.describe('Subscription Signup Proof Tests', () => {
   test.describe('Success Page After Signup', () => {
     test('Success page shows correct plan after signup', async ({ page }) => {
       // Set up authenticated user with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Mock checkout success to redirect to success page
       checkoutMock = new CheckoutMock(page);
@@ -164,7 +163,7 @@ test.describe('Subscription Signup Proof Tests', () => {
         },
         subscription: null,
       };
-      await setupAuthenticatedStateWithSupabase(page, creditPackUser);
+      await setupAuthenticatedStateWithMocks(page, creditPackUser);
 
       // Navigate to success page for credit pack purchase
       await page.goto('/success?session_id=test_session_credits_123&type=credits&credits=200');
@@ -190,7 +189,7 @@ test.describe('Subscription Signup Proof Tests', () => {
   test.describe('Billing Page After Signup', () => {
     test('Billing page shows active subscription after signup', async ({ page }) => {
       // Set up authenticated user with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -242,7 +241,7 @@ test.describe('Subscription Signup Proof Tests', () => {
           price_id: 'price_pro_monthly',
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, proSubscriber);
+      await setupAuthenticatedStateWithMocks(page, proSubscriber);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -283,7 +282,7 @@ test.describe('Subscription Signup Proof Tests', () => {
         },
         subscription: null,
       };
-      await setupAuthenticatedStateWithSupabase(page, freeUser);
+      await setupAuthenticatedStateWithMocks(page, freeUser);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -310,7 +309,7 @@ test.describe('Subscription Signup Proof Tests', () => {
   test.describe('Dashboard Sidebar After Signup', () => {
     test('Dashboard sidebar shows updated tier after signup', async ({ page }) => {
       // Set up authenticated user with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Navigate to dashboard
       const dashboardPage = new BasePage(page);

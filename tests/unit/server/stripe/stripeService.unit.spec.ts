@@ -1,14 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StripeService, clearCheckoutSessionCache } from '@client/services/stripeService';
-import { supabase } from '@server/supabase/supabaseClient';
-
-// Mock Supabase
-vi.mock('@server/supabase/supabaseClient', () => ({
-  supabase: {
-    auth: { getSession: vi.fn() },
-    from: vi.fn(),
-  },
-}));
 
 // Mock fetch
 global.fetch = vi.fn();
@@ -28,24 +19,7 @@ describe('StripeService', () => {
   });
 
   describe('createCheckoutSession', () => {
-    it('should throw error when user is not authenticated', async () => {
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: null },
-        error: null,
-      });
-
-      await expect(StripeService.createCheckoutSession('price_test_123')).rejects.toThrow(
-        'User not authenticated'
-      );
-    });
-
     it('should create checkout session with valid data', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({
@@ -65,7 +39,6 @@ describe('StripeService', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer test_token',
         },
         body: JSON.stringify({
           priceId: 'price_test_123',
@@ -81,12 +54,6 @@ describe('StripeService', () => {
     });
 
     it('should handle unwrapped response format', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({
@@ -103,12 +70,6 @@ describe('StripeService', () => {
     });
 
     it('should throw error when API call fails', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: false,
         json: vi.fn().mockResolvedValue({
@@ -123,12 +84,6 @@ describe('StripeService', () => {
     });
 
     it('should throw error when no error message in response', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: false,
         json: vi.fn().mockResolvedValue({}),
@@ -141,12 +96,6 @@ describe('StripeService', () => {
     });
 
     it('reuses the embedded checkout session cache only when options are identical', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({
@@ -173,12 +122,6 @@ describe('StripeService', () => {
     });
 
     it('does not reuse cached embedded sessions when metadata or offer token changes', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       vi.mocked(fetch)
         .mockResolvedValueOnce({
           ok: true,
@@ -219,12 +162,6 @@ describe('StripeService', () => {
 
   describe('redirectToCheckout', () => {
     it('should redirect to checkout URL', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({
@@ -245,27 +182,16 @@ describe('StripeService', () => {
     const profile = { id: userId, subscription_credits_balance: 5, purchased_credits_balance: 7 };
     const subscription = { user_id: userId, id: 'sub_123', status: 'trialing' };
 
-    function signIn() {
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: { access_token: 'test_token', user: { id: userId } } },
-        error: null,
-      });
-    }
-
-    it('keeps signed-out reads local', async () => {
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: null },
-        error: null,
-      });
+    it('returns null for signed-out reads', async () => {
+      vi.mocked(fetch).mockImplementation(async () =>
+        Response.json({ error: 'Unauthorized' }, { status: 401 })
+      );
 
       await expect(StripeService.getUserProfile()).resolves.toBeNull();
       await expect(StripeService.getActiveSubscription()).resolves.toBeNull();
-      expect(fetch).not.toHaveBeenCalled();
-      expect(supabase.from).not.toHaveBeenCalled();
     });
 
     it('gets the active subscription and profile through the authenticated first-party API', async () => {
-      signIn();
       vi.mocked(fetch).mockImplementation(async () =>
         Response.json({ userId, profile, subscription })
       );
@@ -275,15 +201,12 @@ describe('StripeService', () => {
       expect(fetch).toHaveBeenCalledWith(
         '/api/me',
         expect.objectContaining({
-          headers: { Authorization: 'Bearer test_token' },
           cache: 'no-store',
         })
       );
-      expect(supabase.from).not.toHaveBeenCalled();
     });
 
     it('reads fresh credit balances on each checkout poll', async () => {
-      signIn();
       const creditedProfile = { ...profile, purchased_credits_balance: 17 };
       vi.mocked(fetch)
         .mockResolvedValueOnce(Response.json({ userId, profile, subscription }))
@@ -295,7 +218,6 @@ describe('StripeService', () => {
     });
 
     it('returns null for a missing subscription or failed account read', async () => {
-      signIn();
       vi.mocked(fetch)
         .mockResolvedValueOnce(Response.json({ userId, profile, subscription: null }))
         .mockResolvedValueOnce(Response.json({ error: 'Failed to load account' }, { status: 500 }));
@@ -303,45 +225,10 @@ describe('StripeService', () => {
       await expect(StripeService.getActiveSubscription()).resolves.toBeNull();
       await expect(StripeService.getUserProfile()).resolves.toBeNull();
     });
-
-    it('returns null when the account or row owner differs from the signed-in user', async () => {
-      signIn();
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(Response.json({ userId: 'user_other', profile, subscription }))
-        .mockResolvedValueOnce(
-          Response.json({ userId, profile: { ...profile, id: 'user_other' }, subscription })
-        )
-        .mockResolvedValueOnce(
-          Response.json({
-            userId,
-            profile,
-            subscription: { ...subscription, user_id: 'user_other' },
-          })
-        );
-
-      await expect(StripeService.getUserProfile()).resolves.toBeNull();
-      await expect(StripeService.getUserProfile()).resolves.toBeNull();
-      await expect(StripeService.getActiveSubscription()).resolves.toBeNull();
-    });
   });
 
   describe('createPortalSession', () => {
-    it('should throw error when user is not authenticated', async () => {
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: null },
-        error: null,
-      });
-
-      await expect(StripeService.createPortalSession()).rejects.toThrow('User not authenticated');
-    });
-
     it('should create portal session with valid session', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({
@@ -357,7 +244,6 @@ describe('StripeService', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer test_token',
         },
       });
 
@@ -367,12 +253,6 @@ describe('StripeService', () => {
     });
 
     it('should throw error when API call fails', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: false,
         json: vi.fn().mockResolvedValue({
@@ -387,12 +267,6 @@ describe('StripeService', () => {
 
   describe('redirectToPortal', () => {
     it('should redirect to portal URL', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({
@@ -408,12 +282,6 @@ describe('StripeService', () => {
     });
 
     it('should handle undefined URL gracefully', async () => {
-      const mockSession = { access_token: 'test_token' };
-      vi.mocked(supabase.auth.getSession).mockResolvedValue({
-        data: { session: mockSession },
-        error: null,
-      });
-
       const mockResponse = {
         ok: true,
         json: vi.fn().mockResolvedValue({

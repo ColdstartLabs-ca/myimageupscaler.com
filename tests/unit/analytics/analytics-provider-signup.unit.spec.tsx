@@ -9,13 +9,8 @@ const { mockLoadAnalytics, env } = vi.hoisted(() => ({
 
 vi.mock('@client/utils/loadAnalytics', () => ({ loadAnalytics: mockLoadAnalytics }));
 vi.mock('@shared/config/env', () => ({ clientEnv: env, isDevelopment: () => false }));
-vi.mock('@shared/utils/supabase/client', () => ({
-  createClient: () => ({
-    auth: {
-      getSession: async () => ({ data: { session: { user: { id: 'user-a' } } }, error: null }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
-    },
-  }),
+vi.mock('@client/utils/current-user', () => ({
+  fetchCurrentUser: async () => ({ userId: 'user-a' }),
 }));
 vi.mock('next/web-vitals', () => ({ useReportWebVitals: vi.fn() }));
 vi.mock('next/navigation', () => ({

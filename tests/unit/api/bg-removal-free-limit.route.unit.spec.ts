@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   deductCredits: vi.fn(),
   context: vi.fn(),
   ensureProfile: vi.fn(),
-  from: vi.fn(),
   rateLimit: vi.fn(),
   setupPending: vi.fn(),
 }));
@@ -31,7 +30,6 @@ vi.mock('@server/services/image-generation.service', () => ({
     }
   },
 }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock('@shared/config/env', () => ({ isProduction: () => false }));
 vi.mock('@/lib/anti-freeloader/check-freeloader', () => ({
   isAccountSetupPending: mocks.setupPending,
@@ -62,41 +60,34 @@ function profile(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function useAccount(profileRow: Record<string, unknown>, grant: unknown = { user_id: 'user-1' }) {
+  const bind = vi.fn().mockReturnValue('statement');
+  const prepare = vi.fn().mockReturnValue({ bind });
+  const batch = vi
+    .fn()
+    .mockResolvedValue([{ results: grant ? [grant] : [] }, { results: [profileRow] }]);
+  mocks.context.mockReturnValue({ env: { APP_DB: { batch, prepare } } });
+  return { bind, prepare, batch };
+}
+
 describe('POST /api/bg-removal/deduct free limit errors', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.context.mockReturnValue(undefined);
     mocks.rateLimit.mockResolvedValue({ success: true });
     mocks.setupPending.mockReturnValue(false);
-    mocks.from.mockImplementation(() => ({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: profile(), error: null }),
-          maybeSingle: async () => ({ data: { user_id: 'user-1' }, error: null }),
-        }),
-      }),
-    }));
     mocks.ensureProfile.mockImplementation((_req, _userId, rawProfile) => rawProfile);
+    useAccount(profile({ is_flagged_freeloader: 0 }));
   });
 
   it('uses the D1 grant and credit profile for the authenticated owner', async () => {
-    const bind = vi.fn().mockReturnValue('statement');
-    const prepare = vi.fn().mockReturnValue({ bind });
-    const batch = vi
-      .fn()
-      .mockResolvedValue([
-        { results: [{ user_id: 'user-1' }] },
-        { results: [profile({ subscription_credits_balance: 3, is_flagged_freeloader: 0 })] },
-      ]);
-    mocks.context.mockReturnValue({
-      env: { ACCOUNT_READS_ON_D1: '1', APP_DB: { batch, prepare } },
-    });
+    const { bind } = useAccount(
+      profile({ subscription_credits_balance: 3, is_flagged_freeloader: 0 })
+    );
     mocks.deductCredits.mockResolvedValue({ newBalance: 2 });
     const response = await POST(request());
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ creditsUsed: 1, creditsRemaining: 2 });
     expect(bind.mock.calls).toEqual([['user-1'], ['user-1']]);
-    expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it('does not deduct while the welcome grant decision is pending', async () => {
@@ -113,27 +104,16 @@ describe('POST /api/bg-removal/deduct free limit errors', () => {
   });
 
   it('reads the grant decision before the credit profile', async () => {
-    const reads: string[] = [];
-    mocks.from.mockImplementation((table: string) => ({
-      select: () => ({
-        eq: () => ({
-          single: async () => {
-            reads.push(table);
-            return { data: profile(), error: null };
-          },
-          maybeSingle: async () => {
-            reads.push(table);
-            return { data: null, error: null };
-          },
-        }),
-      }),
-    }));
+    const { prepare } = useAccount(profile({ is_flagged_freeloader: 0 }), null);
     mocks.setupPending.mockReturnValue(true);
 
     const response = await POST(request());
 
     expect(response.status).toBe(409);
-    expect(reads).toEqual(['free_credit_grants', 'profiles']);
+    expect(prepare.mock.calls.map(([sql]) => String(sql))).toEqual([
+      expect.stringContaining('free_credit_grants'),
+      expect.stringContaining('FROM profiles'),
+    ]);
   });
 
   it('returns the typed free limit error at zero credits', async () => {
@@ -147,15 +127,13 @@ describe('POST /api/bg-removal/deduct free limit errors', () => {
   });
 
   it('keeps the normal insufficient-credit error for a paid user at zero credits', async () => {
-    const paidZeroProfile = profile({ subscription_status: 'active', subscription_tier: 'hobby' });
-    mocks.from.mockImplementation(() => ({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: paidZeroProfile, error: null }),
-          maybeSingle: async () => ({ data: { user_id: 'user-1' }, error: null }),
-        }),
-      }),
-    }));
+    useAccount(
+      profile({
+        subscription_status: 'active',
+        subscription_tier: 'hobby',
+        is_flagged_freeloader: 0,
+      })
+    );
 
     const response = await POST(request());
 
@@ -166,18 +144,13 @@ describe('POST /api/bg-removal/deduct free limit errors', () => {
   });
 
   it('keeps the normal insufficient-credit error after a paid plan ends', async () => {
-    const formerPaidProfile = profile({
-      subscription_status: 'canceled',
-      subscription_tier: 'hobby',
-    });
-    mocks.from.mockImplementation(() => ({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: formerPaidProfile, error: null }),
-          maybeSingle: async () => ({ data: { user_id: 'user-1' }, error: null }),
-        }),
-      }),
-    }));
+    useAccount(
+      profile({
+        subscription_status: 'canceled',
+        subscription_tier: 'hobby',
+        is_flagged_freeloader: 0,
+      })
+    );
 
     const response = await POST(request());
 
@@ -187,15 +160,7 @@ describe('POST /api/bg-removal/deduct free limit errors', () => {
   });
 
   it('uses the atomic deduction balance when a concurrent request drains the final credit', async () => {
-    const oneCreditProfile = profile({ subscription_credits_balance: 1 });
-    mocks.from.mockImplementation(() => ({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: oneCreditProfile, error: null }),
-          maybeSingle: async () => ({ data: { user_id: 'user-1' }, error: null }),
-        }),
-      }),
-    }));
+    useAccount(profile({ subscription_credits_balance: 1, is_flagged_freeloader: 0 }));
     mocks.deductCredits.mockRejectedValue(
       new InsufficientCreditsError('Insufficient credits. Required: 1, Available: 0', 0)
     );

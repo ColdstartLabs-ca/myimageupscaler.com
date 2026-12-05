@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { serverEnv } from '@shared/config/env';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { getCronJobHealth, type ICronJobHealth } from '@server/services/cronHealth.service';
 
 export const dynamic = 'force-dynamic';
@@ -38,29 +37,23 @@ export async function GET(): Promise<NextResponse<IHealthCheckResult>> {
   // Check 1: Database connectivity
   const dbStart = Date.now();
   try {
-    const db = configuredApplicationDatabase('APP_HEALTH_ON_D1');
-    if (db) {
-      region = 'Cloudflare';
-      const credit = configuredCreditAuthority<{ health(): Promise<boolean> }>();
-      if (!credit) throw new Error('Credit authority is unconfigured');
-      const [, ready] = await Promise.all([
-        db.batch([
-          db.prepare(
-            'SELECT p.id, b.seq FROM profiles p LEFT JOIN credit_balance_projection b ON b.user_id = p.id LIMIT 1'
-          ),
-        ]),
-        credit.authority.health(),
-      ]);
-      if (!ready) throw new Error('Credit authority is unavailable');
-    } else {
-      const { error } = await supabaseAdmin.from('profiles').select('id').limit(1);
-      if (error) throw new Error(error.message);
-    }
+    const db = configuredApplicationDatabase();
+    region = 'Cloudflare';
+    const credit = configuredCreditAuthority<{ health(): Promise<boolean> }>();
+    const [, ready] = await Promise.all([
+      db.batch([
+        db.prepare(
+          'SELECT p.id, b.seq FROM profiles p LEFT JOIN credit_balance_projection b ON b.user_id = p.id LIMIT 1'
+        ),
+      ]),
+      credit.authority.health(),
+    ]);
+    if (!ready) throw new Error('Credit authority is unavailable');
     checks.database = {
       status: 'pass',
       message: 'Database connection successful',
       duration: Date.now() - dbStart,
-      ...(db && { backend: 'cloudflare' }),
+      backend: 'cloudflare',
     };
   } catch (error) {
     console.error('Database health check failed:', error);

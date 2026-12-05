@@ -1,25 +1,65 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  insert: vi.fn(),
   cloudflare: vi.fn(),
+  batch: vi.fn(),
+  bind: vi.fn(),
+  prepare: vi.fn(),
 }));
 
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.cloudflare }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: () => ({ insert: mocks.insert }),
-  },
-}));
-
 import { recordProcessingCostTelemetry } from '@server/services/cost-telemetry.service';
+
+/** The row written to D1, rebuilt from the bound INSERT parameters. */
+function writtenRow() {
+  const [
+    ,
+    userId,
+    status,
+    inputPath,
+    outputPath,
+    creditsUsed,
+    ,
+    settings,
+    errorMessage,
+    ,
+    completedAt,
+    ,
+    modelId,
+    qualityTier,
+    scale,
+    effectiveResolution,
+    providerCostUsd,
+    creditsCharged,
+  ] = mocks.bind.mock.calls[0];
+  return {
+    user_id: userId,
+    status,
+    input_image_path: inputPath,
+    output_image_path: outputPath,
+    credits_used: creditsUsed,
+    settings: JSON.parse(settings as string),
+    error_message: errorMessage,
+    completed_at: completedAt,
+    model_id: modelId,
+    quality_tier: qualityTier,
+    scale,
+    effective_resolution: effectiveResolution,
+    provider_cost_usd: providerCostUsd,
+    credits_charged: creditsCharged,
+  };
+}
 
 describe('processing cost telemetry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.insert.mockResolvedValue({ error: null });
-    mocks.cloudflare.mockReturnValue(undefined);
+    mocks.bind.mockReturnValue('prepared statement');
+    mocks.prepare.mockReturnValue({ bind: mocks.bind });
+    mocks.batch.mockResolvedValue([{ results: [] }]);
+    mocks.cloudflare.mockReturnValue({
+      env: { APP_DB: { batch: mocks.batch, prepare: mocks.prepare } },
+    });
   });
 
   it('should record model, resolution and provider cost for each run', async () => {
@@ -38,7 +78,10 @@ describe('processing cost telemetry', () => {
       },
     });
 
-    expect(mocks.insert).toHaveBeenCalledWith(
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO processing_jobs')
+    );
+    expect(writtenRow()).toEqual(
       expect.objectContaining({
         user_id: 'user-1',
         status: 'completed',
@@ -57,13 +100,7 @@ describe('processing cost telemetry', () => {
     );
   });
 
-  it('routes completed cost rows exclusively to the configured preview database', async () => {
-    const batch = vi.fn().mockResolvedValue([{ results: [] }]);
-    const bind = vi.fn().mockReturnValue('prepared statement');
-    const prepare = vi.fn().mockReturnValue({ bind });
-    mocks.cloudflare.mockReturnValue({
-      env: { PROCESSING_JOBS_ON_D1: '1', APP_DB: { batch, prepare } },
-    });
+  it('writes completed cost rows to the configured database with a redacted input path', async () => {
     await recordProcessingCostTelemetry({
       userId: 'preview-owner',
       jobId: 'preview-job',
@@ -76,9 +113,8 @@ describe('processing cost telemetry', () => {
         pricingModel: 'flat',
       },
     });
-    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO processing_jobs'));
-    expect(batch).toHaveBeenCalledWith(['prepared statement']);
-    expect(bind.mock.calls[0]).toEqual(
+    expect(mocks.batch).toHaveBeenCalledWith(['prepared statement']);
+    expect(mocks.bind.mock.calls[0]).toEqual(
       expect.arrayContaining([
         'preview-owner',
         'completed',
@@ -87,12 +123,11 @@ describe('processing cost telemetry', () => {
         expect.stringContaining('"provider_job_id":"preview-job"'),
       ])
     );
-    expect(mocks.insert).not.toHaveBeenCalled();
   });
 
   it('should not fail the run when telemetry insert throws', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    mocks.insert.mockRejectedValue(new Error('telemetry unavailable'));
+    mocks.batch.mockRejectedValue(new Error('telemetry unavailable'));
 
     await expect(
       recordProcessingCostTelemetry({
@@ -147,7 +182,7 @@ describe('processing cost telemetry', () => {
       },
     });
 
-    expect(mocks.insert).toHaveBeenCalledWith(
+    expect(writtenRow()).toEqual(
       expect.objectContaining({
         model_id: 'real-esrgan-large',
         provider_cost_usd: 0.0064,
@@ -200,7 +235,7 @@ describe('processing cost telemetry', () => {
       failureReason: 'replicate_provider_unavailable',
     });
 
-    expect(mocks.insert).toHaveBeenCalledWith(
+    expect(writtenRow()).toEqual(
       expect.objectContaining({
         status: 'failed',
         credits_used: 0,

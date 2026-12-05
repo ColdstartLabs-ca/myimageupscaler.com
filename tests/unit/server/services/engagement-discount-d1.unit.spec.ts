@@ -10,13 +10,6 @@ import {
 
 const { context } = vi.hoisted(() => ({ context: vi.fn() }));
 vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: context }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from() {
-      throw new Error('D1 promotion must use only the target profile');
-    },
-  },
-}));
 
 it('qualifies a D1 owner, commits one offer under contention and redeems it once', async () => {
   const { DatabaseSync } = createRequire(import.meta.url)(
@@ -48,7 +41,7 @@ it('qualifies a D1 owner, commits one offer under contention and redeems it once
         )
         .bind(paid, now, now),
     ]);
-    context.mockReturnValue({ env: { APP_DB: db, ENGAGEMENT_DISCOUNT_ON_D1: '1' } });
+    context.mockReturnValue({ env: { APP_DB: db } });
     await expect(checkEligibility(paid)).resolves.toMatchObject({
       eligible: false,
       reason: 'not_free_user',

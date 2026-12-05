@@ -3,7 +3,7 @@
  *
  * The thumbnail image is loaded by <img> tags, which cannot send an Authorization
  * header. The middleware must therefore allow GET /api/gallery/thumb/<id> to
- * authenticate from the existing Supabase session cookie (handlePageAuth) while
+ * authenticate from the existing native session cookie (handlePageAuth) while
  * every other API stays bearer-only.
  *
  * Contract under test:
@@ -49,19 +49,15 @@ vi.mock('@shared/config/env', () => ({
     ENV: 'test',
     NODE_ENV: 'test',
     PLAYWRIGHT_TEST: '0',
-    SUPABASE_URL: 'https://test.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
     AMPLITUDE_API_KEY: 'test-amplitude',
   },
-  clientEnv: {
-    SUPABASE_URL: 'https://test.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   isDevelopment: () => false,
 }));
 
-vi.mock('@shared/utils/supabase/middleware', () => ({
-  updateSession: vi.fn(),
+vi.mock('@lib/middleware/auth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@lib/middleware/auth')>()),
+  handlePageAuth: vi.fn(),
 }));
 
 import { middleware } from '../../../middleware';

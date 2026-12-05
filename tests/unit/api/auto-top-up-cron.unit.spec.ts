@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const processEligible = vi.hoisted(() => vi.fn());
-vi.mock('@server/services/auto-top-up.service', () => ({
-  getAutoTopUpService: () => ({ processEligible }),
+const { runD1AutoTopUp, database } = vi.hoisted(() => ({
+  runD1AutoTopUp: vi.fn(),
+  database: { prepare: vi.fn(), batch: vi.fn() },
+}));
+vi.mock('@server/cloudflare/auto-top-up-cron', () => ({ runD1AutoTopUp }));
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => database,
 }));
 vi.mock('@shared/config/env', async importOriginal => {
   const actual = await importOriginal<typeof import('@shared/config/env')>();
@@ -15,7 +19,7 @@ import { POST } from '@app/api/cron/auto-top-up/route';
 describe('auto top-up cron', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    processEligible.mockResolvedValue({ scanned: 1, claimed: 1, paymentPending: 1, failed: 0 });
+    runD1AutoTopUp.mockResolvedValue({ scanned: 1, claimed: 1, paymentPending: 1, failed: 0 });
   });
 
   test('requires cron authentication and bounds the batch size', async () => {
@@ -30,6 +34,6 @@ describe('auto top-up cron', () => {
       })
     );
     expect(response.status).toBe(200);
-    expect(processEligible).toHaveBeenCalledWith(100);
+    expect(runD1AutoTopUp).toHaveBeenCalledWith(database, 100);
   });
 });

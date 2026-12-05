@@ -1,59 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { from, serverEnv, configuredApplicationDatabase } = vi.hoisted(() => ({
-  from: vi.fn(),
+const { serverEnv, configuredApplicationDatabase } = vi.hoisted(() => ({
   configuredApplicationDatabase: vi.fn(),
-  serverEnv: { SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key' },
-}));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from },
+  serverEnv: {},
 }));
 
 vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
 
 vi.mock('@shared/config/env', () => ({ serverEnv }));
 
+function emptyDatabase() {
+  return {
+    prepare: vi.fn((sql: string) => sql),
+    batch: vi.fn().mockResolvedValue([{ results: [] }]),
+  };
+}
+
 describe('published blog inventory', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
-    configuredApplicationDatabase.mockReturnValue(undefined);
-  });
-
-  it('fails closed instead of treating a database inventory failure as an empty list', async () => {
-    const query = {
-      select: vi.fn(),
-      eq: vi.fn(),
-    };
-    query.select.mockReturnValue(query);
-    query.eq.mockResolvedValue({
-      data: null,
-      error: {
-        code: 'PGRST500',
-        message: 'database connection unavailable',
-      },
-    });
-    from.mockReturnValue(query);
-
-    const { getAllPublishedSlugsStrict } = await import('@server/services/blog.service');
-
-    await expect(getAllPublishedSlugsStrict()).rejects.toThrow(
-      /Published blog inventory unavailable.*PGRST500.*database connection unavailable/i
-    );
+    configuredApplicationDatabase.mockReturnValue(emptyDatabase());
   });
 
   it('keeps consolidated and blocklisted posts out of list results', async () => {
-    const query = {
-      select: vi.fn(),
-      eq: vi.fn(),
-      order: vi.fn(),
-    };
-    query.select.mockReturnValue(query);
-    query.eq.mockReturnValue(query);
-    query.order.mockResolvedValue({ data: [], error: null });
-    from.mockReturnValue(query);
-
     const { getAllPublishedPosts } = await import('@server/services/blog.service');
     const slugs = (await getAllPublishedPosts()).map(post => post.slug);
 
@@ -95,7 +65,6 @@ describe('published blog inventory', () => {
     );
     expect(posts.map(post => post.slug)).not.toContain('social-media-image-sizes-guide-2025');
     expect(prepare.mock.calls.every(([sql]) => sql.includes("status = 'published'"))).toBe(true);
-    expect(from).not.toHaveBeenCalled();
   });
 
   it('fails closed when the selected D1 inventory is unavailable', async () => {
@@ -107,23 +76,14 @@ describe('published blog inventory', () => {
     await expect(getAllPublishedSlugsStrict()).rejects.toThrow(
       /Published blog inventory unavailable.*D1 fixture unavailable/
     );
-    expect(from).not.toHaveBeenCalled();
   });
 
   it('keeps static generation working when the database inventory is unavailable', async () => {
-    const query = {
-      select: vi.fn(),
-      eq: vi.fn(),
-    };
-    query.select.mockReturnValue(query);
-    query.eq.mockResolvedValue({
-      data: null,
-      error: {
-        code: 'PGRST500',
-        message: 'database connection unavailable',
-      },
+    configuredApplicationDatabase.mockReturnValue({
+      prepare: vi.fn(),
+      batch: vi.fn().mockRejectedValue(new Error('database connection unavailable')),
     });
-    from.mockReturnValue(query);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const { getAllPublishedSlugs } = await import('@server/services/blog.service');
 

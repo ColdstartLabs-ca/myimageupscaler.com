@@ -30,7 +30,6 @@ import {
   recordProcessingCostTelemetry,
   type IProcessingAttemptAttribution,
 } from './cost-telemetry.service';
-import { bindReservationToWorkerRay } from './reservation-worker-binding';
 import {
   getScalePreservingFallbackCandidates,
   isScalePreservingRecoveryEligible,
@@ -173,7 +172,6 @@ export class ReplicateService implements IImageProcessor {
       this.providerName,
       options?.reservationJobId
     );
-    await bindReservationToWorkerRay(userId, deduction.jobId, options?.workerRayId);
     options?.onCreditsDeducted?.(deduction);
 
     try {

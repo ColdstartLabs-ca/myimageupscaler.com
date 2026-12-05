@@ -3,7 +3,6 @@ import {
   configuredAccountDatabase,
   type IAccountDatabase,
 } from '@server/cloudflare/account-database';
-import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
 import { verifyApiAuth } from '@/lib/middleware/auth';
 
 export interface IAdminCheckResult {
@@ -43,21 +42,11 @@ export async function requireAdmin(
 
   let profile: { role: string } | null = null;
   try {
-    const database =
-      authorizedDatabase ?? (req.method === 'GET' ? configuredAccountDatabase() : undefined);
-    if (database) {
-      const [profiles] = await database.batch([
-        database.prepare('SELECT role FROM profiles WHERE id = ?').bind(userId),
-      ]);
-      profile = (profiles.results[0] as { role: string } | undefined) ?? null;
-    } else {
-      const { data, error } = await supabaseAdmin
-        .from('profiles')
-        .select('role')
-        .eq('id', userId)
-        .single();
-      if (!error) profile = data;
-    }
+    const database = authorizedDatabase ?? configuredAccountDatabase();
+    const [profiles] = await database.batch([
+      database.prepare('SELECT role FROM profiles WHERE id = ?').bind(userId),
+    ]);
+    profile = (profiles.results[0] as { role: string } | undefined) ?? null;
   } catch {
     return {
       isAdmin: false,

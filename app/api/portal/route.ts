@@ -2,73 +2,14 @@ import { verifyApiAuth } from '@/lib/middleware/auth';
 import { configuredAccountDatabase } from '@server/cloudflare/account-database';
 import { NextRequest, NextResponse } from 'next/server';
 import { stripe } from '@server/stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { clientEnv, serverEnv } from '@shared/config/env';
 
 export async function POST(request: NextRequest) {
   try {
     const database = configuredAccountDatabase();
-    let user: { id: string; email?: string } | null = null;
-    if (database) {
-      const auth = await verifyApiAuth(request);
-      if ('error' in auth) return auth.error;
-      user = auth.user;
-    } else {
-      // 1. Get the authenticated user from the Authorization header
-      const authHeader = request.headers.get('authorization');
-      if (!authHeader) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: {
-              code: 'UNAUTHORIZED',
-              message: 'Missing authorization header',
-            },
-          },
-          { status: 401 }
-        );
-      }
-
-      // Extract the JWT token
-      const token = authHeader.replace('Bearer ', '');
-
-      // Handle authentication
-      let authError: Error | null = null;
-
-      if (serverEnv.ENV === 'test') {
-        // In test mode, only accept mock tokens
-        if (token.startsWith('test_token_')) {
-          // Mock authentication for test environment
-          const mockUserId = token.replace('test_token_', '');
-          user = {
-            id: mockUserId,
-            email: `test-${mockUserId}@test.local`,
-          };
-        } else {
-          // Reject any non-mock token immediately in test mode
-          // This prevents hanging on invalid tokens during tests
-          authError = new Error('Invalid test token');
-        }
-      } else {
-        // Verify the user with Supabase for non-test environments
-        const result = await supabaseAdmin.auth.getUser(token);
-        user = result.data.user;
-        authError = result.error;
-      }
-
-      if (authError || !user) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: {
-              code: 'UNAUTHORIZED',
-              message: 'Invalid authentication token',
-            },
-          },
-          { status: 401 }
-        );
-      }
-    }
+    const auth = await verifyApiAuth(request);
+    if ('error' in auth) return auth.error;
+    const user = auth.user;
 
     // 2. Parse and validate request body
     let body: { returnUrl?: string } = {};
@@ -177,9 +118,7 @@ export async function POST(request: NextRequest) {
       }
     } else {
       // Default return URL if not provided
-      const baseUrl = database
-        ? new URL(clientEnv.BASE_URL).origin
-        : request.headers.get('origin') || clientEnv.BASE_URL;
+      const baseUrl = new URL(clientEnv.BASE_URL).origin;
       returnUrl = `${baseUrl}/dashboard/billing`;
     }
 
@@ -191,21 +130,11 @@ export async function POST(request: NextRequest) {
       stripeCustomerId = `cus_test_${user.id}`;
       console.log('Using mock Stripe customer ID for test environment');
     } else {
-      const profile = database
-        ? ((
-            await database.batch([
-              database
-                .prepare('SELECT stripe_customer_id FROM profiles WHERE id = ?')
-                .bind(user.id),
-            ])
-          )[0].results[0] as { stripe_customer_id: string | null } | undefined)
-        : (
-            await supabaseAdmin
-              .from('profiles')
-              .select('stripe_customer_id')
-              .eq('id', user.id)
-              .single()
-          ).data;
+      const profile = (
+        await database.batch([
+          database.prepare('SELECT stripe_customer_id FROM profiles WHERE id = ?').bind(user.id),
+        ])
+      )[0].results[0] as { stripe_customer_id: string | null } | undefined;
 
       if (!profile?.stripe_customer_id) {
         return NextResponse.json(

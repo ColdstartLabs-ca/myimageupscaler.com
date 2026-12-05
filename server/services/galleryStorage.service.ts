@@ -6,7 +6,6 @@
 import { randomUUID } from 'crypto';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { beginCutoverWrite } from '@server/cloudflare/cutover-write';
-import { supabaseAdmin } from '../supabase/supabaseAdmin';
 import {
   buildSavedKey,
   deleteObject,
@@ -211,13 +210,10 @@ async function saveImageBufferInternal(
     metadata
   );
 
-  const db = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
+  const db = configuredApplicationDatabase();
   const storagePath = `${userId}/${randomUUID()}.${preparedImage.extension}`;
   const key = buildSavedKey(storagePath);
-  const finish = await beginCutoverWrite(
-    'gallery-save:' + storagePath,
-    db ? 'cloudflare' : 'supabase'
-  );
+  const finish = await beginCutoverWrite('gallery-save:' + storagePath, 'cloudflare');
   await put(
     R2_PRIVATE_BUCKET,
     key,
@@ -236,57 +232,46 @@ async function saveImageBufferInternal(
     processing_mode: metadata.processingMode ?? 'both',
     storage_backend: 'r2',
   };
-  let dbRecord: IGalleryImage;
-  if (db) {
-    // An uncertain insert result retains the object because the row may have committed.
-    const [inserted] = await db.batch([
-      db
-        .prepare(
-          `INSERT INTO saved_images
-           (id, user_id, storage_path, original_filename, file_size_bytes, width, height,
-            model_used, processing_mode, storage_backend, created_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'r2', ?
-           WHERE (SELECT count(*) FROM saved_images WHERE user_id = ?) < ?
-           RETURNING *`
-        )
-        .bind(
-          randomUUID(),
-          userId,
-          storagePath,
-          record.original_filename,
-          record.file_size_bytes,
-          record.width,
-          record.height,
-          record.model_used,
-          record.processing_mode,
-          new Date().toISOString().replace('Z', '000Z'),
-          userId,
-          galleryLimit
-        ),
-    ]);
-    if (inserted.results.length === 0) {
-      // This result proves the insert did not commit, so the upload has no live row.
-      try {
-        await deleteObject(R2_PRIVATE_BUCKET, key);
-        if (finish && (await head(R2_PRIVATE_BUCKET, key)).status === 404)
-          await finish('aborted', 'Gallery quota reached and upload removed ' + storagePath);
-      } catch (error) {
-        console.error('Failed to remove an unreferenced gallery upload:', error);
-      }
-      throw new Error(
-        `Gallery limit exceeded. You have reached the maximum of ${galleryLimit} images for your plan.`
-      );
+  // An uncertain insert result retains the object because the row may have committed.
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO saved_images
+         (id, user_id, storage_path, original_filename, file_size_bytes, width, height,
+          model_used, processing_mode, storage_backend, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'r2', ?
+         WHERE (SELECT count(*) FROM saved_images WHERE user_id = ?) < ?
+         RETURNING *`
+      )
+      .bind(
+        randomUUID(),
+        userId,
+        storagePath,
+        record.original_filename,
+        record.file_size_bytes,
+        record.width,
+        record.height,
+        record.model_used,
+        record.processing_mode,
+        new Date().toISOString().replace('Z', '000Z'),
+        userId,
+        galleryLimit
+      ),
+  ]);
+  if (inserted.results.length === 0) {
+    // This result proves the insert did not commit, so the upload has no live row.
+    try {
+      await deleteObject(R2_PRIVATE_BUCKET, key);
+      if (finish && (await head(R2_PRIVATE_BUCKET, key)).status === 404)
+        await finish('aborted', 'Gallery quota reached and upload removed ' + storagePath);
+    } catch (error) {
+      console.error('Failed to remove an unreferenced gallery upload:', error);
     }
-    dbRecord = inserted.results[0] as IGalleryImage;
-  } else {
-    const { data, error } = await supabaseAdmin
-      .from('saved_images')
-      .insert(record)
-      .select()
-      .single();
-    if (error) throw new Error(`Failed to save image record: ${error.message}`);
-    dbRecord = data as IGalleryImage;
+    throw new Error(
+      `Gallery limit exceeded. You have reached the maximum of ${galleryLimit} images for your plan.`
+    );
   }
+  const dbRecord = inserted.results[0] as IGalleryImage;
 
   await finish?.('committed', 'Gallery image saved ' + dbRecord.id);
 
@@ -376,33 +361,18 @@ export async function listImages(
   // Determine sort direction
   const ascending = sortOrder === 'created_at_asc';
 
-  const db = configuredApplicationDatabase('GALLERY_READS_ON_D1');
-  let images: IGalleryImage[];
-  let total: number;
-  if (db) {
-    const [rows, count] = await db.batch([
-      db
-        .prepare(
-          `SELECT * FROM saved_images WHERE user_id = ?
+  const db = configuredApplicationDatabase();
+  const [rows, count] = await db.batch([
+    db
+      .prepare(
+        `SELECT * FROM saved_images WHERE user_id = ?
           ORDER BY created_at ${ascending ? 'ASC' : 'DESC'}, id LIMIT ? OFFSET ?`
-        )
-        .bind(userId, validLimit, offset),
-      db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
-    ]);
-    images = rows.results as IGalleryImage[];
-    ({ total } = count.results[0] as { total: number });
-  } else {
-    const { data, error, count } = await supabaseAdmin
-      .from('saved_images')
-      .select('*', { count: 'exact' })
-      .eq('user_id', userId)
-      .order('created_at', { ascending })
-      .range(offset, offset + validLimit - 1);
-
-    if (error) throw new Error(`Failed to list images: ${error.message}`);
-    images = (data as IGalleryImage[]) ?? [];
-    total = count ?? 0;
-  }
+      )
+      .bind(userId, validLimit, offset),
+    db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
+  ]);
+  const images = rows.results as IGalleryImage[];
+  const { total } = count.results[0] as { total: number };
 
   // Generate signed URLs for each image. One unreadable or unknown backend must
   // not make the whole gallery unavailable, so each row is signed independently
@@ -459,32 +429,17 @@ export async function listImages(
  * @throws Error if image not found or not owned by user
  */
 export async function deleteImage(userId: string, imageId: string): Promise<boolean> {
-  const db = configuredApplicationDatabase('GALLERY_WRITES_ON_D1');
-  const { data: image, error: fetchError } = db
-    ? {
-        data: (
-          await db.batch([
-            db
-              .prepare(
-                'SELECT id, storage_path, storage_backend FROM saved_images WHERE id = ? AND user_id = ?'
-              )
-              .bind(imageId, userId),
-          ])
-        )[0].results[0] as
-          | Pick<IGalleryImage, 'id' | 'storage_path' | 'storage_backend'>
-          | undefined,
-        error: null,
-      }
-    : await supabaseAdmin
-        .from('saved_images')
-        .select('id, storage_path, storage_backend')
-        .eq('id', imageId)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-  if (fetchError) {
-    throw new Error(`Failed to verify image ownership: ${fetchError.message}`);
-  }
+  const db = configuredApplicationDatabase();
+  const [found] = await db.batch([
+    db
+      .prepare(
+        'SELECT id, storage_path, storage_backend FROM saved_images WHERE id = ? AND user_id = ?'
+      )
+      .bind(imageId, userId),
+  ]);
+  const image = found.results[0] as
+    | Pick<IGalleryImage, 'id' | 'storage_path' | 'storage_backend'>
+    | undefined;
 
   if (!image) {
     throw new Error('Image not found or you do not have permission to delete it');
@@ -495,7 +450,7 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
   const key = buildSavedKey(image.storage_path);
   const finish = await beginCutoverWrite(
     'gallery-delete:' + imageId + ':' + randomUUID(),
-    db ? 'cloudflare' : 'supabase'
+    'cloudflare'
   );
   await deleteObject(R2_PRIVATE_BUCKET, key);
   const remaining = await head(R2_PRIVATE_BUCKET, key);
@@ -503,33 +458,15 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
     throw new Error('Unable to confirm image removal from storage');
   }
 
-  const { data: deleted, error: dbError } = db
-    ? {
-        data: (
-          await db.batch([
-            db
-              .prepare(
-                `DELETE FROM saved_images WHERE id = ? AND user_id = ?
+  const [removed] = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM saved_images WHERE id = ? AND user_id = ?
                AND storage_path = ? AND storage_backend = 'r2' RETURNING id`
-              )
-              .bind(imageId, userId, image.storage_path),
-          ])
-        )[0].results[0],
-        error: null,
-      }
-    : await supabaseAdmin
-        .from('saved_images')
-        .delete()
-        .eq('id', imageId)
-        .eq('user_id', userId)
-        .eq('storage_path', image.storage_path)
-        .eq('storage_backend', 'r2')
-        .select('id')
-        .maybeSingle();
-
-  if (dbError) {
-    throw new Error(`Failed to delete image record: ${dbError.message}`);
-  }
+      )
+      .bind(imageId, userId, image.storage_path),
+  ]);
+  const deleted = removed.results[0];
 
   if (!deleted) throw new Error('Image changed before deletion; please retry');
   await finish?.('committed', 'Gallery image deleted ' + imageId);
@@ -544,43 +481,22 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
  * @returns Gallery usage stats including count and limit
  */
 export async function getUsage(userId: string, tier?: GalleryTier): Promise<IGalleryStats> {
-  const db = configuredApplicationDatabase('GALLERY_READS_ON_D1');
-  let currentCount: number;
-  let profile: { subscription_status: string | null; subscription_tier: string | null } | null =
-    null;
-  if (db) {
-    const [count, profiles] = await db.batch([
-      db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
-      ...(!tier
-        ? [
-            db
-              .prepare('SELECT subscription_tier, subscription_status FROM profiles WHERE id = ?')
-              .bind(userId),
-          ]
-        : []),
-    ]);
-    currentCount = (count.results[0] as { total: number }).total;
-    profile =
-      (profiles?.results[0] as
-        | { subscription_status: string | null; subscription_tier: string | null }
-        | undefined) ?? null;
-  } else {
-    const { count, error } = await supabaseAdmin
-      .from('saved_images')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', userId);
-
-    if (error) throw new Error(`Failed to get image count: ${error.message}`);
-    currentCount = count ?? 0;
-    if (!tier) {
-      const { data } = await supabaseAdmin
-        .from('profiles')
-        .select('subscription_tier, subscription_status')
-        .eq('id', userId)
-        .maybeSingle();
-      profile = data;
-    }
-  }
+  const db = configuredApplicationDatabase();
+  const [count, profiles] = await db.batch([
+    db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
+    ...(!tier
+      ? [
+          db
+            .prepare('SELECT subscription_tier, subscription_status FROM profiles WHERE id = ?')
+            .bind(userId),
+        ]
+      : []),
+  ]);
+  const currentCount = (count.results[0] as { total: number }).total;
+  const profile =
+    (profiles?.results[0] as
+      | { subscription_status: string | null; subscription_tier: string | null }
+      | undefined) ?? null;
 
   let userTier = tier;
   if (!userTier) {

@@ -28,10 +28,7 @@ let mockServerEnv = {
 };
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   serverEnv: new Proxy({} as Record<string, string>, {
     get(_, prop) {
       return mockServerEnv[prop as keyof typeof mockServerEnv];

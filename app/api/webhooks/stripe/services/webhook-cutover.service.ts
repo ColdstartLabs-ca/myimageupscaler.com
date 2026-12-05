@@ -5,7 +5,6 @@ import type { ICutoverWriteBindings, WriteAuthority } from '@server/cloudflare/c
 
 interface IWebhookCutoverBindings extends ICutoverWriteBindings {
   CUTOVER_INBOX?: unknown;
-  STRIPE_RECEIPTS_ON_D1?: string;
 }
 
 function getWebhookBindings(): IWebhookCutoverBindings {
@@ -27,11 +26,11 @@ function requireInboxWhenFenced({ CUTOVER_INBOX, CUTOVER_WRITE_LEASES }: IWebhoo
 
 export async function beginWebhookDelivery(event: Stripe.Event) {
   const bindings = getWebhookBindings();
-  const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = bindings;
+  const { CUTOVER_INBOX, CUTOVER_CONTROL } = bindings;
   if (!requireInboxWhenFenced(bindings)) return;
   if (!CUTOVER_CONTROL) throw new Error('Webhook cutover control is unavailable');
 
-  const authority = STRIPE_RECEIPTS_ON_D1 === '1' ? 'cloudflare' : 'supabase';
+  const authority = 'cloudflare';
   const control = CUTOVER_CONTROL.getByName('application');
   let state = await control.status();
   if (!state.fenced && state.authority === authority) {
@@ -60,11 +59,11 @@ export async function beginWebhookDelivery(event: Stripe.Event) {
 
 export async function beginWebhookRecovery(authority: WriteAuthority) {
   const bindings = getWebhookBindings();
-  const { CUTOVER_INBOX, CUTOVER_CONTROL, STRIPE_RECEIPTS_ON_D1 } = bindings;
+  const { CUTOVER_INBOX, CUTOVER_CONTROL } = bindings;
   if (!requireInboxWhenFenced(bindings)) return;
   if (!CUTOVER_CONTROL) throw new Error('Webhook cutover control is unavailable');
 
-  const processingAuthority = STRIPE_RECEIPTS_ON_D1 === '1' ? 'cloudflare' : 'supabase';
+  const processingAuthority = 'cloudflare';
   const control = CUTOVER_CONTROL.getByName('application');
   const state = await control.status();
   if (state.fenced || state.authority !== authority || processingAuthority !== authority)

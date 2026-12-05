@@ -7,7 +7,6 @@
 
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import type {
   IProviderFreeTier,
   IProviderUsage,
@@ -95,14 +94,15 @@ export class ProviderCreditTracker {
     }
 
     if (this.isEmailProvider(provider)) {
-      const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
-      if (database) {
-        const usage = await readEmailProviderUsage(database, provider, new Date());
-        return (
-          (limits.dailyRequests === 0 || usage.todayRequests < limits.dailyRequests) &&
-          (limits.monthlyCredits === 0 || usage.monthCredits < limits.monthlyCredits)
-        );
-      }
+      const usage = await readEmailProviderUsage(
+        configuredApplicationDatabase(),
+        provider,
+        new Date()
+      );
+      return (
+        (limits.dailyRequests === 0 || usage.todayRequests < limits.dailyRequests) &&
+        (limits.monthlyCredits === 0 || usage.monthCredits < limits.monthlyCredits)
+      );
     }
 
     const usage = await this.getProviderUsage(provider);
@@ -152,45 +152,18 @@ export class ProviderCreditTracker {
     error?: string;
   }> {
     try {
-      if (this.isEmailProvider(provider)) {
-        const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
-        if (database) {
-          return await incrementEmailProviderUsage(
-            database,
-            provider,
-            new Date(),
-            this.getProviderLimits(provider),
-            requests,
-            credits
-          );
-        }
+      // AI providers have no usage store: only the free-tier email providers are metered.
+      if (!this.isEmailProvider(provider)) {
+        return { success: true, dailyRemaining: null, monthlyRemaining: null };
       }
-      // Use separate RPC for email vs AI providers
-      const rpcName = this.isEmailProvider(provider)
-        ? 'increment_email_provider_usage'
-        : 'increment_provider_usage';
-
-      const { data, error } = await supabaseAdmin.rpc(rpcName, {
-        p_provider: provider as string,
-        p_requests: requests,
-        p_credits: credits,
-      });
-
-      if (error) {
-        console.error(`Failed to increment usage for ${provider}:`, error);
-        return {
-          success: false,
-          dailyRemaining: null,
-          monthlyRemaining: null,
-          error: error.message,
-        };
-      }
-
-      return {
-        success: data?.[0]?.success ?? false,
-        dailyRemaining: data?.[0]?.daily_requests_remaining ?? null,
-        monthlyRemaining: data?.[0]?.monthly_credits_remaining ?? null,
-      };
+      return await incrementEmailProviderUsage(
+        configuredApplicationDatabase(),
+        provider,
+        new Date(),
+        this.getProviderLimits(provider),
+        requests,
+        credits
+      );
     } catch (error) {
       console.error(`Error incrementing usage for ${provider}:`, error);
       return {
@@ -208,70 +181,17 @@ export class ProviderCreditTracker {
   async getProviderUsage(
     provider: AIProvider | EmailProvider
   ): Promise<IProviderUsage | IEmailProviderUsage> {
-    if (this.isEmailProvider(provider)) {
-      const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
-      if (database) return readEmailProviderUsage(database, provider, new Date());
-    }
-
-    try {
-      // Use separate RPC for email vs AI providers
-      const rpcName = this.isEmailProvider(provider)
-        ? 'get_or_create_email_provider_usage'
-        : 'get_or_create_provider_usage';
-
-      const { data, error } = await supabaseAdmin.rpc(rpcName, {
-        p_provider: provider as string,
-      });
-
-      if (error || !data || data.length === 0) {
-        // Return default usage if record doesn't exist
-        return this.getDefaultUsage(provider);
-      }
-
-      const record = data[0];
-      return {
-        provider,
-        todayRequests: record.daily_requests || 0,
-        monthCredits: record.monthly_credits || 0,
-        lastDailyReset: record.last_daily_reset || dayjs.utc().toISOString(),
-        lastMonthlyReset: record.last_monthly_reset || dayjs.utc().toISOString(),
-        totalRequests: 0, // Would need to aggregate all-time data
-        totalCredits: 0,
-      };
-    } catch (error) {
-      console.error(`Error getting usage for ${provider}:`, error);
-      return this.getDefaultUsage(provider);
-    }
+    if (!this.isEmailProvider(provider)) return this.getDefaultUsage(provider);
+    return readEmailProviderUsage(configuredApplicationDatabase(), provider, new Date());
   }
 
   /**
    * Reset daily counters for a provider
    */
   async resetDailyCounters(provider: AIProvider | EmailProvider): Promise<void> {
+    if (!this.isEmailProvider(provider)) return;
     try {
-      if (this.isEmailProvider(provider)) {
-        const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
-        if (database) return await resetEmailProviderUsage(database, provider, new Date(), 'daily');
-      }
-      const now = dayjs.utc();
-      const today = now.format('YYYY-MM-DD');
-
-      // Use separate table for email vs AI providers
-      const tableName = this.isEmailProvider(provider) ? 'email_provider_usage' : 'provider_usage';
-
-      const { error } = await supabaseAdmin
-        .from(tableName)
-        .update({
-          daily_requests: 0,
-          last_daily_reset: now.toISOString(),
-          updated_at: now.toISOString(),
-        })
-        .eq('provider', provider as string)
-        .eq('date', today);
-
-      if (error) {
-        console.error(`Failed to reset daily counters for ${provider}:`, error);
-      }
+      await resetEmailProviderUsage(configuredApplicationDatabase(), provider, new Date(), 'daily');
     } catch (error) {
       console.error(`Error resetting daily counters for ${provider}:`, error);
     }
@@ -281,31 +201,14 @@ export class ProviderCreditTracker {
    * Reset monthly counters for a provider
    */
   async resetMonthlyCounters(provider: AIProvider | EmailProvider): Promise<void> {
+    if (!this.isEmailProvider(provider)) return;
     try {
-      if (this.isEmailProvider(provider)) {
-        const database = configuredApplicationDatabase('EMAIL_LIFECYCLE_DELIVERY_ON_D1');
-        if (database)
-          return await resetEmailProviderUsage(database, provider, new Date(), 'monthly');
-      }
-      const now = dayjs.utc();
-      const month = now.format('YYYY-MM');
-
-      // Use separate table for email vs AI providers
-      const tableName = this.isEmailProvider(provider) ? 'email_provider_usage' : 'provider_usage';
-
-      const { error } = await supabaseAdmin
-        .from(tableName)
-        .update({
-          monthly_credits: 0,
-          last_monthly_reset: now.toISOString(),
-          updated_at: now.toISOString(),
-        })
-        .eq('provider', provider as string)
-        .eq('month', month);
-
-      if (error) {
-        console.error(`Failed to reset monthly counters for ${provider}:`, error);
-      }
+      await resetEmailProviderUsage(
+        configuredApplicationDatabase(),
+        provider,
+        new Date(),
+        'monthly'
+      );
     } catch (error) {
       console.error(`Error resetting monthly counters for ${provider}:`, error);
     }

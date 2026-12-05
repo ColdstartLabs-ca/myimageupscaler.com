@@ -6,8 +6,8 @@ type AuthFixtures = {
 };
 
 export const test = base.extend<AuthFixtures>({
-  testUser: async ({ }, use) => {
-    // Use mock test user for API testing to avoid Supabase rate limits
+  testUser: async ({}, use) => {
+    // Use mock test user for API testing to avoid rate limits
     // This approach is faster and more reliable for testing
     const testUser = {
       id: 'test-user-id-12345',

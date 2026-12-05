@@ -8,11 +8,11 @@ import type { ProcessingMode } from '../config/subscription.types';
 /**
  * Object store holding a saved image's bytes.
  *
- * `supabase` is the legacy Supabase Storage bucket; `r2` is the migrated
- * Cloudflare R2 object. The value is absent only on rows read before the
- * `storage_backend` migration, where callers must fail closed.
+ * Cloudflare R2 is the only object store. The value is absent only on rows read
+ * before the `storage_backend` migration, and any other value is legacy data;
+ * callers must fail closed.
  */
-export type GalleryStorageBackend = 'supabase' | 'r2';
+export type GalleryStorageBackend = 'r2';
 
 /**
  * Represents a saved image in the user's gallery
