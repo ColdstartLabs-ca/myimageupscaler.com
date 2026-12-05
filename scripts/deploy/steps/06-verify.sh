@@ -33,8 +33,7 @@ step_verify() {
     log_error "Health check failed after 5 attempts: HTTP $status"
 }
 
-# The health route reports backend "cloudflare" only once APP_HEALTH_ON_D1 is on (after promotion).
-# Set EXPECT_DATABASE_BACKEND=cloudflare for the post-cutover run.
+# The health route reports the database backend. Set EXPECT_DATABASE_BACKEND=cloudflare for the post-cutover run.
 _verify_database_backend() {
     local url="$1"
     local expected="${EXPECT_DATABASE_BACKEND:-}"
@@ -309,20 +308,18 @@ _verify_webhook_secret() {
     fi
 }
 
-# Cross-check active Stripe subscriptions against Supabase profiles.
+# Cross-check active Stripe subscriptions against D1 profiles.
 # Catches the class of bug where webhooks silently fail and paying users are stuck on free tier.
 # Warns (non-blocking) so deploy isn't rolled back, but ops team is alerted immediately.
 _check_subscription_reconciliation() {
     local stripe_key="${STRIPE_SECRET_KEY:-}"
-    local supabase_url="${NEXT_PUBLIC_SUPABASE_URL:-}"
-    local supabase_key="${SUPABASE_SERVICE_ROLE_KEY:-}"
 
-    if [[ -z "$stripe_key" || -z "$supabase_url" || -z "$supabase_key" ]]; then
+    if [[ -z "$stripe_key" ]]; then
         log_warn "Missing credentials for subscription reconciliation — skipping"
         return 0
     fi
 
-    log_info "Reconciling active Stripe subscriptions with Supabase..."
+    log_info "Reconciling active Stripe subscriptions with D1..."
 
     # Get all active Stripe subscriptions (customer IDs)
     local stripe_subs
@@ -334,45 +331,28 @@ _check_subscription_reconciliation() {
         return 0
     fi
 
-    # Extract customer IDs from active subscriptions
     local customer_ids
-    customer_ids=$(echo "$stripe_subs" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-for s in data.get('data', []):
-    print(s['customer'])
-" 2>/dev/null || true)
+    customer_ids=$(echo "$stripe_subs" | jq -r '.data[]?.customer' 2>/dev/null || true)
 
     if [[ -z "$customer_ids" ]]; then
         log_success "No active subscriptions to reconcile"
         return 0
     fi
 
+    # Customers whose D1 profile is activated (Wrangler OAuth session: the API token has no D1 scope).
+    local activated
+    cd "$PROJECT_ROOT"
+    if ! activated=$(env -u CLOUDFLARE_API_TOKEN npx wrangler d1 execute APP_DB --remote --config wrangler.json --json \
+        --command "SELECT stripe_customer_id FROM profiles WHERE subscription_status = 'active' AND subscription_tier IS NOT NULL AND stripe_customer_id IS NOT NULL" \
+        </dev/null 2>/dev/null | jq -r '.[0].results[]?.stripe_customer_id'); then
+        log_warn "Could not read D1 profiles — skipping reconciliation"
+        return 0
+    fi
+
     local drift_count=0
     while IFS= read -r customer_id; do
         [[ -z "$customer_id" ]] && continue
-
-        # Check Supabase profile for this customer
-        local profile
-        profile=$(curl -s \
-            -H "apikey: $supabase_key" \
-            -H "Authorization: Bearer $supabase_key" \
-            "$supabase_url/rest/v1/profiles?stripe_customer_id=eq.$customer_id&select=id,subscription_status,subscription_tier" \
-            2>/dev/null)
-
-        # Check if profile has active subscription tier
-        if ! echo "$profile" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-if not data:
-    print('NO_PROFILE')
-    sys.exit(0)
-p = data[0]
-if p.get('subscription_status') != 'active' or not p.get('subscription_tier'):
-    print('NOT_ACTIVATED: status=' + str(p.get('subscription_status')) + ' tier=' + str(p.get('subscription_tier')))
-" 2>/dev/null | grep -q "^NOT_ACTIVATED\|^NO_PROFILE"; then
-            : # OK
-        else
+        if ! grep -qxF "$customer_id" <<< "$activated"; then
             drift_count=$((drift_count + 1))
             log_warn "Subscription drift: Stripe customer $customer_id has active sub but profile is not activated"
         fi
@@ -383,10 +363,10 @@ if p.get('subscription_status') != 'active' or not p.get('subscription_tier'):
         log_warn "║  SUBSCRIPTION DRIFT DETECTED ($drift_count user(s))                    ║"
         log_warn "║                                                              ║"
         log_warn "║  Active Stripe subscriptions have no matching activated      ║"
-        log_warn "║  profile in Supabase. Webhooks may be failing.              ║"
+        log_warn "║  profile in D1. Webhooks may be failing.                     ║"
         log_warn "║                                                              ║"
         log_warn "║  Check Stripe webhook delivery logs immediately.             ║"
-        log_warn "║  Use: node scripts/fix-subscription.js <email> to repair.   ║"
+        log_warn "║  Trigger /api/cron/reconcile to repair.                      ║"
         log_warn "╚══════════════════════════════════════════════════════════════╝"
         # Non-blocking: deployment succeeds but ops team is warned
     else

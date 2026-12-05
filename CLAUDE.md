@@ -15,7 +15,7 @@ For SEO-facing tasks, use `.claude/skills/seo-changes-backlog/` and skim `docs/S
 - **Conversion Copy Is Load-Bearing**: The free-offer framing ("N free credits", "Free to start", "No credit card required", "Fix My Images Free") stays wherever the regional grant is > 0 — removing it in the 2026-09-10 "Product Truth" pass cut signups ~40%. Guarded by `tests/unit/seo/free-offer-conversion-copy.unit.spec.ts` and `tests/unit/seo/protected-pages.unit.spec.ts` (the pages/terms carrying most organic clicks and signups); accuracy fixes must reword, not delete, the offer. Hero/CTA/title/H1 edits on pages with >100 clicks/28d ship one at a time, each with a `seo-changes-backlog.md` entry and a 7-day signups/clicks readback — never as a bulk rewrite across many files in one deploy.
 - **SEO**: Let the winners win, fix the losers. Avoid touching what's working.
 - **Production Data Gathering**: Use the `gcloud-secrets` skill read-only whenever production credentials are needed to gather data. Fetch only the credentials required for the query; never print secret values, create secret versions, or mutate production data unless the user explicitly requests it.
-- **Production Database Safety**: Before any potentially destructive production database action (including schema changes, migrations, data updates/deletes, restores, or bulk operations), create and verify a fresh backup. Run `yarn db:backup` yourself; it fetches credentials from GCloud Secret Manager, exports schema and data, and test-verifies the compressed archives. Confirm the new schema and data archives with `yarn db:backups` and `gzip -t`, then record their paths before proceeding. If the command fails, stop and ask the user before changing the database.
+- **Production Database Safety**: Before any potentially destructive production database action (including schema changes, migrations, data updates/deletes, restores, or bulk operations), record a D1 Time Travel bookmark (`npx wrangler d1 time-travel info APP_DB`) and take a fresh export (`npx wrangler d1 export APP_DB --remote --output backups/app-db-<date>.sql`). Use the Wrangler OAuth session, because the production API token has no D1 scope. Record the bookmark and the export path before proceeding. If either step fails, stop and ask the user before changing the database.
 - When dealing with PRDs, you MUST USE the `prd-manager` skill.
 
 ## Before Starting
@@ -71,7 +71,7 @@ When adding a new pSEO category:
 
 ## Stack
 
-Next.js 15 (App Router), Supabase, Stripe, Cloudflare Pages, Baselime, Zod, Zustand
+Next.js 15 (App Router), Cloudflare Workers (D1, Durable Objects, R2), Better Auth, Stripe, Baselime, Zod, Zustand
 
 ## API Routes
 

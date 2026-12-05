@@ -404,7 +404,7 @@ echo "Inline 3: $INLINE3_URL"
 {
   "success": true,
   "data": {
-    "url": "https://xxx.supabase.co/storage/v1/object/public/blog-images/2026/01/timestamp-filename.webp",
+    "url": "https://assets.myimageupscaler.com/blog-images/2026/01/timestamp-filename.webp",
     "key": "2026/01/timestamp-filename.webp",
     "filename": "2026/01/timestamp-filename.webp",
     "metadata_id": "uuid-of-metadata-record"
@@ -462,7 +462,7 @@ curl -s -X POST http://localhost:3000/api/blog/posts \
 ### Inline Image Markdown Syntax
 
 ```markdown
-![Alt text describing the image](https://your-supabase-url.../image.webp)
+![Alt text describing the image](https://your-assets-url.../image.webp)
 ```
 
 **Placement Guidelines:**
@@ -892,7 +892,7 @@ Engaging introduction paragraph (3-4 sentences). Mention the problem and promise
 
 Explain the core topic. Use examples.
 
-![Inline image 1 - illustrates the concept](https://supabase-url/inline-1.webp)
+![Inline image 1 - illustrates the concept](https://assets-url/inline-1.webp)
 
 ## Why It Matters
 
@@ -902,7 +902,7 @@ Benefits and use cases. Real-world applications.
 
 Numbered steps with clear instructions.
 
-![Inline image 2 - shows the process](https://supabase-url/inline-2.webp)
+![Inline image 2 - shows the process](https://assets-url/inline-2.webp)
 
 ## Tips for Best Results
 
@@ -912,7 +912,7 @@ Actionable tips and recommendations.
 
 What not to do, with explanations.
 
-![Inline image 3 - shows results](https://supabase-url/inline-3.webp)
+![Inline image 3 - shows results](https://assets-url/inline-3.webp)
 
 ## Conclusion
 
@@ -974,7 +974,7 @@ Summary + [Primary CTA link](https://myimageupscaler.com).
 **All images must be:**
 
 - AI-generated using `/ai-image-generation` skill
-- Uploaded to Supabase Storage
+- Uploaded to R2 storage
 - Include descriptive alt text for SEO/accessibility
 
 ### Prompt Templates by Topic
@@ -1168,16 +1168,16 @@ curl -s http://localhost:3000/blog/ai-image-upscaling-guide | grep -o "<title>.*
 
 ## Production Notes
 
-- Posts are stored in Supabase `blog_posts` table
+- Posts are stored in the D1 `blog_posts` table
 - Published posts are public, drafts are API-only
-- Supabase Storage for featured images (auto-compressed to WebP)
+- R2 storage for featured images (auto-compressed to WebP)
 - Reading time is auto-calculated from content
 - `updated_at` is auto-updated on any change
 - **IndexNow Integration**: Published posts are automatically submitted to IndexNow for faster search engine indexing
 
 ## Image Storage Details
 
-- **Bucket:** `blog-images` (Supabase Storage)
+- **Bucket:** `blog-images` (R2)
 - **Max input size:** 10MB (before compression)
 - **Output format:** WebP (auto-converted)
 - **Max dimensions:** 1920x1080 (auto-resized)

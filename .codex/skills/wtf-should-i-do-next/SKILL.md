@@ -1,6 +1,6 @@
 ---
 name: wtf-should-i-do-next
-description: Cross-source growth diagnostic. Pulls Stripe, Supabase, Amplitude, GA4 and GSC into one AARRR funnel and returns a prioritized action list sorted by impact/effort. Use when asking "what should I work on next", "where is the bottleneck", "why is revenue flat", or for a periodic growth review.
+description: Cross-source growth diagnostic. Pulls Stripe, D1, Amplitude, GA4 and GSC into one AARRR funnel and returns a prioritized action list sorted by impact/effort. Use when asking "what should I work on next", "where is the bottleneck", "why is revenue flat", or for a periodic growth review.
 ---
 
 # WTF Should I Do Next
@@ -42,20 +42,19 @@ Read-only. Never write these files back to Secret Manager.
 
 ## Step 2 — Pull every source in parallel
 
-| Source                     | Command                                                                                                                    | Gives you                                               |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **Stripe**                 | REST via `$STRIPE_SECRET_KEY` (paginate `/v1/charges`, `/v1/subscriptions?status=all`)                                     | Net revenue by month, MRR, AOV, churn, refunds          |
-| **Supabase**               | Supabase MCP `execute_sql` — Claude: `mcp__supabase__execute_sql`; Codex: `[mcp_servers.supabase]` in `.codex/config.toml` | Cohort conversion, activation, retention, credit ledger |
-| **Amplitude**              | `/api/2/events/segmentation`, Basic `API_KEY:SECRET_KEY`                                                                   | Event funnel, error breakdown, paywall impressions      |
-| **GA4**                    | `node .claude/skills/ga-analysis/scripts/ga-fetch.cjs --output=$SP/ga.json`                                                | Sessions, channel mix, engagement                       |
-| **GSC**                    | `node .claude/skills/gsc-analysis/scripts/gsc-fetch.cjs --output=$SP/gsc.json`                                             | Clicks, impressions, position, query opportunities      |
-| **Cloudflare**             | GraphQL analytics — see below                                                                                              | Edge requests, uniques, threats, status codes, cache    |
-| **Supabase logs/advisors** | `mcp__supabase__get_logs`, `mcp__supabase__get_advisors`                                                                   | API/Postgres errors, security + performance advisories  |
-| **Replicate**              | `GET api.replicate.com/v1/predictions`, `$REPLICATE_API_TOKEN`                                                             | **COGS per upscale** — margin, not just revenue         |
-| **Brevo**                  | `GET api.brevo.com/v3/smtp/statistics/*`, `$BREVO_API_KEY`                                                                 | Marketing email delivered/bounced/opened/clicked        |
-| **git log**                | `git log --since --until --format="%h %ad %s"`                                                                             | **Correlate every inflection with a deploy**            |
+| Source         | Command                                                                                      | Gives you                                               |
+| -------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| **Stripe**     | REST via `$STRIPE_SECRET_KEY` (paginate `/v1/charges`, `/v1/subscriptions?status=all`)       | Net revenue by month, MRR, AOV, churn, refunds          |
+| **D1**         | `npx wrangler d1 execute APP_DB --remote --config wrangler.json --command "<read-only SQL>"` | Cohort conversion, activation, retention, credit ledger |
+| **Amplitude**  | `/api/2/events/segmentation`, Basic `API_KEY:SECRET_KEY`                                     | Event funnel, error breakdown, paywall impressions      |
+| **GA4**        | `node .claude/skills/ga-analysis/scripts/ga-fetch.cjs --output=$SP/ga.json`                  | Sessions, channel mix, engagement                       |
+| **GSC**        | `node .claude/skills/gsc-analysis/scripts/gsc-fetch.cjs --output=$SP/gsc.json`               | Clicks, impressions, position, query opportunities      |
+| **Cloudflare** | GraphQL analytics — see below                                                                | Edge requests, uniques, threats, status codes, cache    |
+| **Replicate**  | `GET api.replicate.com/v1/predictions`, `$REPLICATE_API_TOKEN`                               | **COGS per upscale** — margin, not just revenue         |
+| **Brevo**      | `GET api.brevo.com/v3/smtp/statistics/*`, `$BREVO_API_KEY`                                   | Marketing email delivered/bounced/opened/clicked        |
+| **git log**    | `git log --since --until --format="%h %ad %s"`                                               | **Correlate every inflection with a deploy**            |
 
-Launch GA4 + GSC as background tasks; they take 2-4 minutes. Do the Stripe and Supabase work while they run.
+Launch GA4 + GSC as background tasks; they take 2-4 minutes. Do the Stripe and D1 work while they run.
 
 Amplitude event names: `GET /api/2/events/list` for the live taxonomy. Canonical type is `server/analytics/types.ts`.
 
@@ -158,7 +157,7 @@ FROM s LEFT JOIN u ON u.d=s.d WHERE s.d > now()::date - 30 ORDER BY 1;
 | **Acquisition** | sessions, clicks, impressions, signups            | GA4 `channelMix`, GSC `summary`, `profiles` by month                                 |
 | **Activation**  | % of signups that produce _and download_ a result | `type='usage'` cohort + Amplitude `image_uploaded → image_upscaled → image_download` |
 | **Retention**   | % with usage on 2+ distinct days; D7/D30          | `credit_transactions` distinct usage days                                            |
-| **Revenue**     | maturity-matched cohort conversion, MRR, AOV      | Supabase cohort SQL + Stripe                                                         |
+| **Revenue**     | maturity-matched cohort conversion, MRR, AOV      | D1 cohort SQL + Stripe                                                               |
 | **Referral**    | invites, viral coefficient                        | _(not implemented in this product)_                                                  |
 
 Add these two — they catch what AARRR misses:

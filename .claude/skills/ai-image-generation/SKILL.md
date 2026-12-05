@@ -57,9 +57,9 @@ yarn tsx .claude/skills/ai-image-generation/scripts/generate-ai-image.ts "Your p
 yarn tsx .claude/skills/ai-image-generation/scripts/generate-ai-image.ts "Your prompt here" output.png 1920 1080  # Widescreen
 ```
 
-### 2. Upload to Supabase Storage
+### 2. Upload to R2 storage
 
-After generating an image, upload it to our Supabase Storage bucket:
+After generating an image, upload it to our R2 storage bucket:
 
 ```bash
 # Load environment
@@ -83,7 +83,7 @@ echo "Image URL: $IMAGE_URL"
 {
   "success": true,
   "data": {
-    "url": "https://xxx.supabase.co/storage/v1/object/public/blog-images/2026/01/timestamp-filename.webp",
+    "url": "https://assets.myimageupscaler.com/blog-images/2026/01/timestamp-filename.webp",
     "key": "2026/01/timestamp-filename.webp",
     "filename": "2026/01/timestamp-filename.webp"
   }
@@ -120,7 +120,7 @@ yarn tsx .claude/skills/ai-image-generation/scripts/generate-ai-image.ts \
   ./generated-featured.png \
   1200 630
 
-# 2. Upload to Supabase Storage
+# 2. Upload to R2 storage
 source scripts/load-env.sh
 API_KEY=$(grep BLOG_API_KEY .env.api | cut -d'=' -f2)
 
@@ -283,7 +283,7 @@ The `black-forest-labs/flux-2-pro` model supports various parameters:
 
 ## Image Storage Notes
 
-**Supabase Storage Configuration:**
+**R2 Storage Configuration:**
 
 - **Bucket:** `blog-images`
 - **Max file size:** 5MB (images are compressed before upload)
@@ -297,7 +297,7 @@ Images are automatically:
 1. Resized to max 1920x1080 (maintaining aspect ratio)
 2. Converted to WebP format
 3. Compressed to 80% quality
-4. Served via Supabase CDN with 1-year cache
+4. Served via the R2 public domain with 1-year cache
 
 ---
 
@@ -392,7 +392,7 @@ yarn tsx .claude/skills/ai-image-generation/scripts/generate-ai-image.ts "your p
 yarn tsx .claude/skills/ai-image-generation/scripts/generate-ai-image.ts "your prompt" output.png 1024 1024 # Square
 yarn tsx .claude/skills/ai-image-generation/scripts/generate-ai-image.ts "your prompt" output.png 1920 1080 # Widescreen
 
-# Upload to Supabase Storage
+# Upload to R2 storage
 curl -s -X POST http://localhost:3000/api/blog/images/upload \
   -H "x-api-key: $API_KEY" \
   -F "file=@image.png" \

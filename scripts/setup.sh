@@ -14,10 +14,6 @@
 # Individual modules can also be run directly:
 #   ./scripts/setup/01-dependencies.sh
 #   ./scripts/setup/02-environment.sh
-#   ./scripts/setup/03-supabase-validate.sh
-#   ./scripts/setup/04-supabase-auth.sh
-#   ./scripts/setup/05-migrations.sh
-#   ./scripts/setup/06-types.sh
 #
 # ============================================================================
 
@@ -32,9 +28,6 @@ source "$SETUP_DIR/common.sh"
 
 # Flags
 SKIP_ENV=false
-SKIP_SUPABASE=false
-SKIP_MIGRATIONS=false
-SKIP_TYPES=false
 
 # ============================================================================
 # Help
@@ -48,9 +41,6 @@ Usage: ./scripts/setup.sh [options]
 
 Options:
   --skip-env          Skip environment file setup (use existing .env.client/.env.api)
-  --skip-supabase     Skip Supabase auth configuration
-  --skip-migrations   Skip database migrations
-  --skip-types        Skip TypeScript type generation
   --help, -h          Show this help message
 
 Examples:
@@ -61,18 +51,10 @@ Examples:
 What this script does:
   1. Checks dependencies (Node.js, Yarn, optional CLIs)
   2. Creates/configures .env.client and .env.api files
-  3. Validates Supabase connectivity
-  4. Guides Supabase Auth configuration
-  5. Applies database migrations
-  6. Generates TypeScript types
 
 Individual modules:
   ./scripts/setup/01-dependencies.sh    Check system dependencies
   ./scripts/setup/02-environment.sh     Configure environment files
-  ./scripts/setup/03-supabase-validate.sh   Validate Supabase connection
-  ./scripts/setup/04-supabase-auth.sh   Configure auth settings
-  ./scripts/setup/05-migrations.sh      Apply database migrations
-  ./scripts/setup/06-types.sh           Generate TypeScript types
 
 EOF
     exit 0
@@ -85,9 +67,6 @@ EOF
 while [[ $# -gt 0 ]]; do
     case $1 in
         --skip-env) SKIP_ENV=true; shift ;;
-        --skip-supabase) SKIP_SUPABASE=true; shift ;;
-        --skip-migrations) SKIP_MIGRATIONS=true; shift ;;
-        --skip-types) SKIP_TYPES=true; shift ;;
         --help|-h) show_help ;;
         *) log_error "Unknown option: $1"; show_help ;;
     esac
@@ -130,7 +109,6 @@ if [[ "$SKIP_ENV" == "true" ]]; then
     log_info "Using existing environment files"
 else
     setup_environment true
-    configure_supabase_credentials
 
     echo ""
     read -p "Configure Stripe keys now? [y/N] " -n 1 -r
@@ -141,46 +119,8 @@ else
 fi
 
 # ============================================================================
-# Step 3: Validate Supabase
-# ============================================================================
-
-source "$SETUP_DIR/03-supabase-validate.sh"
-validate_supabase || exit 1
-
-# ============================================================================
-# Step 4: Supabase Auth Configuration
-# ============================================================================
-
-if [[ "$SKIP_SUPABASE" != "true" ]]; then
-    source "$SETUP_DIR/04-supabase-auth.sh"
-    configure_supabase_auth
-fi
-
-# ============================================================================
-# Step 5: Migrations
-# ============================================================================
-
-if [[ "$SKIP_MIGRATIONS" != "true" ]]; then
-    source "$SETUP_DIR/05-migrations.sh"
-    apply_migrations auto
-fi
-
-# ============================================================================
-# Step 6: TypeScript Types
-# ============================================================================
-
-if [[ "$SKIP_TYPES" != "true" ]]; then
-    source "$SETUP_DIR/06-types.sh"
-    generate_types
-fi
-
-# ============================================================================
 # Summary
 # ============================================================================
-
-# Load env to get project ref for links
-load_env "$PROJECT_ROOT"
-PROJECT_REF="${SUPABASE_PROJECT_REF:-$(get_supabase_project_ref)}"
 
 echo ""
 echo -e "${CYAN}╔════════════════════════════════════════════════════════════╗${NC}"
@@ -204,11 +144,9 @@ echo ""
 echo "  yarn dev          Start dev server with Stripe webhooks"
 echo "  yarn verify       Run type checks, lint, and tests"
 echo "  yarn test:e2e     Run end-to-end tests"
-echo "  yarn setup:db     Re-run migrations only"
 echo ""
 
 echo -e "${BOLD}Dashboard links:${NC}"
 echo ""
-echo "  Supabase:  https://supabase.com/dashboard/project/$PROJECT_REF"
 echo "  Stripe:    https://dashboard.stripe.com/test"
 echo ""

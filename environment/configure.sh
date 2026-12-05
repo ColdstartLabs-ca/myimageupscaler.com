@@ -4,7 +4,7 @@
 # Environment Configuration Script
 # ============================================================================
 # This is a lightweight script for quick environment setup.
-# For full setup (including Supabase), use: yarn setup
+# For full setup, use: yarn setup
 # ============================================================================
 
 set -e
@@ -48,7 +48,7 @@ echo ""
 echo "Environment files ready!"
 echo ""
 echo "Next steps:"
-echo "  1. Edit .env.client with your Supabase public credentials"
+echo "  1. Edit .env.client with your public credentials"
 echo "  2. Edit .env.api with your secret keys"
 echo "  3. Run 'yarn setup' for full interactive setup"
 echo ""

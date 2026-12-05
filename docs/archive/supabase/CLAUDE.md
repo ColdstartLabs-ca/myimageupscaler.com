@@ -1,3 +1,7 @@
+# Supabase archive (read-only)
+
+Moved here by AC-10 (2026-12-05). The app runs on Cloudflare D1/DO/R2; nothing reads this directory. Keep it as historical reference only.
+
 # Supabase Directory
 
 ## Overview

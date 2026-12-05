@@ -62,8 +62,7 @@ App completes auth and redirects user
 ## Prerequisites
 
 1. **Google Account** with access to [Google Cloud Console](https://console.cloud.google.com/)
-2. **Supabase Project** - See [Supabase Setup Guide](./supabase-setup.md)
-3. **Your Supabase callback URL**: `https://xqysaylskffsfwunczbd.supabase.co/auth/v1/callback`
+2. **Better Auth callback URL**: `https://myimageupscaler.com/api/auth/callback/google` (the Supabase callback no longer applies)
 
 ## Google Cloud Console Setup
 
@@ -85,14 +84,14 @@ App completes auth and redirects user
 
 #### Fill in App Information:
 
-| Field              | Value                                       |
-| ------------------ | ------------------------------------------- |
-| App name           | Your app name (e.g., `MyImageUpscaler`)     |
-| User support email | Your email                                  |
-| App logo           | (Optional) Upload your logo                 |
-| App domain         | Your production domain                      |
-| Authorized domains | `myimageupscaler.com`, `supabase.co`        |
-| Developer contact  | Your email                                  |
+| Field              | Value                                   |
+| ------------------ | --------------------------------------- |
+| App name           | Your app name (e.g., `MyImageUpscaler`) |
+| User support email | Your email                              |
+| App logo           | (Optional) Upload your logo             |
+| App domain         | Your production domain                  |
+| Authorized domains | `myimageupscaler.com`, `supabase.co`    |
+| Developer contact  | Your email                              |
 
 4. Click **Save and Continue**
 
@@ -133,6 +132,7 @@ https://www.myimageupscaler.com
 ```
 
 > **Important:** For localhost development, you MUST add BOTH:
+>
 > - `http://localhost` (without port)
 > - `http://localhost:3000` (with port)
 >

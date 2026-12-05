@@ -128,7 +128,7 @@ export interface IMyFeature {
 
 - `app/api/` - Route handlers (thin, delegate to services)
 - `server/services/` - Business logic
-- `server/supabase/` - Database clients and utilities
+- `server/cloudflare/` - D1 and Durable Object access
 - `shared/validation/` - Zod schemas
 - `shared/utils/` - Shared utilities
 - `client/components/` - React components

@@ -12,7 +12,7 @@
 #   "content": "# New content...",
 #   "category": "Guides",
 #   "tags": ["upscale", "AI"],
-#   "featured_image_url": "https://supabase-url/uploaded-image.webp",
+#   "featured_image_url": "https://assets-url/uploaded-image.webp",
 #   "featured_image_alt": "New alt text"
 # }
 

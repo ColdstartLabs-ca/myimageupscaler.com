@@ -65,16 +65,11 @@ vi.mock('@server/stripe', () => ({
   },
 }));
 
-vi.mock('@server/supabase', () => ({
-  supabase: {
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          single: vi.fn(() => Promise.resolve({ data: null })),
-        })),
-      })),
-    })),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: vi.fn(() => ({
+    prepare: vi.fn(() => ({ bind: vi.fn(() => ({ first: vi.fn(async () => null) })) })),
+    batch: vi.fn(async () => []),
+  })),
 }));
 ```
 
@@ -341,10 +336,8 @@ const getWebhookEventsMock = () => ({
   insert: vi.fn(() => Promise.resolve({ error: null })),
 });
 
-vi.mock('@server/supabase', () => ({
-  supabase: {
-    from: vi.fn(() => getWebhookEventsMock()),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: vi.fn(() => getWebhookEventsMock()),
 }));
 ```
 
@@ -362,15 +355,13 @@ vi.mock('@server/services/SubscriptionCredits', () => ({
 }));
 ```
 
-### Supabase Client Mocking
+### D1 and Credit Authority Mocking
 
 ```typescript
-vi.mock('@server/supabase/client', () => ({
-  createClient: vi.fn(() => ({
-    from: vi.fn(() => mockTable),
-    auth: {
-      getUser: vi.fn(() => Promise.resolve({ data: { user } })),
-    },
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: vi.fn(() => ({
+    authority: { consumeCredits: vi.fn(async () => ({ ok: true })) },
+    env: {},
   })),
 }));
 ```
@@ -555,7 +546,7 @@ yarn verify
 ## Before Finishing
 
 1. **Write tests** for your changes following the patterns above
-2. **Mock all external dependencies** (Stripe, Supabase, APIs)
+2. **Mock all external dependencies** (Stripe, D1, Durable Objects, APIs)
 3. **Run tests**: `yarn test:unit`
 4. **Run verify**: `yarn verify` (required before completing any task)
 

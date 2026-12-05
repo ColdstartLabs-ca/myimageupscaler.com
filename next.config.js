@@ -64,11 +64,6 @@ const nextConfig = {
       },
       {
         protocol: 'https',
-        hostname: '*.supabase.co',
-        pathname: '/storage/v1/object/public/**',
-      },
-      {
-        protocol: 'https',
         hostname: 'assets.myimageupscaler.com',
         pathname: '/**',
       },
@@ -87,7 +82,6 @@ const nextConfig = {
       'lucide-react',
       'react-icons',
       'date-fns',
-      '@supabase/supabase-js',
       'framer-motion',
       'stripe',
       'marked',

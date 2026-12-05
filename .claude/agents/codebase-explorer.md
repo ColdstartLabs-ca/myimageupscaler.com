@@ -76,7 +76,7 @@ flowchart TD
 CODEBASE OVERVIEW
 ├── Architecture Pattern (Next.js 15 App Router)
 ├── Key Directories & Purpose
-├── Critical Dependencies (Supabase, Stripe, etc.)
+├── Critical Dependencies (Cloudflare D1/DO, Stripe, etc.)
 ├── Naming Conventions (I prefix for interfaces)
 ├── Entry Points & Flow
 └── Implementation Patterns
@@ -108,7 +108,7 @@ app/                    # Next.js App Router pages and API routes
 
 server/                 # Server-side code
 ├── services/          # Business logic services
-├── supabase/          # Supabase clients and utilities
+├── cloudflare/        # D1, Durable Object and native auth access
 ├── stripe/            # Stripe integration
 ├── analytics/         # Analytics service
 └── monitoring/        # Logging and monitoring
@@ -167,8 +167,8 @@ glob "server/services/*.ts"
 # Discover Zod schemas
 glob "shared/validation/*.ts"
 
-# Find Supabase queries
-grep "supabase" --include="*.ts"
+# Find D1 queries
+grep "configuredApplicationDatabase" --include="*.ts"
 ```
 
 ### Performance Optimization

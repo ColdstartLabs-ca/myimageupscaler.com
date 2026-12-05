@@ -5,6 +5,7 @@ Find test coverage gaps in the codebase and spawn parallel agents to write missi
 ## Overview
 
 This skill orchestrates test coverage improvement by:
+
 1. Analyzing the codebase to find files without tests
 2. Identifying critical services, components, and utilities lacking coverage
 3. Spawning multiple agents in parallel to write tests for each gap
@@ -80,14 +81,14 @@ done
 
 Categorize findings into priorities:
 
-| Priority | Category | Criteria |
-|----------|----------|----------|
-| **Critical** | Payment/Auth | Stripe webhooks, auth handlers, credit operations |
-| **High** | Server Services | Business logic, data processing, external APIs |
-| **High** | API Routes | User-facing endpoints, validation logic |
-| **Medium** | Components | Complex interactive components, forms |
-| **Medium** | Utilities | Shared utilities with complex logic |
-| **Low** | Simple Utils | Type definitions, constants, simple wrappers |
+| Priority     | Category        | Criteria                                          |
+| ------------ | --------------- | ------------------------------------------------- |
+| **Critical** | Payment/Auth    | Stripe webhooks, auth handlers, credit operations |
+| **High**     | Server Services | Business logic, data processing, external APIs    |
+| **High**     | API Routes      | User-facing endpoints, validation logic           |
+| **Medium**   | Components      | Complex interactive components, forms             |
+| **Medium**   | Utilities       | Shared utilities with complex logic               |
+| **Low**      | Simple Utils    | Type definitions, constants, simple wrappers      |
 
 ### Phase 3: Spawn Agents in Parallel
 
@@ -116,7 +117,7 @@ Use subagent_type: `general-purpose`
 1. Read the skill file: .claude/skills/unit-testing/SKILL.md
 2. Read the target file to understand its functionality
 3. Write comprehensive unit tests following the skill patterns:
-   - Mock all external dependencies (Supabase, Stripe, external APIs)
+   - Mock all external dependencies (D1, Stripe, external APIs)
    - Use dynamic imports after mocking
    - Test happy paths AND error cases
    - Use AAA pattern (Arrange, Act, Assert)
@@ -249,6 +250,7 @@ find server/services -name "*.ts" -not -name "*.test.ts" -not -path "*/__tests__
 ```
 
 Output:
+
 ```
 server/services/replicate.service.ts
 server/services/llm-image-analyzer.ts
@@ -262,6 +264,7 @@ ls tests/unit/server/services/
 ```
 
 Output:
+
 ```
 replicate.service.test.ts  # Exists
 # llm-image-analyzer - MISSING

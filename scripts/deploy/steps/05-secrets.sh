@@ -41,17 +41,13 @@ step_secrets() {
     # OpenNext cache purge (open-next.config.ts cachePurge) reads these names.
     local CACHE_PURGE_ZONE_ID="${CACHE_PURGE_ZONE_ID:-${CLOUDFLARE_ZONE_ID:-}}"
     local CACHE_PURGE_API_TOKEN="${CACHE_PURGE_API_TOKEN:-${CLOUDFLARE_API_TOKEN:-}}"
-    # *_ON_D1 / *_ON_DO flags are Worker vars (wrangler.json at deploy, `--var` for the cutover
-    # version). A secret with the same name makes the upload fail with "binding already in use".
     local secrets=(
-        SUPABASE_SERVICE_ROLE_KEY
         BETTER_AUTH_SECRET
         CUTOVER_OPERATOR_TOKEN
         GOOGLE_CLIENT_SECRET
         FACEBOOK_CLIENT_SECRET
         AZURE_CLIENT_SECRET
         AZURE_TENANT_ID
-        SUPABASE_JWT_SECRET
         FREE_CREDIT_GRANT_SALT
         STRIPE_SECRET_KEY
         STRIPE_WEBHOOK_SECRET
@@ -86,7 +82,7 @@ step_secrets() {
     done
 
     # Public vars needed server-side
-    for var in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_BASE_URL NEXT_PUBLIC_GOOGLE_CLIENT_ID NEXT_PUBLIC_FACEBOOK_CLIENT_ID NEXT_PUBLIC_AZURE_CLIENT_ID; do
+    for var in NEXT_PUBLIC_BASE_URL NEXT_PUBLIC_GOOGLE_CLIENT_ID NEXT_PUBLIC_FACEBOOK_CLIENT_ID NEXT_PUBLIC_AZURE_CLIENT_ID; do
         upload_secret "$var"
     done
 

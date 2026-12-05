@@ -19,7 +19,7 @@ node ./.agents/skills/gsc-analysis/scripts/ctr-tracker.cjs \
   --output=/tmp/ctr-miu.json
 ```
 
-- `BLOG_API_KEY` in `.env.api` for Supabase blog posts.
+- `BLOG_API_KEY` in `.env.api` for blog posts.
 - `content/blog-data.json` for static legacy posts.
 
 ## Workflow

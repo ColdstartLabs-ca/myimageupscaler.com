@@ -10,8 +10,6 @@ test('D1 payment recovery retains historical order, owner isolation and a single
     '@opennextjs/cloudflare': 'export const getCloudflareContext = () => globalThis.binding;',
     '@server/analytics':
       'export const trackServerEvent = (...args) => { globalThis.events.push(args); return true; };',
-    '@server/supabase/supabaseAdmin':
-      'export const supabaseAdmin = { from() { throw new Error("Legacy storage reached"); } };',
     '@shared/config/env': 'export const serverEnv = { ENV: "production" };',
   };
   const { outputFiles } = await build({
@@ -54,7 +52,6 @@ test('D1 payment recovery retains historical order, owner isolation and a single
     modules: true,
     script: outputFiles[0].text,
     d1Databases: ['APP_DB'],
-    bindings: { PAYMENT_RECOVERY_ON_D1: '1' },
   });
   try {
     const db = await runtime.getD1Database('APP_DB');

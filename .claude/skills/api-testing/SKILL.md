@@ -4,10 +4,10 @@ When writing API tests for this codebase, follow the established patterns using 
 
 ## Overview
 
+> Note (2026-12, AC-10): the Supabase-backed `TestContext`, `TestDataManager` and `UserFactory` helpers were removed with Supabase. Real-account API and integration tests no longer exist. Use mocked `/api/me` responses (`tests/helpers/api-mocks.ts`) for browser tests and mocked bindings for unit tests.
+
 - **Framework**: Playwright API tests (`tests/api/*.api.spec.ts`)
 - **Helper**: `ApiClient` - fluent, type-safe API client with chainable assertions
-- **Test Context**: `TestContext` - centralized resource management with automatic cleanup
-- **Data Manager**: `TestDataManager` - direct Supabase operations for test data
 
 ## Directory Structure
 
@@ -156,13 +156,6 @@ const trialingUser = await ctx.userFactory.trialingUser('business');
 
 // Multiple users
 const users = await ctx.userFactory.createMany('pro', 5);
-```
-
-### Direct Supabase Access
-
-```typescript
-// TestContext provides admin Supabase client
-const { data: profile } = await ctx.supabase.from('profiles').select('*').eq('id', userId).single();
 ```
 
 ---

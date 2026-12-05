@@ -70,12 +70,12 @@ graph TB
 
 ### Database & Auth
 
-| Technology             | Purpose                    |
-| ---------------------- | -------------------------- |
-| **Supabase**           | PostgreSQL database + Auth |
-| **PostgreSQL**         | Relational database        |
-| **Supabase Auth**      | Authentication service     |
-| **Row Level Security** | Data isolation             |
+| Technology          | Purpose                                  |
+| ------------------- | ---------------------------------------- |
+| **Cloudflare D1**   | SQLite application database              |
+| **Durable Objects** | Credit authority (atomic balances)       |
+| **Better Auth**     | Native sessions, email and OAuth sign-in |
+| **Cloudflare R2**   | Image, gallery and blog image storage    |
 
 ### AI Processing
 
@@ -214,10 +214,8 @@ graph TD
 ## Environment Variables
 
 ```bash
-# Supabase
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
-SUPABASE_SERVICE_ROLE_KEY=
+# Auth
+BETTER_AUTH_SECRET=
 
 # AI Processing
 OPENROUTER_API_KEY=

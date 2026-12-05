@@ -3,6 +3,8 @@ name: playwright-testing
 description: Enhanced testing infrastructure with TestContext and Page Objects for Playwright. Covers E2E testing patterns, accessibility testing, API testing, and best practices for maintainable test organization.
 ---
 
+> Note (2026-12, AC-10): the Supabase-backed `TestContext`, `TestDataManager` and `UserFactory` helpers were removed with Supabase. Real-account API and integration tests no longer exist. Use mocked `/api/me` responses (`tests/helpers/api-mocks.ts`) for browser tests and mocked bindings for unit tests.
+
 # Playwright Testing
 
 ## MCP Tools Available
@@ -82,7 +84,6 @@ test('creates multiple users for collaboration scenario', async () => {
 
 - **User Management**: Create users with different subscription tiers
 - **Automatic Cleanup**: Automatic resource cleanup after tests
-- **Database Access**: Direct Supabase admin client access
 - **Resource Tracking**: Track and clean up all created resources
 - **Mock User Support**: Fallback to mock users in test environment
 
@@ -344,11 +345,8 @@ test('user credit deduction workflow', async () => {
   const result = await deductCredits(user.id, 50);
 
   // Verify database state
-  const updatedUser = await ctx.supabaseAdmin
-    .from('user_credits')
-    .select('credits')
-    .eq('user_id', user.id)
-    .single();
+  // Read the state through the API under test (no direct database client in tests).
+  const updatedUser = await api.get('/api/me');
 
   expect(updatedUser.data.credits).toBe(50);
 
@@ -534,10 +532,6 @@ The project uses a sophisticated Playwright configuration with:
 TEST_PORT=3101                    # Dynamic test server port
 TEST_WRANGLER_PORT=8801          # Workers preview port
 ENV=test                         # Test environment flag
-
-# Supabase test configuration
-SUPABASE_URL_TEST=               # Test Supabase instance
-SUPABASE_SERVICE_KEY_TEST=       # Test service key
 ```
 
 ## Debugging Tests

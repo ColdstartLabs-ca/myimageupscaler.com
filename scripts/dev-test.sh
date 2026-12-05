@@ -6,8 +6,8 @@
 set -e
 
 # .env.test is never sourced here. tests/helpers/test-env-isolation.ts builds the same
-# sanitized environment as playwright.config.ts (allowlisted keys only, mock-only
-# Supabase, NODE_ENV=development) and fails closed before anything else runs.
+# sanitized environment as playwright.config.ts (allowlisted keys only,
+# NODE_ENV=development) and fails closed before anything else runs.
 ISOLATE="npx tsx tests/helpers/test-env-isolation.ts"
 if ! $ISOLATE; then
   echo "Test server refused to start: unsafe test environment (see above)." >&2

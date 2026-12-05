@@ -136,7 +136,7 @@ yarn tsx .Codex/skills/ai-image-generation/scripts/generate-ai-image.ts \
   ./new-featured.png \
   1200 630
 
-# Upload to Supabase Storage
+# Upload to R2 storage
 UPLOAD=$(curl -s -X POST http://localhost:3000/api/blog/images/upload \
   -H "x-api-key: $API_KEY" \
   -F "file=@./new-featured.png" \
@@ -212,7 +212,7 @@ For large content updates, write to file first. Include inline images in markdow
 ```bash
 cat > /tmp/content-update.json << 'EOF'
 {
-  "content": "# Updated H1 Title\n\nNew intro with primary keyword...\n\n## Section 1\n\nImproved content with more details...\n\n![Inline image 1 description](https://your-supabase-url/inline-1.webp)\n\n## Section 2\n\nMore comprehensive content...\n\n![Inline image 2 description](https://your-supabase-url/inline-2.webp)\n\n## Conclusion\n\nSummary and [CTA](https://myimageupscaler.com)."
+  "content": "# Updated H1 Title\n\nNew intro with primary keyword...\n\n## Section 1\n\nImproved content with more details...\n\n![Inline image 1 description](https://your-assets-url/inline-1.webp)\n\n## Section 2\n\nMore comprehensive content...\n\n![Inline image 2 description](https://your-assets-url/inline-2.webp)\n\n## Conclusion\n\nSummary and [CTA](https://myimageupscaler.com)."
 }
 EOF
 

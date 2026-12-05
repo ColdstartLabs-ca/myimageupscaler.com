@@ -30,7 +30,7 @@ step_preflight() {
     # Webhook endpoint must subscribe to all required event types
     _check_stripe_webhook_events
 
-    # D1 ids filled in, and flags consistent with the write authority
+    # D1 ids filled in
     _check_cutover_config
 
     # Cron worker config must stay in sync with router, endpoints, and manual triggers
@@ -40,25 +40,14 @@ step_preflight() {
     check_stripe_products
 }
 
-# wrangler.json is the deployed state of the cutover. A placeholder D1 id means the databases
-# were never created. A Supabase-authority config with a D1/DO flag on would write to D1 while
-# Supabase still owns the data (split brain). A Cloudflare-authority config needs the build-time
-# native session flags, or legacy sessions cannot refresh.
+# wrangler.json is the deployed state. A placeholder D1 id means the databases were never created.
 _check_cutover_config() {
     local config="$PROJECT_ROOT/wrangler.json"
 
     if jq -e '[.d1_databases[]? | select(.database_id | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") | not)] | length > 0' "$config" >/dev/null; then
         log_error "wrangler.json has a D1 database_id that is not a UUID (placeholder). Create the production D1 databases and fill in the ids."
     fi
-
-    if [[ "$(jq -r '.vars.WRITE_AUTHORITY // "supabase"' "$config")" == "cloudflare" ]]; then
-        if [[ "${NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE:-}" != "true" || "${NEXT_PUBLIC_ENABLE_NATIVE_OAUTH:-}" != "true" ]]; then
-            log_error "WRITE_AUTHORITY=cloudflare needs NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE=true and NEXT_PUBLIC_ENABLE_NATIVE_OAUTH=true in .env.client (build-time)."
-        fi
-    elif jq -e '[.vars // {} | to_entries[] | select(.key | test("_ON_(D1|DO)$")) | select(.value == "1")] | length > 0' "$config" >/dev/null || jq -e '.vars.CREDIT_AUTHORITY_NAME' "$config" >/dev/null; then
-        log_error "wrangler.json enables D1/DO writers or CREDIT_AUTHORITY_NAME while WRITE_AUTHORITY is supabase."
-    fi
-    log_success "Cutover configuration"
+    log_success "D1 configuration"
 }
 
 # The R2 keys use the same Cloudflare account endpoint, so a deploy without them

@@ -39,8 +39,7 @@ Redirect to your application
 ## Prerequisites
 
 1. **GitHub Account** - Any GitHub account can create OAuth apps
-2. **Supabase Project** - See [Supabase Setup Guide](./supabase-setup.md)
-3. **Your Supabase callback URL** (format: `https://xxxxx.supabase.co/auth/v1/callback`)
+2. **Better Auth callback URL** (the Supabase callback no longer applies)
 
 ## GitHub OAuth App Setup
 
@@ -225,8 +224,8 @@ Benefits:
 
 **Solution:**
 
-1. Check `handle_new_user` trigger exists (see [Supabase Setup](./supabase-setup.md))
-2. Verify user exists in `auth.users`
+1. Check the account setup route ran (`/api/users/setup`)
+2. Verify the user exists in the D1 `user` table
 3. Manually create profile:
    ```sql
    INSERT INTO profiles (id, email, full_name, avatar_url)
