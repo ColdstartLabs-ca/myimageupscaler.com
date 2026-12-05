@@ -43,13 +43,13 @@ beforeAll(() => {
     import { Miniflare } from 'miniflare';
     const bundle = await build({
       entryPoints: ['worker.mjs'], bundle: true, format: 'esm', write: false,
-      external: ['cloudflare:*'],
+      external: ['cloudflare:*', 'node:*'],
       plugins: [{name: 'synthetic-next-handler', setup(builder) {
         builder.onResolve({filter: /\\.open-next\\/worker\\.js$/}, () => ({path: 'next-handler', namespace: 'fixture'}));
         builder.onLoad({filter: /.*/, namespace: 'fixture'}, () => ({contents: ${JSON.stringify(fixtureHandler)}}));
       }}],
     });
-    const runtime = new Miniflare({modules: true, compatibilityDate: '2024-12-30', script: bundle.outputFiles[0].text});
+    const runtime = new Miniflare({modules: true, compatibilityDate: '2024-12-30', compatibilityFlags: ['nodejs_compat'], script: bundle.outputFiles[0].text});
     try {
       const origin = await runtime.ready;
       const responses = [];
