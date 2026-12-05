@@ -43,13 +43,31 @@ export class CutoverControl extends DurableObject {
     return { ...state, unsettled, rollback };
   }
 
-  unsettledWrites() {
+  // One page of at most 100 leases after the `after` operation ID, so an operator can walk them all.
+  unsettledWrites(after = '') {
     return this.storage.sql
       .exec(
         `SELECT operation_id AS operationId, authority, epoch, outcome FROM write_leases
-         WHERE outcome IN ('active', 'uncertain') ORDER BY operation_id LIMIT 100`
+         WHERE outcome IN ('active', 'uncertain') AND operation_id > ?
+         ORDER BY operation_id LIMIT 100`,
+        after
       )
       .toArray();
+  }
+
+  // An operator who verified a stuck legacy write settles it so the fenced epoch can reopen.
+  // A Cloudflare lease is settled only through recovery forward.
+  settleLegacyWrite(operationId, outcome, proof) {
+    if (!['committed', 'aborted'].includes(outcome))
+      throw new Error('Settled outcome must be committed or aborted');
+    return this.storage.transactionSync(() => {
+      if (!this.#state().fenced) throw new Error('Legacy writes settle only while fenced');
+      const lease = this.#lease(operationId);
+      if (!lease) throw new Error('Unknown write operation');
+      if (lease.authority !== 'supabase')
+        throw new Error('Only a legacy Supabase write settles here');
+      return this.finishWrite(operationId, outcome, proof);
+    });
   }
 
   acquireWrite(operationId, authority, epoch) {
@@ -129,9 +147,11 @@ export class CutoverControl extends DurableObject {
     return this.storage.transactionSync(() => {
       const key = 'rollback:' + epoch;
       const recorded = this.storage.kv.get(key);
-      if (recorded) return recorded;
-
       const state = this.status();
+      // A write in flight at begin records verify_legacy_writes. Settling it clears the block, so
+      // that one decision re-reads the live state; every other decision stays frozen.
+      if (recorded && !(recorded.action === 'verify_legacy_writes' && state.epoch === epoch))
+        return recorded;
       if (state.epoch !== epoch) throw new Error('Rollback epoch is stale');
       const decision = {
         epoch,

@@ -3,7 +3,7 @@
 // state, so the same code serves any cutover epoch. It is served only while
 // CUTOVER_OPERATOR_TOKEN is configured, and it sits outside the request gate so it works
 // while writes are fenced.
-const steps = new Set(['status', 'begin', 'reopen', 'recover-forward']);
+const steps = new Set(['status', 'begin', 'reopen', 'recover-forward', 'unsettled', 'settle']);
 
 async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
@@ -29,9 +29,22 @@ function proofFor(prefix, body) {
   return prefix + proof;
 }
 
-export async function operateCutover(control, { step, epoch, proof }) {
+export async function operateCutover(control, { step, epoch, proof, after, operationId, outcome }) {
   const state = await control.status();
   if (step === 'status') return state;
+  // List the unsettled leases (100 per page, pass `after` for the next page) and settle a verified
+  // legacy one while fenced; the settled lease is gone from the next list.
+  if (step === 'unsettled')
+    return {
+      unsettled: state.unsettled,
+      leases: await control.unsettledWrites(String(after ?? '')),
+    };
+  if (step === 'settle')
+    return control.settleLegacyWrite(
+      operationId,
+      outcome,
+      proofFor('Settled legacy write: ', { proof })
+    );
   if (step === 'begin') {
     // Always fence the current epoch unless the operator names one. A rerun passes the epoch the
     // first run fenced, which returns the recorded decision.
@@ -44,8 +57,11 @@ export async function operateCutover(control, { step, epoch, proof }) {
   }
   // The operator verified the open and uncertain writes, so they settle as committed.
   const recovered = proofFor('Recovered forward: ', { proof });
-  for (const lease of await control.unsettledWrites()) {
-    await control.finishWrite(lease.operationId, 'committed', recovered);
+  // Each settled lease leaves the list, so the first page is the next page.
+  for (let leases = await control.unsettledWrites(); leases.length; ) {
+    for (const lease of leases)
+      await control.finishWrite(lease.operationId, 'committed', recovered);
+    leases = await control.unsettledWrites();
   }
   return control.activate('cloudflare', epoch, recovered);
 }

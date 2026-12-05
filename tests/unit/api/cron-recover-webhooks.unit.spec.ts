@@ -18,6 +18,7 @@ import { serverEnv } from '@shared/config/env';
 import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { beginWebhookRecovery } from '@app/api/webhooks/stripe/services/webhook-cutover.service';
 import { D1WebhookEvents } from '@server/cloudflare/webhook-events.mjs';
+import { IdempotencyService } from '@app/api/webhooks/stripe/services/idempotency.service';
 import { processStripeWebhookEvent } from '@server/services/stripe-webhook-event-processor';
 
 vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase: vi.fn() }));
@@ -189,7 +190,7 @@ describe('POST /api/cron/recover-webhooks', () => {
     expect(stripe.events.retrieve).not.toHaveBeenCalled();
   });
 
-  it('rejects an inbox replay without D1 before it takes a write lease', async () => {
+  it('rejects an inbox replay when the cutover inbox is unavailable', async () => {
     const response = await POST(
       new NextRequest('https://example.test/api/cron/recover-webhooks?inboxEventId=evt_queued', {
         method: 'POST',
@@ -197,7 +198,79 @@ describe('POST /api/cron/recover-webhooks', () => {
       })
     );
     expect(response.status).toBe(409);
-    expect(beginWebhookRecovery).not.toHaveBeenCalled();
+    expect(createSyncRun).not.toHaveBeenCalled();
+  });
+
+  it('replays the fence-time inbox on Supabase after a rollback and acknowledges it once', async () => {
+    const event = { id: 'evt_queued', type: 'checkout.session.completed', data: { object: {} } };
+    const claim = vi
+      .spyOn(IdempotencyService, 'checkAndClaimEvent')
+      .mockResolvedValue({ isNew: true });
+    const complete = vi.spyOn(IdempotencyService, 'markEventCompleted').mockResolvedValue();
+    const finish = vi.fn();
+    const queue = [event];
+    const acknowledged: string[] = [];
+    const replayOne = vi.fn(async deliver => {
+      const next = queue.shift();
+      if (!next) return null;
+      acknowledged.push(await deliver(next));
+      return { eventId: next.id, receivedEpoch: 1 };
+    });
+    vi.mocked(beginWebhookRecovery).mockResolvedValue({ inbox: { replayOne }, finish } as never);
+    vi.mocked(processStripeWebhookEvent).mockResolvedValue({ handled: true });
+    try {
+      const response = await POST(
+        new NextRequest('https://example.test/api/cron/recover-webhooks', {
+          method: 'POST',
+          headers: { 'x-cron-secret': serverEnv.CRON_SECRET },
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ replayed: 1, inboxFailures: 0, processed: 0 });
+      expect(processStripeWebhookEvent).toHaveBeenCalledTimes(1);
+      expect(processStripeWebhookEvent).toHaveBeenCalledWith(event);
+      expect(complete).toHaveBeenCalledWith('evt_queued');
+      expect(acknowledged).toEqual(['Supabase receipt evt_queued']);
+      expect(finish).toHaveBeenCalledWith('sync_test_123');
+    } finally {
+      claim.mockRestore();
+      complete.mockRestore();
+    }
+  });
+
+  it('leaves a Supabase inbox event queued when its processing fails', async () => {
+    const event = { id: 'evt_bad', type: 'checkout.session.completed', data: { object: {} } };
+    const claim = vi
+      .spyOn(IdempotencyService, 'checkAndClaimEvent')
+      .mockResolvedValue({ isNew: true });
+    const failed = vi.spyOn(IdempotencyService, 'markEventFailed').mockResolvedValue();
+    const acknowledged = vi.fn();
+    const queue = [event];
+    const replayOne = vi.fn(async deliver => {
+      const next = queue.shift();
+      if (!next) return null;
+      acknowledged(await deliver(next));
+      return { eventId: next.id, receivedEpoch: 1 };
+    });
+    vi.mocked(beginWebhookRecovery).mockResolvedValue({
+      inbox: { replayOne },
+      finish: vi.fn(),
+    } as never);
+    vi.mocked(processStripeWebhookEvent).mockRejectedValue(new Error('boom'));
+    try {
+      const response = await POST(
+        new NextRequest('https://example.test/api/cron/recover-webhooks', {
+          method: 'POST',
+          headers: { 'x-cron-secret': serverEnv.CRON_SECRET },
+        })
+      );
+      expect(await response.json()).toMatchObject({ replayed: 0, inboxFailures: 1 });
+      expect(acknowledged).not.toHaveBeenCalled();
+      expect(failed).toHaveBeenCalledWith('evt_bad', 'boom');
+    } finally {
+      claim.mockRestore();
+      failed.mockRestore();
+    }
   });
 
   it('acknowledges the original inbox event only after a terminal D1 receipt', async () => {

@@ -175,3 +175,83 @@ test('a plain begin after a finished rollback and a later promotion fences the c
     },
   });
 });
+
+// Walk an already fenced-and-reopened control onto Supabase at epoch 5 (the harness starts on Cloudflare).
+async function toSupabase(call) {
+  await call('fence', 4);
+  await call('activate', 'supabase', 4, 'back to legacy');
+}
+
+test('a stuck legacy lease is listed and settled while fenced, then the frozen verify decision reopens Supabase', async () => {
+  await operator({
+    run: async ({ call, request }) => {
+      await toSupabase(call);
+      await call('acquireWrite', 'stuck-write', 'supabase', 5);
+      const blocked = await request('begin');
+      assert.equal(blocked.decision.action, 'verify_legacy_writes');
+      assert.equal(blocked.decision.unsettled, 1);
+      await assert.rejects(request('reopen', { epoch: 5 }), /failed \(409\)/);
+      assert.deepEqual((await request('unsettled')).leases, [
+        { operationId: 'stuck-write', authority: 'supabase', epoch: 5, outcome: 'active' },
+      ]);
+      await assert.rejects(
+        request('settle', { operationId: 'stuck-write', outcome: 'aborted', proof: ' ' }),
+        /proof is required/
+      );
+      await assert.rejects(
+        request('settle', { operationId: 'stuck-write', outcome: 'uncertain', proof: 'x' }),
+        /committed or aborted/
+      );
+      const settled = await request('settle', {
+        operationId: 'stuck-write',
+        outcome: 'aborted',
+        proof: 'no row in the legacy log',
+      });
+      assert.equal(settled.unsettled, 0);
+      // The recorded decision re-reads the live state instead of refusing forever.
+      const result = await runRollback(request, { replay: () => undefined, epoch: 5 });
+      assert.equal(result.decision.action, 'reopen_supabase');
+      assert.deepEqual(
+        [result.state.authority, result.state.epoch, result.state.fenced],
+        ['supabase', 6, false]
+      );
+    },
+  });
+});
+
+test('settle refuses an unfenced control, a Cloudflare lease and an unknown lease', async () => {
+  await operator({
+    run: async ({ call, request }) => {
+      await call('acquireWrite', 'cf-write', 'cloudflare', 4);
+      const settle = operationId =>
+        request('settle', { operationId, outcome: 'committed', proof: 'checked' });
+      await assert.rejects(settle('cf-write'), /only while fenced/);
+      await request('begin');
+      await assert.rejects(settle('cf-write'), /legacy Supabase write/);
+      await assert.rejects(settle('missing'), /Unknown write operation/);
+    },
+  });
+});
+
+test('listing and recovering forward walk past 100 unsettled leases', async () => {
+  await operator({
+    run: async ({ call, request }) => {
+      for (let index = 0; index < 101; index++)
+        await call('acquireWrite', 'lease-' + String(index).padStart(3, '0'), 'cloudflare', 4);
+      await request('begin');
+      const first = await request('unsettled');
+      assert.equal(first.unsettled, 101);
+      assert.equal(first.leases.length, 100);
+      const second = await request('unsettled', { after: first.leases.at(-1).operationId });
+      assert.deepEqual(
+        second.leases.map(lease => lease.operationId),
+        ['lease-100']
+      );
+      const resumed = await request('recover-forward', { epoch: 4, proof: 'verified' });
+      assert.deepEqual(
+        [resumed.authority, resumed.epoch, resumed.fenced, resumed.unsettled],
+        ['cloudflare', 5, false, 0]
+      );
+    },
+  });
+});
