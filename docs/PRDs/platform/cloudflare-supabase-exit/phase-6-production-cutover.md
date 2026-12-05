@@ -164,7 +164,8 @@ API=$(SM myimageupscaler-api-prod); CLI=$(SM myimageupscaler-client-prod)
 REF=$(sed -n 's#^NEXT_PUBLIC_SUPABASE_URL="\?https://\([a-z0-9]*\)\.supabase\.co.*#\1#p' <<<"$CLI")
 REG=$(sed -n 's/^SUPABASE_DB_REGION=//p' <<<"$API" | tr -d '"')
 PW=$(sed -n 's/^SUPABASE_DB_PASSWORD=//p' <<<"$API" | tr -d '"' | node -e 'process.stdout.write(encodeURIComponent(require("fs").readFileSync(0,"utf8").trim()))')
-export MIU_PG_URL="postgresql://postgres.$REF:$PW@aws-0-$REG.pooler.supabase.com:5432/postgres"; unset API CLI PW
+export MIU_PG_URL="postgresql://postgres.$REF:$PW@aws-0-$REG.pooler.supabase.com:5432/postgres?sslmode=no-verify"; unset API CLI PW
+# Driver exit codes: 0 clean, 1 mismatch or pending transaction, 2 report unreadable, 3 checkpoint conflict (stop; never skip).
 h() { env -u CLOUDFLARE_API_TOKEN node scripts/cloudflare-exit/production-handoff.mjs "$@" --pg MIU_PG_URL --origin $ORIGIN --token-file $TOKEN_FILE; }
 ```
 
