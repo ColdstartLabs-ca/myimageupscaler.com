@@ -16,4 +16,4 @@ printf %s "$secret" | gcloud secrets create miu-native-google-client-secret "${s
 printf %s "$secret" | npx wrangler secret put GOOGLE_CLIENT_SECRET -c wrangler.json
 printf %s "$client" | npx wrangler secret put NEXT_PUBLIC_GOOGLE_CLIENT_ID -c wrangler.json
 wl-copy --clear
-echo "Preview now uses the real Google client. Try: https://miu-supabase-exit-preview.jfurtado141.workers.dev/en/login"
+echo "Preview now uses the real Google client. Try: https://miu-supabase-exit-preview.jfurtado141.workers.dev/?login=1"
