@@ -86,7 +86,11 @@ describe('deploy preflight cutover guard', () => {
   });
 
   it('blocks the committed wrangler.json while it still has placeholder ids', () => {
-    const result = preflight(JSON.parse(read('wrangler.json')));
+    // After the cutover the committed config names Cloudflare, which needs the bridge build flags.
+    const result = preflight(JSON.parse(read('wrangler.json')), {
+      NEXT_PUBLIC_ENABLE_NATIVE_SESSION_BRIDGE: 'true',
+      NEXT_PUBLIC_ENABLE_NATIVE_OAUTH: 'true',
+    });
     const placeholder = wrangler.d1_databases.some(db => !uuid.test(db.database_id));
     expect(result.status === 0).toBe(!placeholder);
   });
