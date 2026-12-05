@@ -170,16 +170,14 @@ describe('pSEO Hero LCP — Phase 3 fix', () => {
       expect(interBlock![0]).toContain("display: 'swap'");
     });
 
-    it('client fonts should use display: swap for dmSans and the pSEO layout should import both fonts', () => {
+    it('the pSEO layout should import only the rendered Inter font', () => {
+      // DM Sans was preloaded but never rendered (Tailwind asks for 'DM Sans',
+      // next/font registers 'dmSans'), so it only cost 37KB before LCP.
       const fontsSource = readFileSync(join(ROOT, 'client/styles/fonts.ts'), 'utf-8');
-      const dmSansBlock = fontsSource.match(/export const dmSans = localFont\(\{[\s\S]*?\n\}\);/);
-      expect(dmSansBlock).not.toBeNull();
-      expect(dmSansBlock![0]).toContain("display: 'swap'");
+      expect(fontsSource).not.toContain('dmSans');
 
       const layoutSource = readFileSync(join(ROOT, 'app/(pseo)/layout.tsx'), 'utf-8');
-      expect(layoutSource).toMatch(
-        /import\s*\{\s*inter,\s*dmSans\s*\}\s*from\s*'@client\/styles\/fonts'/
-      );
+      expect(layoutSource).toMatch(/import\s*\{\s*inter\s*\}\s*from\s*'@client\/styles\/fonts'/);
     });
   });
 });

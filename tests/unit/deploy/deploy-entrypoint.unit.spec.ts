@@ -78,6 +78,16 @@ describe('yarn deploy safety gates', () => {
     );
   });
 
+  test('prunes stale incremental cache builds only after the main Worker is deployed', () => {
+    const deployCmd = 'OPEN_NEXT_DEPLOY=true npx wrangler deploy';
+    const pruneCmd = 'npx tsx scripts/deploy/prune-r2-cache.ts';
+
+    expect(deployStepScript).toContain(pruneCmd);
+    expect(deployStepScript.indexOf(pruneCmd)).toBeGreaterThan(
+      deployStepScript.lastIndexOf(deployCmd)
+    );
+  });
+
   test('does not block deploys by opening the Playwright HTML report server', () => {
     expect(playwrightConfig).toContain("['html', { open: 'never' }]");
   });

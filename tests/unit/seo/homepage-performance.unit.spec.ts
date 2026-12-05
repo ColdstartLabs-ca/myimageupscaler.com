@@ -312,12 +312,12 @@ describe('Homepage Performance — Phase 5', () => {
       expect(source).not.toMatch(/fonts\.gstatic\.com[^>]*preconnect/);
     });
 
-    it('should use local Inter and DM Sans fonts (no build-time Google fetch)', () => {
+    it('should use the local Inter font only (no build-time Google fetch)', () => {
       const layoutPath = join(ROOT, 'app/[locale]/layout.tsx');
       const source = readFileSync(layoutPath, 'utf-8');
 
       expect(source).not.toContain('next/font/google');
-      expect(source).toContain("import { inter, dmSans } from '@client/styles/fonts'");
+      expect(source).toContain("import { inter } from '@client/styles/fonts'");
     });
   });
 });
@@ -346,6 +346,14 @@ describe('Homepage Performance — CWV remediation', () => {
     expect(sliderSource).toContain('renderAfterImage?: boolean');
     expect(sliderSource).toContain('imagePriority?: boolean');
     expect(sliderSource).toMatch(/\{renderAfterImage && \(\s*<Image/);
+  });
+});
+
+describe('Homepage Performance — hero credit subtext CLS', () => {
+  it('reserves two lines for the credit subtext on phones so the geo swap does not shift the hero', () => {
+    // Pre-geo "Free credits on signup • …" wraps to two lines at 412px; "5 free credits • …" fits one.
+    const source = readFileSync(join(ROOT, 'client/components/landing/HeroSection.tsx'), 'utf-8');
+    expect(source).toMatch(/<p className="[^"]*\bmin-h-8\b[^"]*\blg:min-h-0\b[^"]*">\s*<Check/);
   });
 });
 
@@ -426,12 +434,12 @@ describe('Homepage Performance — Phase 6 (Render-Blocking CSS)', () => {
       expect(source).not.toMatch(/fonts\.gstatic\.com[^>]*preconnect/);
     });
 
-    it('should use local Inter and DM Sans fonts (no build-time Google fetch)', () => {
+    it('should use the local Inter font only (no build-time Google fetch)', () => {
       const layoutPath = join(ROOT, 'app/(pseo)/layout.tsx');
       const source = readFileSync(layoutPath, 'utf-8');
 
       expect(source).not.toContain('next/font/google');
-      expect(source).toContain("import { inter, dmSans } from '@client/styles/fonts'");
+      expect(source).toContain("import { inter } from '@client/styles/fonts'");
     });
   });
 
@@ -661,12 +669,12 @@ describe('Homepage Performance — CLS Prevention', () => {
 });
 
 describe('Self-hosted fonts', () => {
-  it('should load Inter and DM Sans from committed woff2 files', () => {
+  it('should load Inter from a committed woff2 file', () => {
     const source = readFileSync(join(ROOT, 'client/styles/fonts.ts'), 'utf-8');
 
     expect(source).toContain("from 'next/font/local'");
     expect(source).not.toContain("from 'next/font/google'");
-    for (const file of ['inter-latin-wght.woff2', 'dm-sans-latin-wght.woff2']) {
+    for (const file of ['inter-latin-wght.woff2']) {
       expect(source).toContain(`./fonts/${file}`);
       expect(existsSync(join(ROOT, 'client/styles/fonts', file))).toBe(true);
     }

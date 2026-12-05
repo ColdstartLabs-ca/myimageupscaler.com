@@ -105,7 +105,7 @@ async function getPostsFromDatabase(): Promise<IBlogPostMeta[]> {
     const { data, error } = await supabaseAdmin
       .from('blog_posts')
       .select(
-        'slug, title, description, published_at, created_at, author, category, tags, featured_image_url, reading_time'
+        'slug, title, description, published_at, created_at, updated_at, author, category, tags, featured_image_url, reading_time'
       )
       .eq('status', 'published')
       .order('published_at', { ascending: false });
@@ -122,6 +122,8 @@ async function getPostsFromDatabase(): Promise<IBlogPostMeta[]> {
       title: post.title,
       description: post.description,
       date: post.published_at || post.created_at,
+      // Real edit timestamp for sitemap lastmod and dateModified signals
+      updatedAt: post.updated_at || undefined,
       author: post.author,
       category: post.category,
       tags: post.tags || [],

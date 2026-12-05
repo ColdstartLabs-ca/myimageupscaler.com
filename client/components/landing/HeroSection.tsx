@@ -75,7 +75,10 @@ export async function HeroSection(): Promise<JSX.Element> {
                 <HeroActions className="mt-4 lg:mt-10" compact />
               </div>
 
-              <p className="mt-3 flex items-center gap-2 text-xs text-text-muted-aa lg:mt-4 lg:text-sm">
+              {/* min-h-8: the pre-geo offer ("Free credits on signup …") wraps to two lines on
+                  phones and the resolved one ("5 free credits …") to one; reserving both lines
+                  stops the hero copy below from jumping (CLS ~0.1 on mobile). */}
+              <p className="mt-3 flex min-h-8 items-center gap-2 text-xs text-text-muted-aa lg:mt-4 lg:min-h-0 lg:text-sm">
                 <Check size={15} className="shrink-0 text-accent lg:h-[17px] lg:w-[17px]" />
                 <HeroCreditSubtext />
               </p>

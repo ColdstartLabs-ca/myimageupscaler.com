@@ -7,9 +7,11 @@ const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const { LEGACY_REDIRECTS } = require('./lib/seo/legacy-redirects.ts');
 const { getCdnCgiDevRewrites } = require('./lib/dev/cdn-cgi-rewrite.ts');
-const {
-  redirects: BLOG_CONSOLIDATION_REDIRECTS,
-} = require('./shared/constants/blog-consolidation.json');
+const BLOG_CONSOLIDATION_REDIRECTS = {
+  ...require('./shared/constants/blog-consolidation.json').redirects,
+  // 2026-12 marketing turnaround prune waves (docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md)
+  ...require('./shared/constants/blog-turnaround-waves.json').redirects,
+};
 
 const LOCALE_PREFIX = '/:locale(en|fr|de|es|it|ja|pt)';
 

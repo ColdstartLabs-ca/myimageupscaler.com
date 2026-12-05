@@ -50,7 +50,6 @@ const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
   { name: 'GSC_PRIVATE_KEY', consumer: 'app/api/cron/refresh-3kings-sitemap/route.ts' },
   { name: 'GSC_SERVICE_ACCOUNT_EMAIL', consumer: 'app/api/cron/refresh-3kings-sitemap/route.ts' },
   { name: 'GSC_SITE_URL', consumer: 'app/api/cron/refresh-3kings-sitemap/route.ts' },
-  { name: 'OUTRANK_WEBHOOK_SECRET', consumer: 'app/api/webhooks/outrank/route.ts' },
   { name: 'OPENROUTER_API_KEY', consumer: 'server/services/openrouter.service.ts' },
   { name: 'CLOUDFLARE_API_TOKEN', consumer: 'server/services/cloudflareImages.service.ts' },
   { name: 'R2_ACCESS_KEY_ID', consumer: 'server/services/r2-storage.service.ts' },

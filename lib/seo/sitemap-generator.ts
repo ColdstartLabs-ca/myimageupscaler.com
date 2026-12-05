@@ -24,6 +24,13 @@ export { generateSitemapHreflangLinks };
 const BASE_URL = `https://${clientEnv.PRIMARY_DOMAIN}`;
 
 /**
+ * Fallback lastmod for sitemap entries with no page-level timestamp.
+ * Bump when the category hub copy changes. A per-request timestamp tells
+ * crawlers every URL changed on every fetch, so they learn to ignore lastmod.
+ */
+export const SITEMAP_FALLBACK_LASTMOD = '2026-11-28T00:00:00.000Z';
+
+/**
  * Sitemap entry configuration
  */
 export interface ISitemapEntry {
@@ -57,7 +64,7 @@ export interface IPageWithLastUpdated {
  */
 export function getMostRecentLastUpdated(
   pages: IPageWithLastUpdated[],
-  fallbackDate: Date = new Date()
+  fallbackDate: Date = new Date(SITEMAP_FALLBACK_LASTMOD)
 ): string {
   if (!pages || pages.length === 0) {
     return fallbackDate.toISOString();
@@ -121,7 +128,7 @@ export function generateSitemapUrlEntry(entry: ISitemapUrlEntry): string {
   const {
     path,
     category,
-    lastModified = new Date().toISOString(),
+    lastModified = SITEMAP_FALLBACK_LASTMOD,
     changeFrequency = 'weekly',
     priority = 0.8,
     includeHreflang = false,
@@ -254,7 +261,7 @@ export function generateSitemapIndexEntries(
   category: string,
   locales: readonly Locale[] = SUPPORTED_LOCALES
 ): Array<{ name: string; locale: Locale; lastmod: string }> {
-  const lastmod = new Date().toISOString();
+  const lastmod = SITEMAP_FALLBACK_LASTMOD;
 
   return locales.map(locale => {
     const filename =

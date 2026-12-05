@@ -18,6 +18,8 @@ interface IBlogPostHeroSectionProps {
   category: string;
   readingTime: string;
   publishedDate: string;
+  /** Formatted modification date; only shown when it is a later calendar day. */
+  updatedDate?: string;
   tryLabel: string;
   pricingLabel: string;
   image?: string;
@@ -36,6 +38,7 @@ export function BlogPostHeroSection({
   category,
   readingTime,
   publishedDate,
+  updatedDate,
   tryLabel,
   pricingLabel,
   image,
@@ -89,6 +92,15 @@ export function BlogPostHeroSection({
                 <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
                 {publishedDate}
               </span>
+              {shouldShowUpdatedDate(publishedDate, updatedDate) ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                    Updated {updatedDate}
+                  </span>
+                </>
+              ) : null}
             </p>
 
             {specialist ? (
@@ -141,4 +153,26 @@ export function BlogPostHeroSection({
       <BlogGuideNav items={tableOfContents} readingTime={readingTime} className="mt-6 lg:hidden" />
     </section>
   );
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/** UTC calendar-day index, so a DST shift never changes the day count. */
+function calendarDayIndex(date: Date): number {
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / MS_PER_DAY);
+}
+
+/**
+ * An edit minutes after publishing must not advertise two identical dates.
+ * Show "Updated" only once the modification reaches a later calendar day.
+ */
+function shouldShowUpdatedDate(publishedDate: string, updatedDate?: string): boolean {
+  if (!updatedDate) return false;
+
+  const published = new Date(publishedDate);
+  const updated = new Date(updatedDate);
+
+  if (Number.isNaN(published.getTime()) || Number.isNaN(updated.getTime())) return false;
+
+  return calendarDayIndex(updated) - calendarDayIndex(published) >= 1;
 }

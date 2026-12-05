@@ -48,3 +48,16 @@ export function isValidLocale(locale: string): locale is Locale {
 export function getLocaleConfig(locale: Locale): { label: string; country: string } {
   return locales[locale];
 }
+
+/**
+ * Message namespaces that only server components read (via getTranslations).
+ * They stay out of NextIntlClientProvider: interactive-tools alone was ~74KB of
+ * RSC payload in every page's HTML, which delayed mobile LCP.
+ */
+export const SERVER_ONLY_NAMESPACES = ['interactive-tools', 'privacy', 'terms'] as const;
+
+export function pickClientMessages<T extends Record<string, unknown>>(messages: T): Partial<T> {
+  const clientMessages: Partial<T> = { ...messages };
+  for (const ns of SERVER_ONLY_NAMESPACES) delete clientMessages[ns];
+  return clientMessages;
+}

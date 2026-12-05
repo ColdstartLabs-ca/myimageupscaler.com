@@ -9,8 +9,11 @@ import { getSitemapResponseHeaders } from '@/lib/seo/sitemap-generator';
 
 const BASE_URL = `https://${clientEnv.PRIMARY_DOMAIN}`;
 
+/** Bump when the hub page changes; a per-request lastmod is ignored by crawlers. */
+const AI_PHOTO_EDITOR_SITEMAP_LASTMOD = '2026-11-28T00:00:00.000Z';
+
 export async function GET() {
-  const lastmod = new Date().toISOString();
+  const lastmod = AI_PHOTO_EDITOR_SITEMAP_LASTMOD;
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
