@@ -438,6 +438,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 - **Business plan renewals grant 0 credits (owner decision):** `business` has `maxRollover: 0` and `creditsExpiration.mode: 'never'`, so every renewal adds `min(balance + 5000, 0) - balance = 0`. The live Supabase path does the same today, so the migration keeps it. Checkout now grants the full first month on both paths. Changing renewals (for example `end_of_cycle` expiry) is a pricing decision for João, not a migration fix.
 
+Real Google on the preview (2026-12-04): João added a second secret to the existing Web client. It is stored in Secret Manager as `miu-native-google-client-secret` (project `myimageupscaler-auth`) and set on the preview Worker only. The Supabase secret and callback stay enabled. Google accepts the preview's real client ID and callback (authorize page 200, no `invalid_client`). Facebook and Microsoft are not in use (João), so they need no real client. AC-7 remains open for the official Worker secrets at cutover.
+
 Accepted limit (2026-12-04): `CreditAuthority.importLegacyProviderState` (from `39d5eaf6`) passes its Miniflare test, but no cutover step calls it, so provider circuit state is not imported. A circuit opens for 300 s after 5 failures or one billing failure, so a circuit open at cutover starts closed and reopens after 1 to 5 failed (refunded) upscales. Add a cutover call only if that cost matters.
 
 ## Gemini gate round 1 (2026-12-04)
