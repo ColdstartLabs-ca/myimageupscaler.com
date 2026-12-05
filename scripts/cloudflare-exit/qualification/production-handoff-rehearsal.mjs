@@ -22,7 +22,7 @@ import {
   createSink,
   payerTables,
   r2Heads,
-  reconcile,
+  runFinal,
   verifyPaying,
 } from '../production-handoff.mjs';
 
@@ -491,6 +491,30 @@ try {
     )
   );
 
+  // Rows in the other replicated tables change through the WAL too (text[] tags, jsonb, booleans, a delete).
+  await tx(async client => {
+    await client.query(
+      `UPDATE public.email_preferences SET marketing_emails = NOT marketing_emails, updated_at = now()
+       WHERE user_id = (SELECT user_id FROM public.email_preferences ORDER BY user_id LIMIT 1)`
+    );
+    await client.query(
+      `UPDATE public.blog_posts SET tags = tags || ARRAY['rehearsal "quoted"'], updated_at = now()
+       WHERE id = (SELECT id FROM public.blog_posts ORDER BY id LIMIT 1)`
+    );
+    await client.query(
+      `INSERT INTO public.email_logs (id, user_id, email_type, template_name, recipient_email, status, provider_response, sent_at)
+       SELECT gen_random_uuid(), user_id, email_type, template_name, recipient_email, status, provider_response, now()
+       FROM public.email_logs ORDER BY id LIMIT 1`
+    );
+    await client.query(
+      'DELETE FROM public.email_logs WHERE id = (SELECT id FROM public.email_logs ORDER BY id DESC LIMIT 1)'
+    );
+    await client.query(
+      `UPDATE public.experiment_assignments SET metadata = '{"rehearsal": true}'::jsonb
+       WHERE id = (SELECT min(id) FROM public.experiment_assignments)`
+    );
+  });
+
   // 6. Drain: the balance source crashes after its first chunk, the rerun resumes from the stored checkpoint.
   const drainArgs = ['drain', ...common, ...sinkArgs, '--consistent-point', slot.consistentPoint];
   const crashed = await phase('drainCrashed', () =>
@@ -507,47 +531,131 @@ try {
   assert.equal(drained.code, 0, 'drain: ' + drained.err);
   assert.equal(drained.json.sources['public.credit_balances'].chunked, 1);
 
-  // 7. Fence (the rehearsal has no concurrent writer), final drain to the fence LSN, reconcile.
-  const [{ lsn: fence }] = await pick('SELECT pg_current_wal_lsn()::text AS lsn');
-  const final = await cli([...drainArgs, '--until-lsn', fence]);
-  assert.equal(final.code, 0, 'final drain: ' + final.err);
-  const adopted = await phase('adoptJobs', () =>
-    cli(['adopt-jobs', ...common, ...sinkArgs, '--until-lsn', fence])
+  // 7. Fence (the rehearsal has no concurrent writer). Writes still land in PostgreSQL after the first
+  // auth.snapshot: a new signup and a changed user. `final` must carry both across.
+  const newUser = randomUUID();
+  const reSignup = randomUUID();
+  // A user with no money trail is hard-deleted and the person signs up again with the same email.
+  const [{ id: doomed, email: doomedEmail }] = await pick(
+    `SELECT u.id, u.email FROM auth.users u JOIN public.profiles p ON p.id = u.id
+     WHERE p.stripe_customer_id IS NULL AND u.email IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM public.credit_transactions c WHERE c.user_id = u.id)
+       AND NOT EXISTS (SELECT 1 FROM public.saved_images i WHERE i.user_id = u.id)
+       AND NOT EXISTS (SELECT 1 FROM public.subscriptions s WHERE s.user_id = u.id)
+     ORDER BY u.id LIMIT 1 OFFSET 5`
   );
-  assert.equal(adopted.code, 0, 'adopt-jobs: ' + adopted.err);
+  assert.equal(
+    await d1.prepare('SELECT count(*) AS n FROM "user" WHERE id = ?').bind(doomed).first('n'),
+    1,
+    'the doomed user is in D1 from the first auth.snapshot'
+  );
+  // An unmeasured subscription (no retention cohort event) is cancelled: PostgreSQL records no event.
+  const [{ id: unmeasuredSub }] = await pick(
+    `SELECT id FROM public.subscriptions s WHERE cancel_at_period_end = false AND status = 'active'
+     AND NOT EXISTS (SELECT 1 FROM public.subscription_retention_events e WHERE e.subscription_id = s.id)
+     ORDER BY id LIMIT 1`
+  );
+  const [{ id: changedUser }] = await pick(
+    'SELECT id FROM auth.users ORDER BY id LIMIT 1 OFFSET 77'
+  );
+  await tx(async client => {
+    await client.query(
+      `INSERT INTO auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+       VALUES ($1, 'authenticated', 'authenticated', 'post-fence@example.test', '{}', '{}', now(), now())`,
+      [newUser]
+    );
+    await client.query(
+      "UPDATE auth.users SET email = 'changed-after-snapshot@example.test', updated_at = now() WHERE id = $1",
+      [changedUser]
+    );
+    await client.query('DELETE FROM auth.users WHERE id = $1', [doomed]);
+    await client.query(
+      `INSERT INTO auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+       VALUES ($1, 'authenticated', 'authenticated', $2, '{}', '{}', now(), now())`,
+      [reSignup, doomedEmail]
+    );
+    await client.query(
+      'UPDATE public.subscriptions SET cancel_at_period_end = true WHERE id = $1',
+      [unmeasuredSub]
+    );
+    await client.query(
+      `CREATE TEMP TABLE copy_profile ON COMMIT DROP AS SELECT * FROM public.profiles LIMIT 1`
+    );
+    await client.query('UPDATE copy_profile SET id = $1, stripe_customer_id = NULL', [newUser]);
+    await client.query(
+      'INSERT INTO public.profiles SELECT * FROM copy_profile WHERE NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = $1)',
+      [newUser]
+    );
+  });
+
+  // R2 is a local stand-in server (the HEAD requests are really signed by aws4fetch, no real bucket).
+  let missingSuffix = null;
+  const r2 = createServer((request, response) => {
+    const missing = missingSuffix && request.url.endsWith(missingSuffix);
+    response.statusCode = request.method === 'HEAD' && !missing ? 200 : 404;
+    response.end();
+  });
+  await new Promise(resolve => r2.listen(0, '127.0.0.1', resolve));
+  const heads = r2Heads(
+    { R2_ACCESS_KEY_ID: 'rehearsal', R2_SECRET_ACCESS_KEY: 'rehearsal' },
+    `http://127.0.0.1:${r2.address().port}`
+  );
+  const readD1 = async sql => (await d1.prepare(sql).all()).results;
+  const finalArgs = {
+    connect: async () => {
+      const client = new pg.Client({ connectionString: pgEnv.MIU_REHEARSAL_PG });
+      await client.connect();
+      return client;
+    },
+    sink: createSink({ origin, token }),
+    slot: slot.slot,
+    consistentPoint: slot.consistentPoint,
+    until: null,
+    readD1,
+    heads,
+    log: message => process.stderr.write(message + '\n'),
+  };
+  const finished = await phase('final', () => runFinal(finalArgs));
+  const { adoptJobs: adopted, reconcile: reconciledJson, verifyPaying: clean } = finished.steps;
   assert(
-    adopted.json.jobsAdopted >= 1,
-    'the in-flight async job was adopted: ' +
-      JSON.stringify([
-        adopted.json,
-        await pick(
-          'SELECT status, execution_mode, refund_transaction_id IS NULL AS open FROM public.processing_credit_reservations WHERE job_id = $1',
-          jobId
-        ),
-      ])
+    adopted.jobsAdopted >= 1,
+    'the in-flight async job was adopted: ' + JSON.stringify(adopted)
   );
   assert.equal((await authority.readAsyncJob(jobUser, jobId, 'c'.repeat(64))).outcome, 'found');
-  const reconciled = await phase('reconcile', async () => {
-    const db = new pg.Client({ connectionString: pgEnv.MIU_REHEARSAL_PG });
-    await db.connect();
-    try {
-      const json = await reconcile({
-        db,
-        sink: createSink({ origin, token }),
-        slot: slot.slot,
-        until: fence,
-        readD1: async sql => (await d1.prepare(sql).all()).results,
-      });
-      return {
-        code:
-          json.mismatches !== 0 || json.pendingTransactions || json.unfinishedChunks.length ? 1 : 0,
-        json,
-      };
-    } finally {
-      await db.end();
-    }
-  });
-  assert.equal(reconciled.code, 0, 'reconcile: ' + JSON.stringify(reconciled.json));
+  assert.equal(reconciledJson.mismatches, 0, 'reconcile: ' + JSON.stringify(reconciledJson));
+  assert(
+    Object.keys(reconciledJson.tables).length >= 40,
+    'every replicated table is reconciled by row count'
+  );
+  assert.equal(
+    await d1.prepare('SELECT email FROM "user" WHERE id = ?').bind(changedUser).first('email'),
+    'changed-after-snapshot@example.test',
+    'the user changed after the snapshot was refreshed'
+  );
+  assert.equal(
+    await d1.prepare('SELECT count(*) AS n FROM "user" WHERE id = ?').bind(newUser).first('n'),
+    1,
+    'the post-fence signup arrived'
+  );
+  assert.deepEqual(
+    (
+      await d1
+        .prepare('SELECT id FROM "user" WHERE id IN (?, ?) ORDER BY id')
+        .bind(doomed, reSignup)
+        .all()
+    ).results,
+    [{ id: reSignup }],
+    'the deleted user is gone and the re-signup holds its email'
+  );
+  assert.equal(
+    await d1
+      .prepare('SELECT count(*) AS n FROM subscription_retention_events WHERE subscription_id = ?')
+      .bind(unmeasuredSub)
+      .first('n'),
+    0,
+    'the D1 trigger copy of an unmeasured cancellation is gone'
+  );
+  const reconciled = { json: reconciledJson };
 
   // 8. Independent proof that no credit doubled: every account's Durable Object pools equal PostgreSQL.
   const doStart = Date.now();
@@ -566,61 +674,54 @@ try {
   assert.equal(poolMismatches, 0, 'CreditAuthority pools match PostgreSQL');
   assert(!/@/.test(JSON.stringify(reconciled.json)), 'the report holds no email address');
 
-  // 9. verify-paying: every paying account, PostgreSQL against D1. R2 is a local stand-in server (the HEAD
-  // requests are really signed by aws4fetch, but no real bucket is involved).
-  const verification = await phase('verifyPaying', async () => {
-    let missingSuffix = null;
-    const r2 = createServer((request, response) => {
-      const missing = missingSuffix && request.url.endsWith(missingSuffix);
-      response.statusCode = request.method === 'HEAD' && !missing ? 200 : 404;
-      response.end();
-    });
-    await new Promise(resolve => r2.listen(0, '127.0.0.1', resolve));
-    const heads = r2Heads(
-      { R2_ACCESS_KEY_ID: 'rehearsal', R2_SECRET_ACCESS_KEY: 'rehearsal' },
-      `http://127.0.0.1:${r2.address().port}`
-    );
-    const readD1 = async sql => (await d1.prepare(sql).all()).results;
-    const db = new pg.Client({ connectionString: pgEnv.MIU_REHEARSAL_PG });
-    await db.connect();
+  // 9. verify-paying ran inside `final`. Negative proofs: it must see a missing R2 object and tampered
+  // D1 rows, and `final` must stop at the first failing step.
+  const verification = await phase('negativeProofs', async () => {
     try {
-      const clean = await verifyPaying({ db, readD1, heads });
-      assert.equal(clean.mismatches, 0, 'verify-paying: ' + JSON.stringify(clean));
       assert(clean.payingAccounts > 0, 'there are paying accounts');
       assert.equal(clean.r2.checked, clean.savedImages.r2Objects);
-      assert.equal(clean.r2.missingObjects + clean.r2.headErrors, 0);
-
-      // Negative proofs: the check must see a missing R2 object and tampered D1 rows.
-      const [image] = await readD1(
-        payerTables.saved_images.sql + " AND storage_backend = 'r2' LIMIT 1"
-      );
-      const [payer] = await readD1(payerTables.profiles.sql + ' LIMIT 1');
-      missingSuffix = '/saved/' + image.storage_path.split('/').map(encodeURIComponent).join('/');
-      const lost = await verifyPaying({ db, readD1, heads });
-      assert.equal(lost.r2.missingObjects, 1, 'one missing R2 object is reported');
-      await d1.batch([
-        d1
-          .prepare(
-            'UPDATE credit_balance_projection SET purchased = purchased + 1 WHERE seq = 0 AND user_id = ?'
-          )
-          .bind(payer.id),
-        d1
-          .prepare("UPDATE profiles SET subscription_tier = 'tampered' WHERE id = ?")
-          .bind(payer.id),
-      ]);
-      const tampered = await verifyPaying({ db, readD1 });
-      assert.equal(tampered.balanceMismatches, 1, 'a tampered balance is reported');
-      assert.equal(tampered.tables.profiles.differing, 1, 'a tampered profile is reported');
-      return {
-        clean,
-        negativeProofs: {
-          missingObjects: lost.r2.missingObjects,
-          balanceMismatches: tampered.balanceMismatches,
-          profileMismatches: tampered.tables.profiles.differing,
-        },
-      };
+      const db = new pg.Client({ connectionString: pgEnv.MIU_REHEARSAL_PG });
+      await db.connect();
+      try {
+        const [image] = await readD1(
+          payerTables.saved_images.sql + " AND storage_backend = 'r2' LIMIT 1"
+        );
+        const [payer] = await readD1(payerTables.profiles.sql + ' LIMIT 1');
+        missingSuffix = '/saved/' + image.storage_path.split('/').map(encodeURIComponent).join('/');
+        const lost = await verifyPaying({ db, readD1, heads });
+        assert.equal(lost.r2.missingObjects, 1, 'one missing R2 object is reported');
+        missingSuffix = null;
+        await d1.batch([
+          d1
+            .prepare(
+              'UPDATE credit_balance_projection SET purchased = purchased + 1 WHERE seq = 0 AND user_id = ?'
+            )
+            .bind(payer.id),
+          d1
+            .prepare("UPDATE profiles SET subscription_tier = 'tampered' WHERE id = ?")
+            .bind(payer.id),
+        ]);
+        const tampered = await verifyPaying({ db, readD1 });
+        assert.equal(tampered.balanceMismatches, 1, 'a tampered balance is reported');
+        assert.equal(tampered.tables.profiles.differing, 1, 'a tampered profile is reported');
+        await assert.rejects(
+          runFinal(finalArgs),
+          error => error.step === 'reconcile' && !error.steps.verifyPaying,
+          'final stops at the first failing step'
+        );
+        return {
+          clean,
+          negativeProofs: {
+            missingObjects: lost.r2.missingObjects,
+            balanceMismatches: tampered.balanceMismatches,
+            profileMismatches: tampered.tables.profiles.differing,
+            finalStoppedAt: 'reconcile',
+          },
+        };
+      } finally {
+        await db.end();
+      }
     } finally {
-      await db.end();
       r2.close();
     }
   });
@@ -628,13 +729,16 @@ try {
   const report = {
     outcome: 'rehearsal passed',
     consistentPoint: slot.consistentPoint,
-    fenceLsn: fence,
+    fenceLsn: finished.fenceLsn,
     restoredRows: restored,
     snapshotKilledAt: killedAt,
     snapshot: resumedState,
     syntheticWrites: { transactions: 4, chunkedProfileRewrite: writes.bulkProfiles },
-    asyncJobsAdopted: adopted.json.jobsAdopted,
+    asyncJobsAdopted: adopted.jobsAdopted,
     drain: drained.json,
+    finalSteps: Object.fromEntries(
+      Object.entries(finished.steps).map(([name, step]) => [name, step.seconds ?? step])
+    ),
     reconcile: {
       tables: reconciled.json.tables,
       balances: reconciled.json.balances,

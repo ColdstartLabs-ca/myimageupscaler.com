@@ -15,6 +15,13 @@
 //   node production-handoff.mjs adopt-jobs --pg MIU_PG_URL --origin ... --token-file ...   # after the final drain
 //   node production-handoff.mjs verify-paying --pg MIU_PG_URL [--skip-r2] [--r2-endpoint <url>]   # every paying account, source vs D1 (wrangler --remote) and R2 HEAD
 //        (R2 HEAD needs R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and CLOUDFLARE_ACCOUNT_ID in the environment; exit 0 clean, 1 mismatch, missing object or error)
+//   node production-handoff.mjs final --pg MIU_PG_URL --origin ... --token-file ... --consistent-point <lsn> [--until-lsn <fence lsn>] [--skip-r2]
+//        # after the write fence is held: auth refresh (new signups, changed users, hard deletes), then the
+//        # fence LSN is read (after the refresh, so the drain covers whatever the refresh missed), drain to it,
+//        # adopt-jobs, reconcile, verify-paying. Stops at the first failure; exit 0 only if every step is clean.
+//        # Rerunnable: run it again after the cutover version deploys and before recover-forward to catch the
+//        # last few seconds. Residual risk: a browser that refreshes its Supabase token or signs up after the
+//        # final run, before recover-forward, is not carried over (the Supabase-era session then signs in again).
 //   node production-handoff.mjs drop-slot --pg MIU_PG_URL --yes                # explicit only
 //
 // PostgreSQL URL: logical replication needs a DIRECT connection (db.<ref>.supabase.co:5432, or the session
@@ -34,7 +41,11 @@ import { parseArgs, promisify } from 'node:util';
 import { AwsClient } from 'aws4fetch';
 import pg from 'pg';
 import { readInFlightAsyncJobs } from './async-job-adoption.mjs';
-import { decodeAccountTransaction, readAccountSnapshotPage } from './account-snapshot.mjs';
+import {
+  accountSnapshotKey,
+  decodeAccountTransaction,
+  readAccountSnapshotPage,
+} from './account-snapshot.mjs';
 import {
   countSourceRefreshTokens,
   readAuthSnapshotPage,
@@ -53,16 +64,53 @@ import {
 
 const execFileAsync = promisify(execFile);
 const pageSize = 64;
+// Every table the application reads or writes on D1 that PostgreSQL also holds (account-snapshot.mjs
+// validates each shape). Parents come before children because D1 enforces foreign keys. The finance
+// source owns the credit tables and auto_top_up_attempts, which references credit_transactions.
 const accountTables = [
   'profiles',
   'subscriptions',
   'dispute_events',
   'auto_top_up_settings',
   'saved_images',
+  'subscription_retention_events',
+  'subscription_retention_rollout',
+  'processing_jobs',
+  'gallery_expiry_backups',
+  'billing_analytics_events',
+  'billing_payment_failures',
+  'revenue_recovery_intents',
+  'email_provider_usage',
+  'email_preferences',
+  'email_lifecycle_campaigns',
+  'email_queue_pruning_runs',
+  'email_lifecycle_queue',
+  'email_lifecycle_events',
+  'email_queue_pruning_run_items',
+  'gallery_expiry_notices',
+  'email_logs',
+  'cron_job_health',
+  'provider_health_state',
+  'provider_health_events',
+  'browser_fingerprints',
+  'free_credit_grants',
+  'blog_images',
+  'blog_posts',
+  'sync_runs',
+  'three_kings_sitemap_entries',
+  'repeat_purchase_rollout',
+  'auto_top_up_checkout_consents',
+  'experiment_arms',
+  'experiment_assignments',
+  'experiment_rewards',
+  'pricing_bandit_arms',
 ];
-const financeTables = ['credit_transactions', 'processing_credit_reservations'];
-const keys = { auto_top_up_settings: 'user_id', processing_credit_reservations: 'job_id' };
-const keyOf = table => keys[table] ?? 'id';
+const financeTables = [
+  'credit_transactions',
+  'processing_credit_reservations',
+  'auto_top_up_attempts',
+];
+const keyOf = accountSnapshotKey;
 
 // --- positions -------------------------------------------------------------------------------------
 export const lsnOffset = position => {
@@ -288,6 +336,7 @@ export const sources = [
     rowsSource: 'auth.refresh_tokens.snapshot',
     plan: async client => ({
       total: await countSourceRefreshTokens(client),
+      upper: await countSourceRefreshTokens(client, { includeExpired: true }),
       rows: (async function* () {
         for (
           let after = 0, page;
@@ -301,6 +350,13 @@ export const sources = [
   },
 ];
 export const authSnapshot = 'auth.snapshot';
+
+// A resumed run can find sessions that expired since the first run: their tokens stay in the destination.
+// Fewer than `total` is a lost token. More than `upper` (all unrevoked tokens) is a foreign one.
+export const refreshParityProblem = ({ total, upper = total, live }) =>
+  live < total || live > upper
+    ? `parity failed: source ${total} (at most ${upper} after expiry), destination ${live}`
+    : null;
 const tableList = [...new Set(sources.flatMap(source => source.tables))].join(',');
 
 // --- snapshot --------------------------------------------------------------------------------------
@@ -317,20 +373,38 @@ async function inSnapshot(connect, snapshotName, work) {
   const client = await connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    try {
-      await client.query(`SET TRANSACTION SNAPSHOT '${snapshotName}'`);
-    } catch (error) {
-      throw new Error(
-        'The exported snapshot is gone. Keep `slot` running until the snapshot is complete. ' +
-          `(${error.message})`
-      );
-    }
+    if (snapshotName)
+      try {
+        await client.query(`SET TRANSACTION SNAPSHOT '${snapshotName}'`);
+      } catch (error) {
+        throw new Error(
+          'The exported snapshot is gone. Keep `slot` running until the snapshot is complete. ' +
+            `(${error.message})`
+        );
+      }
     const result = await work(client);
     await client.query('COMMIT');
     return result;
   } finally {
     await client.end().catch(() => {});
   }
+}
+
+/** Posts every auth user in pages of 64. `refresh` overwrites rows that changed since the first run. */
+async function postAuthSnapshot({ client, sink, log, refresh = false }) {
+  const started = Date.now();
+  let users = 0;
+  let pages = 0;
+  for (let after = null, page; (page = await readAuthSnapshotPage(client, after)).length; ) {
+    await sink.call('POST', '/__operator/import', {
+      source: authSnapshot,
+      batch: { rows: page, ...(refresh && { refresh }) },
+    });
+    users += page.length;
+    if (++pages % 100 === 0) log(`${authSnapshot}: ${users} users`);
+    after = page.at(-1).id;
+  }
+  return { users, seconds: (Date.now() - started) / 1000 };
 }
 
 export async function snapshotAll({ connect, sink, snapshotName, consistentPoint, only, log }) {
@@ -346,7 +420,7 @@ export async function snapshotAll({ connect, sink, snapshotName, consistentPoint
       continue;
     }
     report[source.name] = await inSnapshot(connect, snapshotName, async client => {
-      const { total, rows } = await source.plan(client);
+      const { total, upper = total, rows } = await source.plan(client);
       if (source.rowsSource) {
         // Idempotent pages, no checkpoint: always repost, then prove parity, then mark the checkpoint.
         let posted = 0;
@@ -359,10 +433,8 @@ export async function snapshotAll({ connect, sink, snapshotName, consistentPoint
         }
         if (posted !== total) throw new Error(`${source.name}: read ${posted} of ${total} rows`);
         const { liveTokens } = await sink.info(source.rowsSource);
-        if (liveTokens !== total)
-          throw new Error(
-            `${source.name} parity failed: source ${total}, destination ${liveTokens}`
-          );
+        const problem = refreshParityProblem({ total, upper, live: liveTokens });
+        if (problem) throw new Error(`${source.name} ${problem}`);
         const [marker] = snapshotBatches([], consistentPoint);
         await sink.apply(source.name, marker);
         return { rows: total, destinationLive: liveTokens, seconds: (Date.now() - started) / 1000 };
@@ -376,7 +448,13 @@ export async function snapshotAll({ connect, sink, snapshotName, consistentPoint
         if (!batch || changes.length !== batch.changes.length)
           throw new Error(`${source.name}: row count changed inside the snapshot`);
         if (index >= from) {
-          await sink.apply(source.name, { ...batch, changes });
+          try {
+            await sink.apply(source.name, { ...batch, changes });
+          } catch (error) {
+            if (error instanceof ConflictError)
+              error.message += ` (page ${index + 1}, tables ${[...new Set(changes.map(change => change.table))]})`;
+            throw error;
+          }
           posted++;
         }
         if (++index % 200 === 0) log(`${source.name}: page ${index}/${batches.length}`);
@@ -396,22 +474,10 @@ export async function snapshotAll({ connect, sink, snapshotName, consistentPoint
   }
 
   if (wanted(authSnapshot)) {
-    const started = Date.now();
     // Idempotent one-shot, so a rerun posts every page again.
-    report[authSnapshot] = await inSnapshot(connect, snapshotName, async client => {
-      let users = 0;
-      let pages = 0;
-      for (let after = null, page; (page = await readAuthSnapshotPage(client, after)).length; ) {
-        await sink.call('POST', '/__operator/import', {
-          source: authSnapshot,
-          batch: { rows: page },
-        });
-        users += page.length;
-        if (++pages % 100 === 0) log(`${authSnapshot}: ${users} users`);
-        after = page.at(-1).id;
-      }
-      return { users, seconds: (Date.now() - started) / 1000 };
-    });
+    report[authSnapshot] = await inSnapshot(connect, snapshotName, client =>
+      postAuthSnapshot({ client, sink, log })
+    );
     log(`${authSnapshot}: done`);
   }
   return report;
@@ -821,6 +887,72 @@ export async function verifyPaying({ db, readD1, heads = null }) {
   };
 }
 
+/**
+ * The cutover tail, run once the write fence is held: refresh auth users (new signups, changed rows),
+ * drain every source to the fence LSN, adopt in-flight async jobs, reconcile, verify paying accounts.
+ * It stops at the first failing step. `until` defaults to the current WAL position, which is the fence
+ * LSN only when no source writer is still running.
+ */
+export async function runFinal({
+  connect,
+  sink,
+  slot,
+  consistentPoint,
+  until = null,
+  readD1,
+  heads = null,
+  log,
+}) {
+  const started = Date.now();
+  const steps = {};
+  const fail = (name, message) =>
+    Object.assign(new Error(`final stopped at ${name}: ${message}`), { step: name, steps });
+  const step = async (name, work, problem = () => null) => {
+    const at = Date.now();
+    try {
+      steps[name] = { ...(await work()), seconds: (Date.now() - at) / 1000 };
+    } catch (error) {
+      throw error instanceof ConflictError ? error : fail(name, error.message);
+    }
+    const message = problem(steps[name]);
+    if (message) throw fail(name, message);
+  };
+  const db = await connect();
+  try {
+    await step('authSnapshot', () =>
+      inSnapshot(connect, null, client => postAuthSnapshot({ client, sink, log, refresh: true }))
+    );
+    // The fence LSN comes after the auth refresh, so every auth change the refresh missed is in the WAL
+    // up to it and the drain applies it. A rerun (for example after the cutover version deploys, before
+    // recover-forward) takes a new LSN and only moves the small tail.
+    until ??= (await db.query('SELECT pg_current_wal_lsn()::text AS lsn')).rows[0].lsn;
+    steps.fenceLsn = until;
+    await step('drain', () => drain({ db, sink, slot, consistentPoint, until, log }));
+    await step('adoptJobs', () => adoptJobs({ db, sink, slot, until }));
+    await step(
+      'reconcile',
+      () => reconcile({ db, sink, slot, until, readD1 }),
+      r =>
+        r.mismatches === null
+          ? 'destination unreadable'
+          : r.mismatches || r.pendingTransactions || r.unfinishedChunks.length
+            ? `${r.mismatches} mismatches, ${r.pendingTransactions} pending transactions, ${r.unfinishedChunks.length} unfinished chunks`
+            : null
+    );
+    await step(
+      'verifyPaying',
+      () => verifyPaying({ db, readD1, heads }),
+      v =>
+        v.mismatches || v.r2.missingObjects || v.r2.headErrors
+          ? `${v.mismatches} mismatches, ${v.r2.missingObjects ?? 0} missing objects, ${v.r2.headErrors ?? 0} HEAD errors`
+          : null
+    );
+  } finally {
+    await db.end().catch(() => {});
+  }
+  return { fenceLsn: until, steps, seconds: (Date.now() - started) / 1000 };
+}
+
 // --- CLI -------------------------------------------------------------------------------------------
 const slotName = /^[a-z0-9_]{1,63}$/;
 const snapshotId = /^[0-9A-F-]+$/i;
@@ -1009,6 +1141,29 @@ export async function main(argv, env = process.env) {
     }
   }
 
+  if (command === 'final') {
+    const target = await sink();
+    try {
+      print(
+        await runFinal({
+          connect: () => connect(),
+          sink: target,
+          slot: v.slot,
+          consistentPoint: need(v['consistent-point'], '--consistent-point'),
+          until: v['until-lsn'] ?? null,
+          readD1: wranglerD1({ config: v['wrangler-config'] ?? undefined }),
+          heads: v['skip-r2'] ? null : r2Heads(env, v['r2-endpoint']),
+          log,
+        })
+      );
+      return 0;
+    } catch (error) {
+      if (error instanceof ConflictError || !error.steps) throw error;
+      print({ failedStep: error.step, error: error.message, steps: error.steps });
+      return 1;
+    }
+  }
+
   if (command === 'drop-slot') {
     if (!v.yes) throw new Error('drop-slot needs --yes');
     const db = await connect();
@@ -1019,7 +1174,7 @@ export async function main(argv, env = process.env) {
   }
 
   throw new Error(
-    'Usage: production-handoff.mjs slot|snapshot|drain|reconcile|adopt-jobs|verify-paying|drop-slot --pg <ENV>'
+    'Usage: production-handoff.mjs slot|snapshot|drain|reconcile|adopt-jobs|verify-paying|final|drop-slot --pg <ENV>'
   );
 }
 

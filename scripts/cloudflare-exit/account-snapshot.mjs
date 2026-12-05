@@ -761,6 +761,7 @@ const tables = {
     },
   },
 };
+export const accountSnapshotKey = table => tables[table]?.key ?? 'id';
 const pageSize = 64;
 const replicationSource = 'public.account_state';
 
@@ -768,11 +769,13 @@ export async function readAccountSnapshotPage(connection, table, afterId = null)
   if (!Object.hasOwn(tables, table)) throw new Error('Unknown account snapshot table');
   const { cursorType, shape, key = 'id' } = tables[table];
   const { rows } = await connection.query(
-    `SELECT to_jsonb(source) AS row FROM (
+    // `snapshot_page.*` is the whole row. A bare `to_jsonb(source)` resolves to a column named `source`
+    // (revenue_recovery_intents has one) and returns that text instead of the row.
+    `SELECT to_jsonb(snapshot_page.*) AS row FROM (
       SELECT ${Object.keys(shape).join(', ')} FROM public.${table}
       WHERE ($1::${cursorType} IS NULL OR ${key} > $1)
       ORDER BY ${key} LIMIT ${pageSize}
-    ) source`,
+    ) snapshot_page`,
     [afterId]
   );
   return rows.map(({ row }) => row);
@@ -891,11 +894,24 @@ export async function applyFinanceBatch(db, batch, authority) {
   if (
     !Array.isArray(batch.changes) ||
     batch.changes.some(
-      change => !['credit_transactions', 'processing_credit_reservations'].includes(change.table)
+      change =>
+        !['credit_transactions', 'processing_credit_reservations', 'auto_top_up_attempts'].includes(
+          change.table
+        )
     )
   )
     throw new Error('Unexpected financial replication table');
   if (authority) {
+    // A stale or mismatched batch must be rejected before it touches the CreditAuthority. A checkpoint
+    // inside a chunked transaction reads "<previous>#<chunks applied>".
+    const base = (
+      await db
+        .prepare('SELECT position FROM migration_checkpoints WHERE source = ?')
+        .bind('public.credit_state')
+        .first('position')
+    )?.split('#')[0];
+    if (base !== batch.previousPosition && base !== batch.position)
+      throw new Error('Replication checkpoint mismatch for public.credit_state');
     // The DO references go in first: they are idempotent, and D1 advances the checkpoint that lets a
     // resumed import skip this page. A crash between the stores must leave the page replayable.
     const { shape } = tables.credit_transactions;
@@ -957,6 +973,18 @@ function applySnapshotBatch(db, source, batch) {
         source,
         previous
       );
+    if (table === 'subscriptions')
+      // The D1 subscription trigger fabricates a retention event (id without dashes) for every cancel or
+      // status change. PostgreSQL only records one for a measured cohort, and sends its own row (a UUID).
+      return [
+        upsert,
+        database
+          .prepare(
+            `DELETE FROM subscription_retention_events
+             WHERE subscription_id = ? AND id NOT LIKE '%-%' AND ${atCheckpoint}`
+          )
+          .bind(row.id, source, previous),
+      ];
     if (table !== 'subscription_retention_events' || row.event_key === undefined) return upsert;
     // The D1 subscription trigger may already hold its own copy of this event under the same
     // unique event_key. The PostgreSQL row is authoritative, so the copy goes first.

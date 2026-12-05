@@ -16,7 +16,8 @@ const withAuthority = (env, name) => {
 
 // Batch shape per source:
 //   checkpointed sources: { previousPosition, position, changes: [...], chunk?, chunks? }
-//   auth.snapshot: { rows: [<auth user with identities>, ...] } (1-64 rows, idempotent, no checkpoint)
+//   auth.snapshot: { rows: [<auth user with identities>, ...], refresh?: true } (1-64 rows, no checkpoint).
+//     Idempotent: a changed row fails the page. `refresh: true` (the post-fence rerun) overwrites instead.
 //   auth.refresh_tokens.snapshot: { rows: [{ id, token_hash, user_id, session_id }, ...] }
 //     (1-256 rows, idempotent; GET also returns the live token count for the parity check)
 //   async.jobs: { rows: [<job from readInFlightAsyncJobs>, ...] } (1-64 rows, idempotent). Each job's
@@ -61,10 +62,11 @@ const snapshots = {
     const { adoptAsyncJobs } = await import('../../scripts/cloudflare-exit/async-job-adoption.mjs');
     await adoptAsyncJobs(rows, (method, ...args) => stub[method](...args));
   },
-  'auth.snapshot': async (env, rows) =>
+  'auth.snapshot': async (env, rows, name, batch) =>
     (await import('../../scripts/cloudflare-exit/auth-snapshot.mjs')).importAuthSnapshotPage(
       env.APP_DB,
-      rows
+      rows,
+      { refresh: batch.refresh === true }
     ),
   'auth.refresh_tokens.snapshot': async (env, rows) =>
     (await import('../../scripts/cloudflare-exit/auth-snapshot.mjs')).importRefreshTokenPage(
@@ -85,22 +87,27 @@ export async function applyImport(
   batch,
   authorityName = env.CUTOVER_IMPORT_AUTHORITY_NAME ?? env.CREDIT_AUTHORITY_NAME
 ) {
-  if (snapshots[source]) {
-    await snapshots[source](env, batch.rows, authorityName);
+  if (Object.hasOwn(snapshots, source)) {
+    await snapshots[source](env, batch.rows, authorityName, batch);
     return 'applied';
   }
   return appliers[source](env, batch, authorityName);
 }
 
+// Every source takes at most one driver page: 64 changes or rows, 256 refresh tokens.
+const maxItems = source => (source === 'auth.refresh_tokens.snapshot' ? 256 : 64);
+
 function validBody(body) {
   const { source, batch } = body ?? {};
   if (!isObject(batch)) return false;
-  if (snapshots[source]) return Array.isArray(batch.rows);
+  if (Object.hasOwn(snapshots, source))
+    return Array.isArray(batch.rows) && batch.rows.length <= maxItems(source);
   return (
-    Boolean(appliers[source]) &&
+    Object.hasOwn(appliers, source) &&
     isText(batch.previousPosition) &&
     isText(batch.position) &&
-    Array.isArray(batch.changes)
+    Array.isArray(batch.changes) &&
+    batch.changes.length <= maxItems(source)
   );
 }
 
@@ -113,8 +120,9 @@ export async function handleCutoverImport(request, env) {
 
   if (request.method === 'GET') {
     const source = new URL(request.url).searchParams.get('source');
-    if (!appliers[source] && !snapshots[source]) return new Response(null, { status: 400 });
-    const position = appliers[source]
+    if (!Object.hasOwn(appliers, source) && !Object.hasOwn(snapshots, source))
+      return new Response(null, { status: 400 });
+    const position = Object.hasOwn(appliers, source)
       ? ((await env.APP_DB.prepare('SELECT position FROM migration_checkpoints WHERE source = ?')
           .bind(source)
           .first('position')) ?? null)

@@ -519,6 +519,17 @@ test('credit grants preserve source references, pool balances and durable projec
     );
     assert.equal(await applyFinanceBatch(sink, late, authority), 'applied');
     assert.equal(await applyFinanceBatch(sink, late, authority), 'replayed');
+    // A batch from the wrong position is rejected before it reaches the CreditAuthority.
+    let touched = false;
+    await assert.rejects(
+      applyFinanceBatch(
+        sink,
+        { ...late, previousPosition: '0/5', position: '0/9' },
+        new Proxy(authority, { get: (target, key) => ((touched = true), target[key]) })
+      ),
+      /checkpoint mismatch/
+    );
+    assert.equal(touched, false);
     assert.equal(await call('addPurchasedCredits', id, 9, latePurchase.reference_id), 64);
     const invoiceRetry = await call(
       'applySubscriptionInvoice',

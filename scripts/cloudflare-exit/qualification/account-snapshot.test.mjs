@@ -1326,6 +1326,24 @@ test('replaying a subscription cancellation keeps the PostgreSQL retention event
       (await db.prepare('SELECT id, reason FROM subscription_retention_events').all()).results,
       [{ id: event.id, reason: event.reason }]
     );
+    // PostgreSQL records no event for an unmeasured subscription, so the D1 trigger copy must not stay.
+    const unmeasured = { ...subscription, id: 'sub_unmeasured' };
+    await importAccountSnapshotPage(db, 'subscriptions', [unmeasured]);
+    await applyAccountBatch(db, {
+      previousPosition: '0/1',
+      position: '0/2',
+      changes: [
+        {
+          table: 'subscriptions',
+          kind: 'upsert',
+          row: { ...unmeasured, cancel_at_period_end: true },
+        },
+      ],
+    });
+    assert.deepEqual(
+      (await db.prepare('SELECT id FROM subscription_retention_events').all()).results,
+      [{ id: event.id }]
+    );
   } finally {
     await runtime.dispose();
   }

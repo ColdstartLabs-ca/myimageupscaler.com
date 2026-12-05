@@ -50,7 +50,7 @@ export function applyIdentityBlockBatch(db, batch) {
       )
         throw new Error('Invalid identity block');
 
-      return database
+      const block = database
         .prepare(
           `INSERT INTO legacy_identity_blocks (user_id, banned_until, deleted)
        SELECT ?, ?, ? WHERE ${atCheckpoint}
@@ -71,6 +71,16 @@ export function applyIdentityBlockBatch(db, batch) {
           Number(deleted),
           userId
         );
+      // A hard delete removes the native user too (account, session and activity cascade). Otherwise a
+      // deleted user stays in D1 and holds its email against a re-signup.
+      return deleted
+        ? [
+            block,
+            database
+              .prepare(`DELETE FROM "user" WHERE id = ? AND ${atCheckpoint}`)
+              .bind(userId, source, previous),
+          ]
+        : [block];
     }
   );
 }

@@ -27,7 +27,7 @@ async function migrate(db, file) {
     new URL('../../../d1/migrations/' + file + '.sql', import.meta.url),
     'utf8'
   );
-  const statements = /^(0014|0032)/.test(file) ? sql.trim().split('\n\n') : sql.split(';');
+  const statements = /^(0014|0017|0032)/.test(file) ? sql.trim().split('\n\n') : sql.split(';');
   await db.batch(
     statements
       .map(value => value.trim())
@@ -69,6 +69,7 @@ async function runtime({ configured = true, asyncJobs = false } = {}) {
     '0012_native_auth',
     '0032_gallery_auth_activity',
     '0016_account_replication_checkpoint',
+    '0017_legacy_identity_blocks',
     '0050_credit_replication_checkpoint',
     '0051_legacy_balance_checkpoint',
     '0057_legacy_refresh_tokens',
@@ -78,7 +79,7 @@ async function runtime({ configured = true, asyncJobs = false } = {}) {
   await db.batch(
     ['auth.sessions.revocations', 'auth.users.blocks'].map(source =>
       db
-        .prepare("INSERT INTO migration_checkpoints (source, position) VALUES (?, '0/0')")
+        .prepare("INSERT OR IGNORE INTO migration_checkpoints (source, position) VALUES (?, '0/0')")
         .bind(source)
     )
   );
@@ -236,6 +237,171 @@ test('auth.snapshot imports users once and replays safely', async () => {
         position: null,
       }
     );
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('auth.snapshot refresh overwrites a user that changed after the first snapshot', async () => {
+  const { mf, db, send } = await runtime();
+  try {
+    const now = '2026-12-04T02:45:32.000Z';
+    const later = '2026-12-04T09:00:00.000Z';
+    const hashOne = '$2a$10$' + 'a'.repeat(53);
+    const hashTwo = '$2a$10$' + 'b'.repeat(53);
+    const id = randomUUID();
+    const user = (email, password, updated_at) => ({
+      id,
+      email,
+      email_confirmed_at: now,
+      encrypted_password: password,
+      banned_until: null,
+      deleted_at: null,
+      created_at: now,
+      updated_at,
+      name: 'Changed',
+      identities: [],
+    });
+    const post = (rows, refresh) =>
+      send('POST', { source: 'auth.snapshot', batch: { rows, ...(refresh && { refresh }) } });
+    const first = await post([user('a@example.test', hashOne, now)]);
+    assert.equal(first.status, 200, await first.text());
+    const changed = [user('b@example.test', hashTwo, later)];
+    assert.equal((await post(changed)).status, 409, 'a plain rerun rejects the changed user');
+    assert.equal((await post(changed, true)).status, 200);
+    assert.equal((await post(changed, true)).status, 200, 'refresh replays');
+    assert.equal(await db.prepare('SELECT email FROM "user"').first('email'), 'b@example.test');
+    assert.equal(
+      await db
+        .prepare("SELECT password FROM account WHERE providerId = 'credential'")
+        .first('password'),
+      hashTwo
+    );
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('auth.snapshot refresh drops a stale user that holds the email or identity of a re-created one', async () => {
+  const { mf, db, send } = await runtime();
+  try {
+    const now = '2026-12-04T02:45:32.000Z';
+    const user = (id, identities = []) => ({
+      id,
+      email: 'same@example.test',
+      email_confirmed_at: now,
+      encrypted_password: null,
+      banned_until: null,
+      deleted_at: null,
+      created_at: now,
+      updated_at: now,
+      name: 'Same',
+      identities,
+    });
+    const google = id => ({
+      id,
+      provider: 'google',
+      provider_id: 'google-subject-1',
+      created_at: now,
+      updated_at: now,
+    });
+    const [oldId, newId] = [randomUUID(), randomUUID()];
+    const post = (rows, refresh) =>
+      send('POST', { source: 'auth.snapshot', batch: { rows, ...(refresh && { refresh }) } });
+    assert.equal((await post([user(oldId, [google(randomUUID())])])).status, 200);
+    // The old user was deleted and the person signed up again: new id, same email, same Google subject.
+    const again = [user(newId, [google(randomUUID())])];
+    assert.equal((await post(again)).status, 409, 'a plain rerun collides');
+    assert.equal((await post(again, true)).status, 200);
+    assert.deepEqual((await db.prepare('SELECT id FROM "user"').all()).results, [{ id: newId }]);
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM account').first('n'), 1);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('a hard delete in auth.users.blocks removes the native user and frees its email', async () => {
+  const { mf, db, send } = await runtime();
+  try {
+    const now = '2026-12-04T02:45:32.000Z';
+    const id = randomUUID();
+    await send('POST', {
+      source: 'auth.snapshot',
+      batch: {
+        rows: [
+          {
+            id,
+            email: 'gone@example.test',
+            email_confirmed_at: now,
+            encrypted_password: null,
+            banned_until: null,
+            deleted_at: null,
+            created_at: now,
+            updated_at: now,
+            name: 'Gone',
+            identities: [],
+          },
+        ],
+      },
+    });
+    const response = await send('POST', {
+      source: 'auth.users.blocks',
+      batch: {
+        previousPosition: '0/0',
+        position: '0/10',
+        changes: [{ userId: id, bannedUntil: null, deleted: true }],
+        chunk: 0,
+        chunks: 1,
+      },
+    });
+    assert.equal(response.status, 200, await response.text());
+    assert.equal(await db.prepare('SELECT count(*) AS n FROM "user"').first('n'), 0);
+    assert.equal(
+      await db.prepare('SELECT deleted FROM legacy_identity_blocks').first('deleted'),
+      1
+    );
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('the import endpoint caps every batch and resolves sources by own property only', async () => {
+  const { mf, send } = await runtime();
+  try {
+    const changes = size => Array.from({ length: size }, () => ({}));
+    const checkpointed = [
+      'public.account_state',
+      'public.credit_state',
+      'public.webhook_events',
+      'auth.sessions.revocations',
+      'auth.refresh_tokens',
+      'auth.users.blocks',
+    ];
+    for (const source of checkpointed)
+      assert.equal(
+        (
+          await send('POST', {
+            source,
+            batch: { previousPosition: '0/0', position: '0/1', changes: changes(65) },
+          })
+        ).status,
+        400,
+        source
+      );
+    for (const [source, size] of [
+      ['auth.snapshot', 65],
+      ['async.jobs', 65],
+      ['auth.refresh_tokens.snapshot', 257],
+    ])
+      assert.equal(
+        (await send('POST', { source, batch: { rows: changes(size) } })).status,
+        400,
+        source
+      );
+    for (const source of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      assert.equal((await send('POST', { source, batch: { rows: [] } })).status, 400, source);
+      assert.equal((await send('GET', undefined, undefined, '?source=' + source)).status, 400);
+    }
   } finally {
     await mf.dispose();
   }

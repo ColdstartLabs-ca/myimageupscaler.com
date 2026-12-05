@@ -79,6 +79,15 @@ export async function readAuthSnapshotPage(connection, afterId = null) {
   return rows.map(row => row.source_user);
 }
 
+// A refresh pass trusts the source. A destination row that holds the same email or provider identity under
+// another id belongs to a user that was deleted and re-created, so it goes before the upsert.
+const dropStaleUser = `DELETE FROM "user" WHERE email = ? AND id != ?`;
+const dropStaleAccount = `DELETE FROM account WHERE providerId = ? AND accountId = ? AND id != ?`;
+const refreshUser = `
+  INSERT INTO "user" (id, email, name, emailVerified, createdAt, updatedAt)
+  VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET email = excluded.email, name = excluded.name,
+    emailVerified = excluded.emailVerified, createdAt = excluded.createdAt, updatedAt = excluded.updatedAt`;
 const insertUser = `
   INSERT INTO "user" (id, email, name, emailVerified, createdAt, updatedAt)
   VALUES (?, ?, ?, ?, ?, ?)
@@ -87,6 +96,12 @@ const insertUser = `
       AND "user".emailVerified = excluded.emailVerified
       AND "user".createdAt = excluded.createdAt AND "user".updatedAt = excluded.updatedAt
     THEN "user".email ELSE NULL END`;
+const refreshAccount = `
+  INSERT INTO account (id, userId, accountId, providerId, password, createdAt, updatedAt)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET userId = excluded.userId, accountId = excluded.accountId,
+    providerId = excluded.providerId, password = excluded.password, createdAt = excluded.createdAt,
+    updatedAt = excluded.updatedAt`;
 const insertAccount = `
   INSERT INTO account (id, userId, accountId, providerId, password, createdAt, updatedAt)
   VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -96,7 +111,9 @@ const insertAccount = `
       AND account.createdAt = excluded.createdAt AND account.updatedAt = excluded.updatedAt
     THEN account.accountId ELSE NULL END`;
 
-export async function importAuthSnapshotPage(db, rows) {
+// `refresh` is the post-fence rerun: PostgreSQL is still authoritative, so rows that changed since the
+// first snapshot overwrite the destination instead of failing the page.
+export async function importAuthSnapshotPage(db, rows, { refresh = false } = {}) {
   const parsed = page.safeParse(rows);
   if (!parsed.success) throw new Error('Invalid source auth snapshot page');
 
@@ -105,9 +122,10 @@ export async function importAuthSnapshotPage(db, rows) {
   for (const row of parsed.data) {
     if (seen.has(row.id)) throw new Error('Repeated source user in auth snapshot page');
     seen.add(row.id);
+    if (refresh) statements.push(db.prepare(dropStaleUser).bind(row.email, row.id));
     statements.push(
       db
-        .prepare(insertUser)
+        .prepare(refresh ? refreshUser : insertUser)
         .bind(
           row.id,
           row.email,
@@ -129,9 +147,13 @@ export async function importAuthSnapshotPage(db, rows) {
           throw new Error('Invalid source email identity');
         emailIdentity = source;
       } else if (source.provider === 'google' || source.provider === 'facebook') {
+        if (refresh)
+          statements.push(
+            db.prepare(dropStaleAccount).bind(source.provider, source.provider_id, source.id)
+          );
         statements.push(
           db
-            .prepare(insertAccount)
+            .prepare(refresh ? refreshAccount : insertAccount)
             .bind(
               source.id,
               row.id,
@@ -149,7 +171,7 @@ export async function importAuthSnapshotPage(db, rows) {
     if (row.encrypted_password || emailIdentity) {
       statements.push(
         db
-          .prepare(insertAccount)
+          .prepare(refresh ? refreshAccount : insertAccount)
           .bind(
             emailIdentity?.id ?? row.id,
             row.id,
@@ -175,7 +197,8 @@ const refreshTokenRow = z.object({
   user_id: uuid,
   session_id: uuid,
 });
-const livenessPredicate = `r.revoked = false AND (s.not_after IS NULL OR s.not_after > now())`;
+const liveSession = `(s.not_after IS NULL OR s.not_after > now())`;
+const livenessPredicate = `r.revoked = false AND ${liveSession}`;
 
 export async function hashRefreshToken(token) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
@@ -200,10 +223,13 @@ export async function readRefreshTokenSnapshotPage(connection, afterId = 0, size
   );
 }
 
-export async function countSourceRefreshTokens(connection) {
+// `includeExpired` ignores `not_after`. A session can expire between two runs of a resumed snapshot,
+// so the count with expired sessions is the upper bound a rerun can leave in the destination.
+export async function countSourceRefreshTokens(connection, { includeExpired = false } = {}) {
   const { rows } = await connection.query(
     `SELECT count(*)::int AS n FROM auth.refresh_tokens r
-     JOIN auth.sessions s ON s.id = r.session_id WHERE ${livenessPredicate}`
+     JOIN auth.sessions s ON s.id = r.session_id
+     WHERE ${includeExpired ? 'r.revoked = false' : livenessPredicate}`
   );
   return rows[0].n;
 }

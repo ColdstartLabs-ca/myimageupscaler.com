@@ -189,12 +189,14 @@ The slot holds WAL on Supabase until the drain advances it. Do not leave it idle
 
 ### 9. Pre-window reconcile (G3)
 
+All tables replicate before the window: the snapshot loads every account, finance, email, blog and experiment table through the WAL source `public.account_state` (36 tables) and `public.credit_state` (credit_transactions, processing_credit_reservations, auto_top_up_attempts). The window only drains the tail.
+
 ```bash
 h drain --consistent-point <consistentPoint>
 h reconcile          # exit 0 and "mismatches": 0; run it twice in a row
 ```
 
-Exit code 1 means a mismatch or pending transaction, exit 2 means the report could not be read. Fix before the window.
+Exit code 1 means a mismatch or pending transaction, exit 2 means the report could not be read. Fix before the window. `reconcile` compares row counts per table plus the credit balance digest.
 
 ### 10. Fence (inside the window)
 
@@ -206,31 +208,33 @@ until [ "$(op '{"step":"status"}' | jq .unsettled)" = 0 ]; do sleep 2; done   # 
 
 Writes now answer 503. Do not run `recover-forward` while `unsettled > 0`: it settles open leases as committed.
 
-### 11. Final drain, adopt async jobs, reconcile, load the version (G4)
+### 11. Final handoff, load the version (G4)
 
-Take the fence LSN after `unsettled == 0`. No Supabase write can commit after the fence, apart from the Stripe-held and legacy paths the control already blocks.
-
-```bash
-FENCE_LSN=$(node -e 'const pg=require("pg");(async()=>{const c=new pg.Client({connectionString:process.env.MIU_PG_URL});await c.connect();console.log((await c.query("select pg_current_wal_lsn() as l")).rows[0].l);await c.end()})()')
-h drain --consistent-point <consistentPoint> --until-lsn $FENCE_LSN
-h reconcile --until-lsn $FENCE_LSN         # exit 0, mismatches 0, no pending transactions
-```
-
-Adopt every non-terminal async upscale into the CreditAuthority. The driver subcommand posts source `async.jobs` to `/__operator/import`. Run it after the final drain and before deploying the cutover version:
+One command runs the whole final handoff and stops at the first failing step. R2 HEAD needs `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `CLOUDFLARE_ACCOUNT_ID` in the environment (use `--skip-r2` only with João's say-so).
 
 ```bash
-h adopt-jobs
+h final --consistent-point <consistentPoint>
 ```
 
-Adoption is idempotent (a rerun reports zero new jobs). It must show zero non-terminal jobs left without a CreditAuthority owner before the next command.
+Steps, in this order:
 
-Free a stranded sync reservation first if it throws "Refund stranded sync reservations first".
+1. `authSnapshot`: reposts `auth.snapshot` with `refresh`. New signups, changed passwords and emails, and linked identities reach D1. A user that was deleted and re-created with the same email or identity replaces its stale row.
+2. The fence LSN is read after step 1. The drain therefore covers every auth change the refresh missed.
+3. `drain` to that LSN. A hard delete (`auth.users.blocks`) also removes the native `user` row.
+4. `adoptJobs`: every non-terminal async upscale moves into the CreditAuthority. Free a stranded sync reservation first if it throws "Refund stranded sync reservations first".
+5. `reconcile`: exit 0 needs 0 mismatches, 0 pending transactions and 0 unfinished chunks.
+6. `verifyPaying`: every paying account (profile, subscriptions, saved images, credit ledger, balances) matches, and every saved R2 object answers HEAD.
 
-Then deploy the Cloudflare version. Writes stay paused because the version's authority differs from the control state:
+The output is `{failedStep, error, steps}` on failure (exit 1; 3 for a checkpoint conflict: stop, never skip). Keep the output file: it is the `PROOF` for step 12 and holds the fence LSN (`fenceLsn`).
+
+Deploy the Cloudflare version. Writes stay paused because the version's authority differs from the control state:
 
 ```bash
 npx wrangler versions deploy "$CF_VERSION@100" --yes --message "Cutover: Cloudflare write authority"
+h final --consistent-point <consistentPoint>     # catch-up pass; the window since the first run is short, so it moves only a small tail
 ```
+
+Residual risk of the few fenced minutes: Supabase Auth is not behind the control. A browser can refresh its Supabase token or a person can sign up directly against `supabase.co` after the last `final` and before `recover-forward`. Such a token is not carried over: that session signs in again, and a new signup repeats on Cloudflare. Keep that window under a minute: run `recover-forward` right after the second `final` is clean.
 
 ### 12. Promote and validate (G5)
 
@@ -238,7 +242,7 @@ npx wrangler versions deploy "$CF_VERSION@100" --yes --message "Cutover: Cloudfl
 
 ```bash
 E=1                                                                       # epoch printed in step 10
-PROOF="Reconciled 0 mismatches at fence LSN <LSN>, report <file>"        # at most 200 characters
+PROOF="Reconciled 0 mismatches at fence LSN <fenceLsn from h final>, report <file>"        # at most 200 characters
 op "{\"step\":\"recover-forward\",\"epoch\":$E,\"proof\":\"$PROOF\"}" | jq '{authority, epoch, fenced}'   # cloudflare, E+1, false
 curl -s -X POST $ORIGIN/api/cron/recover-webhooks -H "x-cron-secret: $(gcloud secrets versions access latest --secret=myimageupscaler-api-prod --project=myimageupscaler-auth --account=myimageupscaler@myimageupscaler-auth.iam.gserviceaccount.com | sed -n 's/^CRON_SECRET=//p' | tr -d '"')" | jq .   # replays inbox events held while fenced
 ```

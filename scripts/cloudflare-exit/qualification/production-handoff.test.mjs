@@ -11,6 +11,7 @@ import {
   headObjects,
   payerTables,
   r2Heads,
+  refreshParityProblem,
   wranglerD1,
 } from '../production-handoff.mjs';
 
@@ -209,4 +210,12 @@ test('r2Heads signs a HEAD for the private bucket saved/ prefix and needs creden
     heads.urlFor('u1/a b.png'),
     'https://acct.r2.cloudflarestorage.com/miu-private/saved/u1/a%20b.png'
   );
+});
+
+test('refresh token parity survives a session that expired between two snapshot runs', () => {
+  assert.equal(refreshParityProblem({ total: 10, upper: 10, live: 10 }), null);
+  // Run 1 imported 10 tokens, one session expired, run 2 sees 9 live and 10 unrevoked.
+  assert.equal(refreshParityProblem({ total: 9, upper: 10, live: 10 }), null);
+  assert.match(refreshParityProblem({ total: 10, upper: 10, live: 9 }), /parity failed/);
+  assert.match(refreshParityProblem({ total: 9, upper: 10, live: 11 }), /parity failed/);
 });
