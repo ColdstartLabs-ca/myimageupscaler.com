@@ -15,6 +15,7 @@ async function setupApiMocks(page: import('@playwright/test').Page) {
       contentType: 'application/json',
       body: JSON.stringify({
         userId: 'test-user-id',
+        email: 'test@example.com',
         profile: {
           id: 'test-user-id',
           email: 'test@example.com',

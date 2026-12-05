@@ -115,12 +115,14 @@ test.describe('SEO Metadata', () => {
   test('should have correct hreflang on homepage', async ({ page }) => {
     await page.goto('/');
 
-    // Wait for at least one alternate link to be attached before collecting all
-    const firstAlternate = page.locator('head link[rel="alternate"]').first();
+    // Next.js streams page metadata once the shell is ready, so in dev the links can land in the
+    // body for a moment. The D1-only blog read resolves instantly, which exposes that.
+    const alternateLinks = 'link[rel="alternate"][hreflang]';
+    const firstAlternate = page.locator(alternateLinks).first();
     await firstAlternate.waitFor({ state: 'attached', timeout: 5000 });
 
-    // Get all alternate links from head and check them
-    const alternates = await page.locator('head link[rel="alternate"]').all();
+    // Get all alternate links and check them
+    const alternates = await page.locator(alternateLinks).all();
 
     // Should have at least 3 alternates (en, es, x-default)
     expect(alternates.length).toBeGreaterThanOrEqual(3);

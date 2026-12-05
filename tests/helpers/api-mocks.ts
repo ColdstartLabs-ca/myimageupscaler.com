@@ -73,7 +73,7 @@ export async function mockCurrentUser(
   const profile = normalizeProfile(userData, userId, email, tier);
 
   await page.route('**/api/me', async route => {
-    await route.fulfill({ json: { userId, profile, subscription } });
+    await route.fulfill({ json: { userId, email, profile, subscription } });
   });
 }
 
