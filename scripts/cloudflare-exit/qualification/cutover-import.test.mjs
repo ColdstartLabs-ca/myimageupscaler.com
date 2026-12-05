@@ -43,7 +43,7 @@ async function runtime({ configured = true } = {}) {
     compatibilityDate: '2024-12-30',
     compatibilityFlags: ['nodejs_compat'],
     bindings: configured
-      ? { CUTOVER_OPERATOR_TOKEN: token, CREDIT_AUTHORITY_NAME: 'production-test' }
+      ? { CUTOVER_OPERATOR_TOKEN: token, CUTOVER_IMPORT_AUTHORITY_NAME: 'production-test' }
       : {},
     d1Databases: ['APP_DB'],
     durableObjects: { CREDIT_AUTHORITY: { className: 'CreditAuthority', useSQLite: true } },

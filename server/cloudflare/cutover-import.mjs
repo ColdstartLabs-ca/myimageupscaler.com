@@ -69,8 +69,14 @@ const isText = value => typeof value === 'string' && value.length > 0;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // Shared by the preview Worker so both surfaces run the same appliers. `authorityName` defaults to
-// the name the application resolves its CreditAuthority with.
-export async function applyImport(env, source, batch, authorityName = env.CREDIT_AUTHORITY_NAME) {
+// CUTOVER_IMPORT_AUTHORITY_NAME (set before promotion, while CREDIT_AUTHORITY_NAME must stay unset),
+// then to the name the application resolves its CreditAuthority with.
+export async function applyImport(
+  env,
+  source,
+  batch,
+  authorityName = env.CUTOVER_IMPORT_AUTHORITY_NAME ?? env.CREDIT_AUTHORITY_NAME
+) {
   if (snapshots[source]) {
     await snapshots[source](env, batch.rows);
     return 'applied';
