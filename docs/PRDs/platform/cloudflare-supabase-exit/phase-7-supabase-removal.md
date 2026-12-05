@@ -41,3 +41,31 @@ The app builds, tests and deploys with zero Supabase code, packages, credentials
 
 - The cutover control, write leases and `CUTOVER_INBOX`, unless they reference Supabase. Record them as a follow-up.
 - Deleting the Supabase project.
+
+## Result (2026-12-05)
+
+Commits: `59fbd64b` (runtime code, all 42 flags, tests) and `5cf2a1de` (config, deploy gates, packages, scripts, `supabase/` moved to `docs/archive/supabase/`).
+
+- Removed packages: `@supabase/ssr`, `@supabase/supabase-js`, `pg`, `@types/pg` (lockfile updated, `yarn install` run).
+- `configuredApplicationDatabase()` and `configuredCreditAuthority()` take no flag and throw when the binding is missing. Native Better Auth is the only session. Pre-cutover Supabase sessions sign in again.
+- Deleted: `server/supabase/*`, `shared/repositories/*`, `shared/utils/supabase/*`, legacy session exchange and `/api/auth/bridge`, `/api/migrate-blog`, the synchronous non-Replicate `/api/upscale` tail (all 15 registry models are Replicate), Postgres-source cutover tooling, the preview Worker tooling, the Postgres release harness, Supabase operator scripts and skills.
+- Deploy pipeline: Supabase backup gate, release gate and Postgres migration step removed. `deploy.sh` applies D1 migrations only.
+
+Evidence (local, Node 22):
+
+| Check                                                                                                           | Result                                                                                           |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `npx vitest run` (full)                                                                                         | 546 files, 6788 tests passed, 5 skipped                                                          |
+| `yarn verify` (tsc, lint, i18n, schema, indexation gate, cache config)                                          | exit 0                                                                                           |
+| `npx opennextjs-cloudflare build`                                                                               | succeeds; no `supabase` string in `.open-next` except the build-env hostname                     |
+| `grep -rli supabase app client server shared lib middleware.ts next.config.js workers worker.mjs wrangler.json` | only `supabase_user_id` Stripe metadata key and the cutover-control `'supabase'` authority value |
+
+Not done or open:
+
+- Preview-trace check (zero `*.supabase.co` requests in a deployed preview): replaced by the static bundle check above, because the preview tooling was removed. Run it again on the first production traffic.
+- Production deploy waits for João's go. Full pre-push hook runs on push.
+- Follow-up: cutover control, write leases and `CUTOVER_INBOX` still carry the `'supabase'` authority string (out of scope; remove with the control itself).
+- Follow-up: `supabase_user_id` Stripe metadata key stays until a data plan renames it on existing Stripe customers.
+- Follow-up: blog images that still point at `supabase.co` URLs now load untransformed; move them to R2 before the Supabase project is deleted.
+- Follow-up: add a D1 export gate to `deploy.sh` (the Supabase backup gate is gone).
+- Follow-up: `docs/technical/**` architecture pages still describe Supabase; Playwright e2e specs were not run in this lane.
