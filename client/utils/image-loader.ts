@@ -1,10 +1,10 @@
 /* eslint-disable import/no-default-export -- Next.js custom image loaders require a default export. */
 import type { ImageLoaderProps } from 'next/image';
+import { clientEnv } from '@shared/config/env';
 
 const SITE_ORIGIN = 'https://myimageupscaler.com';
 const SITE_HOSTNAMES = new Set(['myimageupscaler.com', 'www.myimageupscaler.com']);
 const R2_PUBLIC_HOSTNAME = 'assets.myimageupscaler.com';
-const SUPABASE_PUBLIC_OBJECT_PREFIX = '/storage/v1/object/public/';
 
 function isUnsplashHost(hostname: string): boolean {
   return hostname === 'images.unsplash.com' || hostname.endsWith('.unsplash.com');
@@ -14,10 +14,12 @@ function isR2PublicAsset(hostname: string): boolean {
   return hostname === R2_PUBLIC_HOSTNAME;
 }
 
-function isSupabasePublicObject(url: URL): boolean {
-  return (
-    url.hostname.endsWith('.supabase.co') && url.pathname.startsWith(SUPABASE_PUBLIC_OBJECT_PREFIX)
-  );
+function hasImageResizing(): boolean {
+  try {
+    return !new URL(clientEnv.BASE_URL).hostname.endsWith('.workers.dev');
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -39,6 +41,8 @@ export function getCdnImageUrl(src: string, width: number, quality = 75): string
   if (!isRelativePath && !isSameOrigin) {
     return src;
   }
+
+  if (!hasImageResizing()) return url.pathname + url.search;
 
   return `/cdn-cgi/image/width=${width},quality=${quality},format=auto${url.pathname}${url.search}`;
 }
@@ -66,23 +70,10 @@ export default function imageLoader({ src, width, quality }: ImageLoaderProps): 
     return url.toString();
   }
 
-  if (isSupabasePublicObject(url)) {
-    url.pathname = url.pathname.replace(
-      SUPABASE_PUBLIC_OBJECT_PREFIX,
-      '/storage/v1/render/image/public/'
-    );
-    url.searchParams.delete('width');
-    url.searchParams.delete('quality');
-    url.searchParams.delete('format');
-    url.searchParams.set('width', String(width));
-    url.searchParams.set('quality', String(requestedQuality));
-    url.searchParams.set('format', 'avif');
-    return url.toString();
-  }
-
   // R2 blog images are public and on a same-zone custom domain, so the site's
   // Cloudflare image resizing can transform them from the absolute source.
   if (isR2PublicAsset(url.hostname)) {
+    if (!hasImageResizing()) return src;
     return `/cdn-cgi/image/width=${width},quality=${requestedQuality},format=auto/${url.toString()}`;
   }
 

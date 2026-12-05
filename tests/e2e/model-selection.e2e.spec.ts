@@ -1,5 +1,4 @@
 import { test, expect } from '../test-fixtures';
-import { TestContext } from '../helpers';
 import { UpscalerPage } from '../pages/UpscalerPage';
 
 /**
@@ -8,13 +7,15 @@ import { UpscalerPage } from '../pages/UpscalerPage';
  * NOTE: Auth is handled by test-fixtures, no need to mock auth endpoints
  */
 async function setupApiMocks(page: import('@playwright/test').Page) {
-  // Mock the get_user_data RPC endpoint with credits
-  await page.route('**/rest/v1/rpc/get_user_data', async route => {
-    console.log('🔐 API MOCK: get_user_data RPC called');
+  // Mock the current account endpoint with credits
+  await page.route('**/api/me', async route => {
+    console.log('🔐 API MOCK: /api/me called');
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        userId: 'test-user-id',
+        email: 'test@example.com',
         profile: {
           id: 'test-user-id',
           email: 'test@example.com',
@@ -31,16 +32,7 @@ async function setupApiMocks(page: import('@playwright/test').Page) {
 }
 
 test.describe('E2E: Model Selection UI', () => {
-  let ctx: TestContext;
   let upscalerPage: UpscalerPage;
-
-  test.beforeAll(async () => {
-    ctx = new TestContext();
-  });
-
-  test.afterAll(async () => {
-    await ctx.cleanup();
-  });
 
   test.beforeEach(async ({ page }) => {
     upscalerPage = new UpscalerPage(page);

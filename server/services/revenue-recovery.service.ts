@@ -1,5 +1,13 @@
+import {
+  captureRecoveryIntent,
+  convertRecoveryIntents,
+  expireD1RecoveryIntents,
+  readActiveD1RecoveryIntents,
+  type IRecoveryIntentCapture,
+} from '@server/cloudflare/revenue-recovery-intents';
 import { serverEnv } from '@shared/config/env';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { readEmailPreferences } from '@server/cloudflare/email-preferences';
 import { getEmailLifecycleService } from '@server/services/email-lifecycle.service';
 import {
   getAmplitudeCohortService,
@@ -138,7 +146,7 @@ export class RevenueRecoveryService {
 
     const verifiedAt = new Date();
 
-    await this.upsertRecoveryIntent({
+    return this.upsertRecoveryIntent({
       userId: input.userId,
       audienceKey,
       source: 'first_party_event',
@@ -180,8 +188,6 @@ export class RevenueRecoveryService {
         ]),
       },
     });
-
-    return true;
   }
 
   async persistCheckoutIntentContext(input: IPersistCheckoutIntentContextInput): Promise<boolean> {
@@ -189,7 +195,7 @@ export class RevenueRecoveryService {
     if (!verifiedUser || !(await this.hasMarketingConsent(input.userId))) return false;
 
     const verifiedAt = new Date();
-    await this.upsertRecoveryIntent({
+    return this.upsertRecoveryIntent({
       userId: input.userId,
       audienceKey: 'checkout_abandoner',
       source: 'checkout_session',
@@ -204,42 +210,20 @@ export class RevenueRecoveryService {
       expiresAt: this.getRecoveryIntentExpiry(verifiedAt),
       context: {},
     });
-
-    return true;
   }
 
   async markUserConverted(input: IMarkRecoveryConvertedInput): Promise<number> {
-    const now = new Date().toISOString();
-    let query = supabaseAdmin
-      .from('revenue_recovery_intents')
-      .update({
-        status: 'converted',
-        converted_at: now,
-        last_seen_at: now,
-        context: {
-          conversion: {
-            purchase_type: input.purchaseType,
-            stripe_checkout_session_id: input.stripeCheckoutSessionId,
-            amount_cents: input.amountCents,
-            plan_key: input.planKey,
-            pack_key: input.packKey,
-          },
-        },
-      })
-      .eq('user_id', input.userId)
-      .in('status', ['active', 'queued'])
-      .select('id');
-
-    const { data, error } = await query;
-    if (error) throw new Error(`Failed to mark recovery intent converted: ${error.message}`);
-
-    await this.lifecycleService.cancelPendingForUser(
-      input.userId,
-      'purchased_after_recovery_intent',
-      Object.values(AUDIENCE_CAMPAIGN_MAP)
-    );
-
-    return (data || []).length;
+    const now = new Date();
+    const conversion = {
+      purchase_type: input.purchaseType,
+      stripe_checkout_session_id: input.stripeCheckoutSessionId,
+      amount_cents: input.amountCents,
+      plan_key: input.planKey,
+      pack_key: input.packKey,
+    };
+    const campaignKeys = Object.values(AUDIENCE_CAMPAIGN_MAP);
+    const database = configuredApplicationDatabase();
+    return convertRecoveryIntents(database, input.userId, conversion, campaignKeys, now);
   }
 
   async queueEligibleRecoveryEmails(options?: {
@@ -318,6 +302,7 @@ export class RevenueRecoveryService {
         campaignKey: AUDIENCE_CAMPAIGN_MAP[intent.audienceKey],
         userId: intent.userId,
         recipientEmail: authUser.email,
+        recoveryAudience: intent.audienceKey,
         scheduledFor: new Date(),
         templateData: this.getTemplateData(intent),
         metadata: {
@@ -331,7 +316,6 @@ export class RevenueRecoveryService {
       if (queueResult.queued) {
         result.queued++;
         audienceCounts.queued++;
-        await this.markIntentQueued(intent.userId, intent.audienceKey);
       }
       if (queueResult.suppressionRecorded === true) result.suppressionsRecorded++;
       if (queueResult.suppressionRecorded === false) result.suppressionsReused++;
@@ -394,6 +378,10 @@ export class RevenueRecoveryService {
       }
 
       if (dryRun) continue;
+      if (await this.hasPendingQueue(user.userId, input.audienceKey)) {
+        result.duplicatePending++;
+        continue;
+      }
 
       const upserted = await this.upsertImportedCohortIntent({
         userId: user.userId,
@@ -402,16 +390,13 @@ export class RevenueRecoveryService {
         member,
       });
       if (upserted) result.upsertedIntents++;
-
-      if (await this.hasPendingQueue(user.userId, input.audienceKey)) {
-        result.duplicatePending++;
-        continue;
-      }
+      if (!upserted) continue;
 
       const queueResult = await this.lifecycleService.queueLifecycleEmail({
         campaignKey: AUDIENCE_CAMPAIGN_MAP[input.audienceKey],
         userId: user.userId,
         recipientEmail: user.email,
+        recoveryAudience: input.audienceKey,
         scheduledFor: new Date(),
         templateData: this.getTemplateData({ audienceKey: input.audienceKey }),
         metadata: {
@@ -423,7 +408,6 @@ export class RevenueRecoveryService {
       });
       if (queueResult.queued) {
         result.queuedEmails++;
-        await this.markIntentQueued(user.userId, input.audienceKey);
       } else if (queueResult.reason === 'suppressed_frequency_cap') {
         result.duplicatePending++;
       }
@@ -435,16 +419,9 @@ export class RevenueRecoveryService {
   private async resolveMember(
     member: IAmplitudeCohortMember
   ): Promise<IResolvedRecoveryUser | null> {
-    if (member.userId) {
-      const { data: profile } = await supabaseAdmin
-        .from('profiles')
-        .select('id')
-        .eq('id', member.userId)
-        .maybeSingle();
-      if (profile?.id) {
-        const authUser = await this.getVerifiedAuthUserById(String(profile.id));
-        return authUser ?? { userId: String(profile.id), email: null };
-      }
+    if (member.userId && (await this.profileExists(member.userId))) {
+      const authUser = await this.getVerifiedAuthUserById(member.userId);
+      return authUser ?? { userId: member.userId, email: null };
     }
 
     if (!member.email) return null;
@@ -452,70 +429,69 @@ export class RevenueRecoveryService {
   }
 
   private async getVerifiedAuthUserById(userId: string): Promise<IResolvedRecoveryUser | null> {
-    const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId);
-    if (error || !data.user?.email || !this.isEmailVerified(data.user)) return null;
-    return { userId, email: data.user.email };
+    const database = configuredApplicationDatabase();
+    const [users] = await database.batch([
+      database
+        .prepare(
+          `SELECT id AS userId, email FROM "user"
+                  WHERE id = ? AND emailVerified = 1 AND length(email) > 0`
+        )
+        .bind(userId),
+    ]);
+    return (users.results[0] as IResolvedRecoveryUser | undefined) ?? null;
   }
 
   private async getVerifiedAuthUserByEmail(email: string): Promise<IResolvedRecoveryUser | null> {
     const normalizedEmail = email.toLowerCase();
-    let page = 1;
-    for (;;) {
-      const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 1000 });
-      if (error) return null;
-      const users = data.users ?? [];
-      const match = users.find(
-        user => user.email?.toLowerCase() === normalizedEmail && this.isEmailVerified(user)
-      );
-      if (match && (await this.profileExists(match.id))) {
-        return { userId: match.id, email: match.email as string };
-      }
-      if (users.length < 1000) return null;
-      page++;
-    }
+    const database = configuredApplicationDatabase();
+    const [matches] = await database.batch([
+      database
+        .prepare(
+          `SELECT u.id AS userId, u.email, u.emailVerified
+         FROM "user" u JOIN profiles p ON p.id = u.id
+         WHERE lower(u.email) = ? LIMIT 2`
+        )
+        .bind(normalizedEmail),
+    ]);
+    if (matches.results.length !== 1) return null;
+    const match = matches.results[0] as { userId: string; email: string; emailVerified: number };
+    return match.emailVerified === 1 ? { userId: match.userId, email: match.email } : null;
   }
 
   private async profileExists(userId: string): Promise<boolean> {
-    const { data, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('id', userId)
-      .maybeSingle();
-    if (error) return false;
-    return Boolean(data?.id);
-  }
-
-  private isEmailVerified(user: {
-    email_confirmed_at?: string | null;
-    confirmed_at?: string | null;
-  }): boolean {
-    return Boolean(user.email_confirmed_at || user.confirmed_at);
+    const database = configuredApplicationDatabase();
+    const [profiles] = await database.batch([
+      database.prepare('SELECT id FROM profiles WHERE id = ?').bind(userId),
+    ]);
+    return profiles.results.length === 1;
   }
 
   private async userHasPurchase(userId: string): Promise<boolean> {
-    const { data, error } = await supabaseAdmin
-      .from('credit_transactions')
-      .select('id')
-      .eq('user_id', userId)
-      .in('type', ['purchase', 'subscription'])
-      .limit(1);
-    if (error) return false;
-    return Boolean(data?.length);
+    const database = configuredApplicationDatabase();
+    const [purchases] = await database.batch([
+      database
+        .prepare(
+          `SELECT 1 FROM credit_transactions WHERE user_id = ? AND type IN ('purchase', 'subscription') LIMIT 1`
+        )
+        .bind(userId),
+    ]);
+    return purchases.results.length > 0;
   }
 
   private async hasPendingQueue(
     userId: string,
     audienceKey: RecoveryAudienceKey
   ): Promise<boolean> {
-    const { data, error } = await supabaseAdmin
-      .from('email_lifecycle_queue')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('campaign_key', AUDIENCE_CAMPAIGN_MAP[audienceKey])
-      .eq('status', 'pending')
-      .limit(1);
-    if (error) throw new Error(`Failed to check pending recovery queue: ${error.message}`);
-    return Boolean(data?.length);
+    const database = configuredApplicationDatabase();
+    const [queue] = await database.batch([
+      database
+        .prepare(
+          `SELECT 1 FROM email_lifecycle_queue
+                        WHERE user_id = ? AND campaign_key = ? AND status = 'pending' LIMIT 1`
+        )
+        .bind(userId, AUDIENCE_CAMPAIGN_MAP[audienceKey]),
+    ]);
+    return queue.results.length > 0;
   }
 
   private async getActiveRecoveryIntents(limit: number): Promise<
@@ -530,19 +506,12 @@ export class RevenueRecoveryService {
       lastSeenAt: string;
     }>
   > {
-    const { data, error } = await supabaseAdmin
-      .from('revenue_recovery_intents')
-      .select(
-        'user_id, audience_key, source, source_id, selected_key, trigger, purchase_type, last_seen_at'
-      )
-      .in('audience_key', Object.keys(AUDIENCE_CAMPAIGN_MAP))
-      .eq('status', 'active')
-      .not('identity_verified_at', 'is', null)
-      .eq('consent_basis', RECOVERY_CONSENT_BASIS)
-      .gt('expires_at', new Date().toISOString())
-      .order('last_seen_at', { ascending: true })
-      .limit(limit);
-    if (error) throw new Error(`Failed to scan recovery intents: ${error.message}`);
+    const data = await readActiveD1RecoveryIntents(
+      configuredApplicationDatabase(),
+      Object.keys(AUDIENCE_CAMPAIGN_MAP),
+      new Date(),
+      limit
+    );
 
     return ((data || []) as Array<Record<string, unknown>>)
       .filter(row => this.isRecoveryAudienceKey(String(row.audience_key)))
@@ -577,16 +546,21 @@ export class RevenueRecoveryService {
     const remaining = Math.max(0, limit - intents.length);
     if (remaining === 0) return;
 
-    const { data, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id, subscription_status, subscription_credits_balance, purchased_credits_balance')
-      .lte('subscription_credits_balance', 1)
-      .eq('purchased_credits_balance', 0)
-      .limit(remaining);
-    if (error) throw new Error(`Failed to scan high usage free profiles: ${error.message}`);
+    const database = configuredApplicationDatabase();
+    const [scanned] = await database.batch([
+      database
+        .prepare(
+          `SELECT p.id, p.subscription_status, b.subscription AS subscription_credits_balance,
+                                   b.purchased AS purchased_credits_balance
+                            FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id
+                            WHERE b.subscription <= 1 AND b.purchased = 0 ORDER BY p.id LIMIT ?`
+        )
+        .bind(remaining),
+    ]);
+    const data = scanned.results;
 
     const existingUsers = new Set(intents.map(intent => intent.userId));
-    for (const profile of (data || []) as Array<Record<string, unknown>>) {
+    for (const profile of data as Array<Record<string, unknown>>) {
       const userId = String(profile.id);
       if (existingUsers.has(userId)) continue;
       if (String(profile.subscription_status || '') === 'active') continue;
@@ -600,7 +574,7 @@ export class RevenueRecoveryService {
         const verifiedUser = await this.getVerifiedAuthUserById(userId);
         if (!verifiedUser || !(await this.hasMarketingConsent(userId))) continue;
         const verifiedAt = new Date();
-        await this.upsertRecoveryIntent({
+        const captured = await this.upsertRecoveryIntent({
           userId,
           audienceKey: 'high_usage_free_user',
           source: 'profile_credit_scan',
@@ -614,6 +588,7 @@ export class RevenueRecoveryService {
             profile_subscription_status: profile.subscription_status,
           },
         });
+        if (!captured) continue;
       }
 
       intents.push({
@@ -646,21 +621,21 @@ export class RevenueRecoveryService {
       .map(([, campaignKey]) => campaignKey);
     if (!higherCampaigns.length) return false;
 
-    const { data, error } = await supabaseAdmin
-      .from('email_lifecycle_queue')
-      .select('id')
-      .eq('user_id', userId)
-      .in('campaign_key', higherCampaigns)
-      .in('status', ['pending', 'sent'])
-      .gte(
-        'created_at',
-        new Date(
-          Date.now() - RECOVERY_PRIORITY_SUPPRESSION_DAYS * 24 * 60 * 60 * 1000
-        ).toISOString()
-      )
-      .limit(1);
-    if (error) throw new Error(`Failed to check recovery priority suppression: ${error.message}`);
-    return Boolean(data?.length);
+    const database = configuredApplicationDatabase();
+    const cutoff = new Date(
+      Date.now() - RECOVERY_PRIORITY_SUPPRESSION_DAYS * 86_400_000
+    ).toISOString();
+    const [queue] = await database.batch([
+      database
+        .prepare(
+          `SELECT 1 FROM email_lifecycle_queue
+                        WHERE user_id = ? AND status IN ('pending', 'sent')
+                          AND campaign_key IN (SELECT value FROM json_each(?))
+                          AND julianday(created_at) >= julianday(?) LIMIT 1`
+        )
+        .bind(userId, JSON.stringify(higherCampaigns), cutoff),
+    ]);
+    return queue.results.length > 0;
   }
 
   private async upsertImportedCohortIntent(params: {
@@ -669,104 +644,41 @@ export class RevenueRecoveryService {
     cohortId: string;
     member: IAmplitudeCohortMember;
   }): Promise<boolean> {
-    const { error } = await supabaseAdmin.from('revenue_recovery_intents').upsert(
-      this.stripUndefined({
-        user_id: params.userId,
-        audience_key: params.audienceKey,
+    const database = configuredApplicationDatabase();
+    const now = new Date();
+    return captureRecoveryIntent(
+      database,
+      {
+        userId: params.userId,
+        audienceKey: params.audienceKey,
         source: 'amplitude_cohort',
-        source_id: params.cohortId,
-        status: 'active',
-        last_seen_at: new Date().toISOString(),
+        sourceId: params.cohortId,
+        identityVerifiedAt: now.toISOString(),
+        consentBasis: RECOVERY_CONSENT_BASIS,
+        sourceSurface: 'amplitude_cohort',
+        expiresAt: this.getRecoveryIntentExpiry(now),
         context: this.stripUndefined({
           amplitude_id: params.member.amplitudeId,
           has_email_identifier: Boolean(params.member.email),
         }),
-      }),
-      { onConflict: 'user_id,audience_key' }
+      },
+      now
     );
-    if (error) throw new Error(`Failed to upsert recovery intent: ${error.message}`);
-    return true;
   }
 
-  private async upsertRecoveryIntent(params: {
-    userId: string;
-    audienceKey: RecoveryAudienceKey;
-    source: string;
-    sourceId?: string;
-    priceId?: string;
-    purchaseType?: 'subscription' | 'credit_pack';
-    selectedKey?: string;
-    trigger?: string;
-    pricingRegion?: string;
-    creditsRemaining?: number;
-    freeUsageCount?: number;
-    identityVerifiedAt: string;
-    consentBasis: typeof RECOVERY_CONSENT_BASIS;
-    sourceSurface: string;
-    expiresAt: string;
-    context: Record<string, unknown>;
-  }): Promise<void> {
-    const { error } = await supabaseAdmin.from('revenue_recovery_intents').upsert(
-      this.stripUndefined({
-        user_id: params.userId,
-        audience_key: params.audienceKey,
-        source: params.source,
-        source_id: params.sourceId,
-        price_id: params.priceId,
-        purchase_type: params.purchaseType,
-        selected_key: params.selectedKey,
-        trigger: params.trigger,
-        pricing_region: params.pricingRegion,
-        credits_remaining: params.creditsRemaining,
-        free_usage_count: params.freeUsageCount,
-        identity_verified_at: params.identityVerifiedAt,
-        consent_basis: params.consentBasis,
-        source_surface: params.sourceSurface,
-        expires_at: params.expiresAt,
-        status: 'active',
-        last_seen_at: new Date().toISOString(),
-        context: this.stripUndefined(params.context),
-      }),
-      { onConflict: 'user_id,audience_key' }
-    );
-    if (error) throw new Error(`Failed to upsert recovery intent: ${error.message}`);
-  }
-
-  private async markIntentQueued(userId: string, audienceKey: RecoveryAudienceKey): Promise<void> {
-    const { error } = await supabaseAdmin
-      .from('revenue_recovery_intents')
-      .update({ status: 'queued', queued_at: new Date().toISOString() })
-      .eq('user_id', userId)
-      .eq('audience_key', audienceKey);
-    if (error) throw new Error(`Failed to mark recovery intent queued: ${error.message}`);
+  private async upsertRecoveryIntent(params: IRecoveryIntentCapture): Promise<boolean> {
+    return captureRecoveryIntent(configuredApplicationDatabase(), params, new Date());
   }
 
   private async hasMarketingConsent(userId: string): Promise<boolean> {
-    const { data, error } = await supabaseAdmin
-      .from('email_preferences')
-      .select('marketing_emails')
-      .eq('user_id', userId)
-      .maybeSingle();
-    if (error) return false;
-    return data?.marketing_emails === true;
+    return (
+      (await readEmailPreferences(configuredApplicationDatabase(), userId))?.marketing_emails ===
+      true
+    );
   }
 
   private async expireAndMinimizeRecoveryIntents(): Promise<void> {
-    const { error: legacyContextError } = await supabaseAdmin
-      .from('revenue_recovery_intents')
-      .update({ context: {} })
-      .eq('status', 'active')
-      .is('expires_at', null);
-    if (legacyContextError) {
-      throw new Error(`Failed to minimize legacy recovery intents: ${legacyContextError.message}`);
-    }
-
-    const { error } = await supabaseAdmin
-      .from('revenue_recovery_intents')
-      .update({ status: 'expired', context: {} })
-      .eq('status', 'active')
-      .lt('expires_at', new Date().toISOString());
-    if (error) throw new Error(`Failed to expire recovery intents: ${error.message}`);
+    return expireD1RecoveryIntents(configuredApplicationDatabase(), new Date());
   }
 
   private getRecoveryIntentExpiry(verifiedAt: Date): string {

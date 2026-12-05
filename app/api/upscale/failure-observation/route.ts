@@ -1,6 +1,6 @@
 import { trackServerEvent } from '@server/analytics';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { writeProcessingJob } from '@server/cloudflare/processing-jobs';
 import { serverEnv } from '@shared/config/env';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -33,7 +33,7 @@ async function writeFailureRow(
   observation: z.infer<typeof edgeFailureObservationSchema>
 ): Promise<void> {
   const rayId = observation.rayId ?? null;
-  const { error } = await supabaseAdmin.from('processing_jobs').insert({
+  await writeProcessingJob({
     user_id: userId,
     status: 'failed',
     input_image_path: 'inline://redacted',
@@ -53,8 +53,6 @@ async function writeFailureRow(
     scale: observation.scale ?? null,
     credits_charged: 0,
   });
-
-  if (error) throw new Error(error.message);
 }
 
 async function trackFailureEvent(

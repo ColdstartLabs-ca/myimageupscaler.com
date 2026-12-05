@@ -13,7 +13,7 @@ For SEO-facing tasks, use `.Codex/skills/seo-changes-backlog/` and skim `docs/SE
 - **Docs**: No auto-generated .md files unless explicitly requested.
 - **Environment Variables**: NEVER use `process.env` directly. Use `clientEnv` or `serverEnv` from `@shared/config/env`.
 - **Production Data Gathering**: Use the `gcloud-secrets` skill read-only whenever production credentials are needed to gather data. Fetch only the credentials required for the query; never print secret values, create secret versions, or mutate production data unless the user explicitly requests it.
-- **Production Database Safety**: Before any potentially destructive production database action (including schema changes, migrations, data updates/deletes, restores, or bulk operations), create and verify a fresh backup. Run `yarn db:backup` yourself; it fetches credentials from GCloud Secret Manager, exports schema and data, and test-verifies the compressed archives. Confirm the new schema and data archives with `yarn db:backups` and `gzip -t`, then record their paths before proceeding. If the command fails, stop and ask the user before changing the database.
+- **Production Database Safety**: Before any potentially destructive production database action (including schema changes, migrations, data updates/deletes, restores, or bulk operations), record a D1 Time Travel bookmark (`npx wrangler d1 time-travel info APP_DB`) and take a fresh export (`npx wrangler d1 export APP_DB --remote --output backups/app-db-<date>.sql`). Use the Wrangler OAuth session, because the production API token has no D1 scope. Record the bookmark and the export path before proceeding. If either step fails, stop and ask the user before changing the database.
 
 ## Before Starting
 
@@ -68,7 +68,7 @@ When adding a new pSEO category:
 
 ## Stack
 
-Next.js 15 (App Router), Supabase, Stripe, Cloudflare Pages, Baselime, Zod, Zustand
+Next.js 15 (App Router), Cloudflare Workers (D1, Durable Objects, R2), Better Auth, Stripe, Baselime, Zod, Zustand
 
 ## API Routes
 

@@ -277,7 +277,15 @@ describe('blog indexation report', () => {
     expect(reconciliation.notCurrentlyPublishedSlugs).toEqual([
       ...HISTORICAL_BASELINE_NOT_CURRENTLY_PUBLISHED_SLUGS,
     ]);
-    expect(reconciliation.notCurrentlyPublishedSlugs).toHaveLength(20);
+    // Slugs leave this list when the 2026-12 turnaround blocks them (Wave 1: 1, Wave 2: 8).
+    expect(reconciliation.notCurrentlyPublishedSlugs).toHaveLength(11);
+    for (const slug of [
+      'how-to-preserve-old-photographs',
+      'what-is-denoising',
+      'best-video-upscaler',
+    ]) {
+      expect(reconciliation.notCurrentlyPublishedSlugs).not.toContain(slug);
+    }
     expect(reconciliation.notCurrentlyPublishedUrls).toEqual(
       HISTORICAL_BASELINE_NOT_CURRENTLY_PUBLISHED_SLUGS.map(
         slug => `https://myimageupscaler.com/blog/${slug}`

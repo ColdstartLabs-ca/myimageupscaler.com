@@ -2,6 +2,7 @@ import { describe, test, expect } from 'vitest';
 import {
   GALLERY_LIMITS,
   GALLERY_STORAGE_CONFIG,
+  GALLERY_FETCH_CONFIG,
   GALLERY_QUERY_CONFIG,
   GALLERY_CONFIG,
   getGalleryLimit,
@@ -47,8 +48,10 @@ describe('Gallery Configuration', () => {
   });
 
   describe('GALLERY_STORAGE_CONFIG', () => {
-    test('should have correct bucket name', () => {
-      expect(GALLERY_STORAGE_CONFIG.bucketName).toBe('saved-images');
+    test('allows fetching images from Replicate and R2', () => {
+      const domains = ['replicate.delivery', 'replicate.com', 'r2.cloudflarestorage.com'];
+      expect(GALLERY_STORAGE_CONFIG.allowedDomains).toEqual(domains);
+      expect(GALLERY_FETCH_CONFIG.allowedDomains).toEqual(domains);
     });
 
     test('should have 10MB max file size', () => {

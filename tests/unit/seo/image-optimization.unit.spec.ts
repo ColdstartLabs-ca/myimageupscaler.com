@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import imageLoader, { getCdnImageUrl } from '@client/utils/image-loader';
+import { clientEnv } from '@shared/config/env';
+
+vi.mock('@shared/config/env', () => ({
+  clientEnv: { BASE_URL: 'https://myimageupscaler.com' },
+}));
 
 const ROOT = path.resolve(process.cwd());
 const configSource = fs.readFileSync(path.join(ROOT, 'next.config.js'), 'utf8');
@@ -33,20 +38,26 @@ describe('custom image optimization', () => {
     );
   });
 
-  it('should route the acceptance blog hero through Supabase image transforms', () => {
-    const result = imageLoader({
-      src: 'https://xqysaylskffsfwunczbd.supabase.co/storage/v1/object/public/blog-images/2026/06/1782083222853-fixing-pixelated-photos-featured-v2.webp',
-      width: 390,
-    });
-    const url = new URL(result);
+  it('uses original assets on workers.dev preview hosts', () => {
+    const original = clientEnv.BASE_URL;
+    clientEnv.BASE_URL = 'https://miu-preview.jfurtado141.workers.dev';
+    try {
+      expect(getCdnImageUrl('/logo/horizontal-logo-compact.png', 100)).toBe(
+        '/logo/horizontal-logo-compact.png'
+      );
+      expect(
+        imageLoader({ src: 'https://assets.myimageupscaler.com/blog/preview.webp', width: 390 })
+      ).toBe('https://assets.myimageupscaler.com/blog/preview.webp');
+    } finally {
+      clientEnv.BASE_URL = original;
+    }
+  });
 
-    expect(url.hostname).toBe('xqysaylskffsfwunczbd.supabase.co');
-    expect(url.pathname).toBe(
-      '/storage/v1/render/image/public/blog-images/2026/06/1782083222853-fixing-pixelated-photos-featured-v2.webp'
-    );
-    expect(url.searchParams.get('width')).toBe('390');
-    expect(url.searchParams.get('quality')).toBe('75');
-    expect(url.searchParams.get('format')).toBe('avif');
+  it('should pass a legacy Supabase blog hero through untouched', () => {
+    const src =
+      'https://xqysaylskffsfwunczbd.supabase.co/storage/v1/object/public/blog-images/2026/06/1782083222853-fixing-pixelated-photos-featured-v2.webp';
+
+    expect(imageLoader({ src, width: 390 })).toBe(src);
   });
 
   it('should preserve the required DiceBear passthrough', () => {

@@ -1,137 +1,85 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
-import { createClient } from '@shared/utils/supabase/client';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { handleAuthRedirect, setAuthIntent } from '@client/utils/authRedirectManager';
+import { useEffect, useRef, useState, Suspense } from 'react';
+import { useRouter } from 'next/navigation';
+import { setAuthIntent } from '@client/utils/authRedirectManager';
 import { useTranslations } from 'next-intl';
-import { completeAccountSetup } from '@client/utils/account-setup';
 
 function AuthConfirmContent() {
   const [status, setStatus] = useState<
     'loading' | 'success' | 'verified_please_login' | 'setup_error'
   >('loading');
+  const nativeConfirmation = useRef(false);
+  const [isEmailChange, setIsEmailChange] = useState(false);
   const [message, setMessage] = useState('Confirming your email...');
   const router = useRouter();
-  const searchParams = useSearchParams();
   const t = useTranslations('auth.confirm');
+  const changeEmail = useTranslations('auth.emailChange');
 
   useEffect(() => {
-    const supabase = createClient();
-
-    const finishAccountSetup = async (accessToken: string): Promise<void> => {
-      try {
-        await completeAccountSetup(accessToken);
-        setStatus('success');
-        setMessage(t('emailConfirmed'));
-        await handleAuthRedirect();
-      } catch {
-        setStatus('setup_error');
-        setMessage(
-          'We could not finish setting up your account. Please sign in again or contact support.'
-        );
-      }
-    };
-
-    // Check if we have a next parameter from the original signup flow
-    const nextUrl = searchParams.get('next');
-
-    // Store any intended redirect from the original signup
-    if (nextUrl) {
-      setAuthIntent({
-        action: 'email_confirm',
-        returnTo: nextUrl,
-      });
+    if (nativeConfirmation.current) return;
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const approval = fragment.get('change-email');
+    if (approval) {
+      nativeConfirmation.current = true;
+      setIsEmailChange(true);
+      void (async () => {
+        try {
+          const response = await fetch('/api/auth/email/confirm-change', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: approval }),
+          });
+          if (!response.ok) throw new Error('Email change approval failed');
+          const { stage } = await response.json();
+          const awaitingNew = stage === 'new';
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          setStatus(awaitingNew ? 'success' : 'verified_please_login');
+          setMessage(changeEmail(awaitingNew ? 'checkNew' : 'updated'));
+        } catch {
+          setStatus('setup_error');
+          setMessage(changeEmail('error'));
+        }
+      })();
+      return;
+    }
+    const token = fragment.get('native');
+    if (token) {
+      nativeConfirmation.current = true;
+      void (async () => {
+        try {
+          const response = await fetch('/api/auth/verify-email', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token }),
+          });
+          if (!response.ok) throw new Error('Verification failed');
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          setStatus('verified_please_login');
+          setMessage(t('verifiedPleaseLogin'));
+        } catch {
+          setStatus('setup_error');
+          setMessage(t('pleaseLogin'));
+        }
+      })();
+      return;
     }
 
-    // Check if we have a code parameter - this means Supabase already verified the email
-    // and is redirecting back for session creation
-    const hasCode = searchParams.get('code');
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      console.log('Auth state change:', event, session?.user?.email);
-
-      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session) {
-        await finishAccountSetup(session.access_token);
-      }
-    });
-
-    const checkSession = async () => {
-      console.log('[Auth Confirm] Starting session check...');
-      console.log('[Auth Confirm] URL params:', {
-        code: hasCode ? 'present' : 'missing',
-        next: nextUrl,
-        fullUrl: window.location.href,
-      });
-
-      // First check if already authenticated
-      const {
-        data: { session },
-        error: sessionError,
-      } = await supabase.auth.getSession();
-
-      console.log('[Auth Confirm] Current session:', session ? 'exists' : 'none', sessionError);
-
-      if (session) {
-        console.log('[Auth Confirm] Already authenticated, running setup...');
-        await finishAccountSetup(session.access_token);
-        return;
-      }
-
-      // If we have a code parameter, try to exchange it manually
-      if (hasCode) {
-        console.log('[Auth Confirm] Attempting code exchange...');
-        try {
-          const { data, error } = await supabase.auth.exchangeCodeForSession(hasCode);
-          console.log('[Auth Confirm] Code exchange result:', {
-            success: !!data.session,
-            error: error?.message,
-            errorCode: error?.code,
-          });
-
-          if (data.session) {
-            console.log('[Auth Confirm] Code exchange succeeded, running setup...');
-            await finishAccountSetup(data.session.access_token);
-            return;
-          }
-
-          if (error) {
-            console.log('[Auth Confirm] Code exchange failed:', error.message);
-            // Email is still confirmed by Supabase - user just needs to log in
-            setStatus('verified_please_login');
-            setMessage(t('verifiedPleaseLogin'));
-            return;
-          }
-        } catch (err) {
-          console.error('[Auth Confirm] Code exchange exception:', err);
-        }
-
-        // Fallback - email is confirmed, ask user to log in
-        setStatus('verified_please_login');
-        setMessage(t('verifiedPleaseLogin'));
-      } else {
-        console.log('[Auth Confirm] No code parameter found');
-        // No code parameter - just show login prompt
-        setTimeout(() => {
-          if (status === 'loading') {
-            setStatus('verified_please_login');
-            setMessage(t('pleaseLogin'));
-          }
-        }, 2000);
-      }
-    };
-
-    checkSession();
-
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [router, searchParams, t]);
+    // No native token in the link: ask the customer to sign in.
+    setStatus('verified_please_login');
+    setMessage(t('pleaseLogin'));
+  }, [t, changeEmail]);
 
   const handleLoginClick = () => {
-    // Store the intent to return here after login
+    if (isEmailChange) {
+      router.push('/dashboard/settings');
+      return;
+    }
+    if (nativeConfirmation.current) {
+      router.push('/?login=1&next=/dashboard');
+      return;
+    }
+
     setAuthIntent({
       action: 'email_confirm_return',
       returnTo: window.location.pathname + window.location.search,
@@ -189,13 +137,15 @@ function AuthConfirmContent() {
           </div>
 
           <h1 className="text-2xl font-bold text-foreground mb-2">
-            {status === 'setup_error'
-              ? 'Account Setup Error'
-              : status === 'success'
-                ? t('emailConfirmedTitle')
-                : status === 'verified_please_login'
+            {isEmailChange
+              ? changeEmail('title')
+              : status === 'setup_error'
+                ? 'Account Setup Error'
+                : status === 'success'
                   ? t('emailConfirmedTitle')
-                  : t('confirmingEmailTitle')}
+                  : status === 'verified_please_login'
+                    ? t('emailConfirmedTitle')
+                    : t('confirmingEmailTitle')}
           </h1>
 
           <p className="text-muted-foreground mb-6">{message}</p>
@@ -214,7 +164,7 @@ function AuthConfirmContent() {
                 onClick={handleLoginClick}
                 className="w-full px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-all duration-200 shadow-lg shadow-accent/25 hover:shadow-xl hover:shadow-accent/30 active:scale-[0.98] glow-blue"
               >
-                Log In Now
+                {isEmailChange ? changeEmail('settings') : 'Log In Now'}
               </button>
             </div>
           )}

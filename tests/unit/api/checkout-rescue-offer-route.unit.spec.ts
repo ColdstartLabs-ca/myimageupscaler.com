@@ -1,27 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { POST } from '@app/api/checkout/offer/route';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { NextResponse } from 'next/server';
 import { STRIPE_PRICES } from '@shared/config/stripe';
 
-// Mock dependencies
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    auth: {
-      getUser: vi.fn(),
-    },
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          in: vi.fn(() => ({
-            limit: vi.fn(() => ({
-              maybeSingle: vi.fn(),
-            })),
-          })),
-        })),
-      })),
-    })),
-  },
+const mocks = vi.hoisted(() => ({
+  verifyApiAuth: vi.fn(),
+  prepare: vi.fn(),
+  bind: vi.fn(),
+  batch: vi.fn(),
 }));
+
+vi.mock('@/lib/middleware/auth', () => ({ verifyApiAuth: mocks.verifyApiAuth }));
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredAccountDatabase: () => ({ prepare: mocks.prepare, batch: mocks.batch }),
+}));
+
+import { POST } from '@app/api/checkout/offer/route';
 
 describe('POST /api/checkout/offer', () => {
   const mockUserId = 'user_test_123';
@@ -29,6 +22,10 @@ describe('POST /api/checkout/offer', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.verifyApiAuth.mockResolvedValue({ user: { id: mockUserId } });
+    mocks.prepare.mockReturnValue({ bind: mocks.bind });
+    mocks.bind.mockReturnValue('statement');
+    mocks.batch.mockResolvedValue([{ results: [] }]);
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-07T12:00:00.000Z'));
   });
@@ -51,54 +48,41 @@ describe('POST /api/checkout/offer', () => {
   }
 
   describe('authentication', () => {
-    test('returns 401 when no auth header is provided', async () => {
+    test('returns 401 when the session is not authenticated', async () => {
+      mocks.verifyApiAuth.mockResolvedValue({
+        error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+      });
       const request = await mockRequest(null, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
       expect(response.status).toBe(401);
       const data = await response.json();
       expect(data).toEqual({ success: false, error: 'Unauthorized' });
     });
 
-    test('returns 401 when auth header is malformed', async () => {
-      const request = await mockRequest('InvalidHeader', { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
-
-      const response = await POST(request as unknown as Request);
-
-      expect(response.status).toBe(401);
-      const data = await response.json();
-      expect(data).toEqual({ success: false, error: 'Unauthorized' });
-    });
-
-    test('returns 401 when user lookup fails', async () => {
-      vi.mocked(supabaseAdmin.auth.getUser).mockResolvedValue({
-        data: { user: null },
-        error: { message: 'Invalid token' },
+    test('returns 403 for an invalid request origin', async () => {
+      mocks.verifyApiAuth.mockResolvedValue({
+        error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }),
       });
-
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
-      expect(response.status).toBe(401);
-      const data = await response.json();
-      expect(data).toEqual({ success: false, error: 'Unauthorized' });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ success: false, error: 'Invalid request origin' });
     });
   });
 
   describe('request validation', () => {
     beforeEach(() => {
-      vi.mocked(supabaseAdmin.auth.getUser).mockResolvedValue({
-        data: { user: { id: mockUserId } },
-        error: null,
-      });
+      mocks.verifyApiAuth.mockResolvedValue({ user: { id: mockUserId } });
     });
 
     test('returns 400 when priceId is missing', async () => {
       const request = await mockRequest(mockAuthHeader, { priceId: '' as string });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
       expect(response.status).toBe(400);
       const data = await response.json();
@@ -116,7 +100,7 @@ describe('POST /api/checkout/offer', () => {
 
       for (const priceId of ineligiblePrices) {
         const request = await mockRequest(mockAuthHeader, { priceId });
-        const response = await POST(request as unknown as Request);
+        const response = await POST(request as never);
 
         expect(response.status).toBe(400);
         const data = await response.json();
@@ -145,35 +129,15 @@ describe('POST /api/checkout/offer', () => {
 
   describe('existing subscription check', () => {
     beforeEach(() => {
-      vi.mocked(supabaseAdmin.auth.getUser).mockResolvedValue({
-        data: { user: { id: mockUserId } },
-        error: null,
-      });
+      mocks.verifyApiAuth.mockResolvedValue({ user: { id: mockUserId } });
     });
 
     test('returns 409 when user has active subscription', async () => {
-      const mockMaybeSingle = vi.fn().mockResolvedValue({
-        data: { id: 'sub_existing' },
-        error: null,
-      });
-
-      // Build the mock chain
-      const mockFrom = vi.mocked(supabaseAdmin.from);
-      mockFrom.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              limit: vi.fn().mockReturnValue({
-                maybeSingle: mockMaybeSingle,
-              }),
-            }),
-          }),
-        }),
-      } as never);
+      mocks.batch.mockResolvedValue([{ results: [{ id: 'sub_existing' }] }]);
 
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
       expect(response.status).toBe(409);
       const data = await response.json();
@@ -184,27 +148,11 @@ describe('POST /api/checkout/offer', () => {
     });
 
     test('returns 409 when user has trialing subscription', async () => {
-      const mockMaybeSingle = vi.fn().mockResolvedValue({
-        data: { id: 'sub_trialing' },
-        error: null,
-      });
-
-      const mockFrom = vi.mocked(supabaseAdmin.from);
-      mockFrom.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              limit: vi.fn().mockReturnValue({
-                maybeSingle: mockMaybeSingle,
-              }),
-            }),
-          }),
-        }),
-      } as never);
+      mocks.batch.mockResolvedValue([{ results: [{ id: 'sub_trialing' }] }]);
 
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
       expect(response.status).toBe(409);
       const data = await response.json();
@@ -213,35 +161,10 @@ describe('POST /api/checkout/offer', () => {
   });
 
   describe('successful offer issuance', () => {
-    beforeEach(() => {
-      vi.mocked(supabaseAdmin.auth.getUser).mockResolvedValue({
-        data: { user: { id: mockUserId } },
-        error: null,
-      });
-
-      const mockMaybeSingle = vi.fn().mockResolvedValue({
-        data: null,
-        error: null,
-      });
-
-      const mockFrom = vi.mocked(supabaseAdmin.from);
-      mockFrom.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              limit: vi.fn().mockReturnValue({
-                maybeSingle: mockMaybeSingle,
-              }),
-            }),
-          }),
-        }),
-      } as never);
-    });
-
     test('returns 200 with rescue offer for eligible user', async () => {
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
       expect(response.status).toBe(200);
       const data = await response.json();
@@ -260,7 +183,7 @@ describe('POST /api/checkout/offer', () => {
 
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
       const data = await response.json();
 
       const expiresAt = new Date(data.data.expiresAt);
@@ -287,13 +210,13 @@ describe('POST /api/checkout/offer', () => {
 
   describe('error handling', () => {
     test('returns 500 on unexpected errors', async () => {
-      vi.mocked(supabaseAdmin.auth.getUser).mockImplementation(() => {
+      mocks.verifyApiAuth.mockImplementation(() => {
         throw new Error('Database connection failed');
       });
 
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
 
-      const response = await POST(request as unknown as Request);
+      const response = await POST(request as never);
 
       expect(response.status).toBe(500);
       const data = await response.json();
@@ -318,62 +241,14 @@ describe('POST /api/checkout/offer', () => {
   });
 
   describe('subscription query behavior', () => {
-    beforeEach(() => {
-      vi.mocked(supabaseAdmin.auth.getUser).mockResolvedValue({
-        data: { user: { id: mockUserId } },
-        error: null,
-      });
-    });
-
-    test('queries subscriptions table with correct filters', async () => {
-      const mockMaybeSingle = vi.fn().mockResolvedValue({
-        data: null,
-        error: null,
-      });
-
-      const mockIn = vi.fn().mockReturnValue({
-        limit: vi.fn().mockReturnValue({
-          maybeSingle: mockMaybeSingle,
-        }),
-      });
-
-      const mockEq = vi.fn().mockReturnValue({ in: mockIn });
-      const mockSelect = vi.fn().mockReturnValue({ eq: mockEq });
-
-      const mockFrom = vi.mocked(supabaseAdmin.from);
-      mockFrom.mockReturnValue({
-        select: mockSelect,
-      } as never);
-
+    test('queries active and trialing subscriptions for the owner, limited to one row', async () => {
       const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
-      await POST(request as unknown as Request);
+      await POST(request as never);
 
-      expect(mockFrom).toHaveBeenCalledWith('subscriptions');
-      expect(mockSelect).toHaveBeenCalledWith('id');
-      expect(mockEq).toHaveBeenCalledWith('user_id', mockUserId);
-      expect(mockIn).toHaveBeenCalledWith('status', ['active', 'trialing']);
-      expect(mockMaybeSingle).toHaveBeenCalled();
-    });
-
-    test('limits subscription query to 1 result', async () => {
-      const mockLimit = vi.fn().mockResolvedValue({
-        data: null,
-        error: null,
-      });
-
-      const mockIn = vi.fn().mockReturnValue({ limit: mockLimit });
-      const mockEq = vi.fn().mockReturnValue({ in: mockIn });
-      const mockSelect = vi.fn().mockReturnValue({ eq: mockEq });
-
-      const mockFrom = vi.mocked(supabaseAdmin.from);
-      mockFrom.mockReturnValue({
-        select: mockSelect,
-      } as never);
-
-      const request = await mockRequest(mockAuthHeader, { priceId: STRIPE_PRICES.HOBBY_MONTHLY });
-      await POST(request as unknown as Request);
-
-      expect(mockLimit).toHaveBeenCalledWith(1);
+      expect(mocks.prepare).toHaveBeenCalledWith(
+        "SELECT id FROM subscriptions WHERE user_id = ? AND status IN ('active','trialing') LIMIT 1"
+      );
+      expect(mocks.bind).toHaveBeenCalledWith(mockUserId);
     });
   });
 });

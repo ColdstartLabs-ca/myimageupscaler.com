@@ -9,6 +9,7 @@ import { getAllPlatforms } from '@/lib/seo/data-loader';
 import { clientEnv } from '@shared/config/env';
 import {
   generateSitemapHreflangLinks,
+  getMostRecentLastUpdated,
   getSitemapResponseHeaders,
 } from '@/lib/seo/sitemap-generator';
 import { filterEligibleSitemapEntries } from '@/lib/seo/page-eligibility';
@@ -32,7 +33,7 @@ export async function GET() {
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>${BASE_URL}/platforms</loc>
-    <lastmod>${new Date().toISOString()}</lastmod>
+    <lastmod>${getMostRecentLastUpdated(platforms)}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
 ${generateSitemapHreflangLinks('/platforms', CATEGORY).join('\n')}

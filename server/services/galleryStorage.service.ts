@@ -4,7 +4,8 @@
  */
 
 import { randomUUID } from 'crypto';
-import { supabaseAdmin } from '../supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { beginCutoverWrite } from '@server/cloudflare/cutover-write';
 import {
   buildSavedKey,
   deleteObject,
@@ -36,12 +37,6 @@ import type { ProcessingMode } from '@shared/config/subscription.types';
  * Signed URL expiration time in seconds (1 hour)
  */
 const SIGNED_URL_EXPIRES_IN = 3600;
-
-/**
- * Legacy Supabase Storage bucket. Gallery rows with `storage_backend = 'supabase'`
- * still read their original object here until the operator marks them migrated.
- */
-const LEGACY_GALLERY_BUCKET = 'saved-images';
 
 type GalleryImageMimeType = (typeof GALLERY_STORAGE_CONFIG.allowedMimeTypes)[number];
 
@@ -169,7 +164,7 @@ export async function saveImage(
   const contentType = response.headers.get('content-type');
   const imageBuffer = Buffer.from(await response.arrayBuffer());
 
-  return saveImageBufferInternal(userId, {
+  return saveImageBufferInternal(userId, usage.max_allowed, {
     buffer: imageBuffer,
     contentType: contentType ?? 'image/png',
     metadata,
@@ -189,7 +184,7 @@ export async function saveUploadedImage(
     );
   }
 
-  return saveImageBufferInternal(userId, {
+  return saveImageBufferInternal(userId, usage.max_allowed, {
     buffer: fileBuffer,
     contentType,
     metadata,
@@ -198,6 +193,7 @@ export async function saveUploadedImage(
 
 async function saveImageBufferInternal(
   userId: string,
+  galleryLimit: number,
   { buffer: imageBuffer, contentType, metadata }: ISaveImageBufferInput
 ): Promise<ISaveImageResult> {
   const mime = parseAndValidateImageMime(contentType);
@@ -214,45 +210,77 @@ async function saveImageBufferInternal(
     metadata
   );
 
-  // 9. Generate storage path: {user_id}/{uuid}.{extension}
+  const db = configuredApplicationDatabase();
   const storagePath = `${userId}/${randomUUID()}.${preparedImage.extension}`;
-
+  const key = buildSavedKey(storagePath);
+  const finish = await beginCutoverWrite('gallery-save:' + storagePath, 'cloudflare');
   await put(
     R2_PRIVATE_BUCKET,
-    buildSavedKey(storagePath),
+    key,
     preparedImage.buffer as unknown as Parameters<typeof put>[2],
     preparedImage.contentType
   );
 
-  // 11. Insert database record
-  const { data: dbRecord, error: dbError } = await supabaseAdmin
-    .from('saved_images')
-    .insert({
-      user_id: userId,
-      storage_path: storagePath,
-      original_filename: metadata.filename,
-      file_size_bytes: preparedImage.buffer.length,
-      width: preparedImage.width,
-      height: preparedImage.height,
-      model_used: metadata.modelUsed ?? 'unknown',
-      processing_mode: metadata.processingMode ?? 'both',
-      // New writes always land in R2; the operator migration marks migrated rows later.
-      storage_backend: 'r2',
-    })
-    .select()
-    .single();
-
-  if (dbError) {
-    // A lost response can follow a committed insert; retain the uploaded bytes.
-    throw new Error(`Failed to save image record: ${dbError.message}`);
+  const record = {
+    user_id: userId,
+    storage_path: storagePath,
+    original_filename: metadata.filename,
+    file_size_bytes: preparedImage.buffer.length,
+    width: preparedImage.width,
+    height: preparedImage.height,
+    model_used: metadata.modelUsed ?? 'unknown',
+    processing_mode: metadata.processingMode ?? 'both',
+    storage_backend: 'r2',
+  };
+  // An uncertain insert result retains the object because the row may have committed.
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO saved_images
+         (id, user_id, storage_path, original_filename, file_size_bytes, width, height,
+          model_used, processing_mode, storage_backend, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'r2', ?
+         WHERE (SELECT count(*) FROM saved_images WHERE user_id = ?) < ?
+         RETURNING *`
+      )
+      .bind(
+        randomUUID(),
+        userId,
+        storagePath,
+        record.original_filename,
+        record.file_size_bytes,
+        record.width,
+        record.height,
+        record.model_used,
+        record.processing_mode,
+        new Date().toISOString().replace('Z', '000Z'),
+        userId,
+        galleryLimit
+      ),
+  ]);
+  if (inserted.results.length === 0) {
+    // This result proves the insert did not commit, so the upload has no live row.
+    try {
+      await deleteObject(R2_PRIVATE_BUCKET, key);
+      if (finish && (await head(R2_PRIVATE_BUCKET, key)).status === 404)
+        await finish('aborted', 'Gallery quota reached and upload removed ' + storagePath);
+    } catch (error) {
+      console.error('Failed to remove an unreferenced gallery upload:', error);
+    }
+    throw new Error(
+      `Gallery limit exceeded. You have reached the maximum of ${galleryLimit} images for your plan.`
+    );
   }
+  const dbRecord = inserted.results[0] as IGalleryImage;
+
+  await finish?.('committed', 'Gallery image saved ' + dbRecord.id);
 
   // 12. Generate signed URL for viewing
   const signedUrl = await generateSignedUrl(storagePath);
   const thumbnailSignedUrl = generateThumbnailUrl(dbRecord.id);
 
   return {
-    image: dbRecord as IGalleryImage,
+    image: dbRecord,
     signedUrl,
     thumbnailSignedUrl,
   };
@@ -333,29 +361,24 @@ export async function listImages(
   // Determine sort direction
   const ascending = sortOrder === 'created_at_asc';
 
-  // Query with count
-  const { data, error, count } = await supabaseAdmin
-    .from('saved_images')
-    .select('*', { count: 'exact' })
-    .eq('user_id', userId)
-    .order('created_at', { ascending })
-    .range(offset, offset + validLimit - 1);
-
-  if (error) {
-    throw new Error(`Failed to list images: ${error.message}`);
-  }
-
-  const images = (data as IGalleryImage[]) ?? [];
-  const total = count ?? 0;
+  const db = configuredApplicationDatabase();
+  const [rows, count] = await db.batch([
+    db
+      .prepare(
+        `SELECT * FROM saved_images WHERE user_id = ?
+          ORDER BY created_at ${ascending ? 'ASC' : 'DESC'}, id LIMIT ? OFFSET ?`
+      )
+      .bind(userId, validLimit, offset),
+    db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
+  ]);
+  const images = rows.results as IGalleryImage[];
+  const { total } = count.results[0] as { total: number };
 
   // Generate signed URLs for each image. One unreadable or unknown backend must
   // not make the whole gallery unavailable, so each row is signed independently
   // and dropped on failure.
   //
-  // Only R2 rows use the expiry registry archive map: an image whose registry row
-  // is currently `deleting` is served from its immutable archive, so a crash
-  // mid-expiry never yields an unreadable DB reference. Legacy Supabase rows sign
-  // directly and never trigger a registry query.
+  // A deleting R2 image is served from its verified archive until expiry completes.
   const objectKeys = await resolveGalleryObjectKeys(
     userId,
     images
@@ -406,58 +429,47 @@ export async function listImages(
  * @throws Error if image not found or not owned by user
  */
 export async function deleteImage(userId: string, imageId: string): Promise<boolean> {
-  // 1. Verify ownership and get storage path
-  const { data: image, error: fetchError } = await supabaseAdmin
-    .from('saved_images')
-    .select('id, storage_path, storage_backend')
-    .eq('id', imageId)
-    .eq('user_id', userId)
-    .maybeSingle();
-
-  if (fetchError) {
-    throw new Error(`Failed to verify image ownership: ${fetchError.message}`);
-  }
+  const db = configuredApplicationDatabase();
+  const [found] = await db.batch([
+    db
+      .prepare(
+        'SELECT id, storage_path, storage_backend FROM saved_images WHERE id = ? AND user_id = ?'
+      )
+      .bind(imageId, userId),
+  ]);
+  const image = found.results[0] as
+    | Pick<IGalleryImage, 'id' | 'storage_path' | 'storage_backend'>
+    | undefined;
 
   if (!image) {
     throw new Error('Image not found or you do not have permission to delete it');
   }
 
-  if (image.storage_backend === 'supabase') {
-    // The SQL delete journals the native row atomically; source bytes remain until gated purge.
-    const { data: deleted, error } = await supabaseAdmin.rpc('delete_legacy_gallery_image', {
-      p_user_id: userId,
-      p_image_id: imageId,
-      p_storage_path: image.storage_path,
-    });
-    if (error) throw new Error(`Failed to delete legacy image record: ${error.message}`);
-    if (deleted !== true) throw new Error('Image changed before deletion; please retry');
-    return true;
-  }
-  if (image.storage_backend !== 'r2') throw new Error('Unknown gallery storage backend');
+  if (image.storage_backend !== 'r2') throw new Error('Unsupported gallery storage backend');
 
   const key = buildSavedKey(image.storage_path);
+  const finish = await beginCutoverWrite(
+    'gallery-delete:' + imageId + ':' + randomUUID(),
+    'cloudflare'
+  );
   await deleteObject(R2_PRIVATE_BUCKET, key);
   const remaining = await head(R2_PRIVATE_BUCKET, key);
   if (remaining.status !== 404) {
     throw new Error('Unable to confirm image removal from storage');
   }
 
-  // 3. Delete from database
-  const { data: deleted, error: dbError } = await supabaseAdmin
-    .from('saved_images')
-    .delete()
-    .eq('id', imageId)
-    .eq('user_id', userId)
-    .eq('storage_path', image.storage_path)
-    .eq('storage_backend', 'r2')
-    .select('id')
-    .maybeSingle();
-
-  if (dbError) {
-    throw new Error(`Failed to delete image record: ${dbError.message}`);
-  }
+  const [removed] = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM saved_images WHERE id = ? AND user_id = ?
+               AND storage_path = ? AND storage_backend = 'r2' RETURNING id`
+      )
+      .bind(imageId, userId, image.storage_path),
+  ]);
+  const deleted = removed.results[0];
 
   if (!deleted) throw new Error('Image changed before deletion; please retry');
+  await finish?.('committed', 'Gallery image deleted ' + imageId);
   return true;
 }
 
@@ -469,27 +481,25 @@ export async function deleteImage(userId: string, imageId: string): Promise<bool
  * @returns Gallery usage stats including count and limit
  */
 export async function getUsage(userId: string, tier?: GalleryTier): Promise<IGalleryStats> {
-  // Get count of user's images
-  const { count, error } = await supabaseAdmin
-    .from('saved_images')
-    .select('*', { count: 'exact', head: true })
-    .eq('user_id', userId);
+  const db = configuredApplicationDatabase();
+  const [count, profiles] = await db.batch([
+    db.prepare('SELECT count(*) AS total FROM saved_images WHERE user_id = ?').bind(userId),
+    ...(!tier
+      ? [
+          db
+            .prepare('SELECT subscription_tier, subscription_status FROM profiles WHERE id = ?')
+            .bind(userId),
+        ]
+      : []),
+  ]);
+  const currentCount = (count.results[0] as { total: number }).total;
+  const profile =
+    (profiles?.results[0] as
+      | { subscription_status: string | null; subscription_tier: string | null }
+      | undefined) ?? null;
 
-  if (error) {
-    throw new Error(`Failed to get image count: ${error.message}`);
-  }
-
-  const currentCount = count ?? 0;
-
-  // If tier not provided, fetch from profile
   let userTier = tier;
   if (!userTier) {
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('subscription_tier, subscription_status')
-      .eq('id', userId)
-      .maybeSingle();
-
     // Determine tier based on subscription status
     if (profile?.subscription_status === 'active' || profile?.subscription_status === 'trialing') {
       userTier = (profile.subscription_tier as GalleryTier) || 'hobby';
@@ -522,33 +532,15 @@ async function generateSignedUrl(storagePath: string): Promise<string> {
   return presignGet(R2_PRIVATE_BUCKET, buildSavedKey(storagePath), SIGNED_URL_EXPIRES_IN);
 }
 
-/**
- * Sign a read URL for one owned gallery row using its storage backend.
- *
- * R2 rows use the recovery archive map. Legacy rows sign their original Supabase
- * object. An absent or unknown backend fails closed: the caller never guesses a
- * source and never serves a possibly deleted object.
- */
 async function signGalleryReadUrl(
   image: IGalleryImage,
   objectKeys: Map<string, string>
 ): Promise<string> {
-  if (image.storage_backend === 'r2') {
-    const objectKey = objectKeys.get(image.id) ?? buildSavedKey(image.storage_path);
-    return presignGet(R2_PRIVATE_BUCKET, objectKey, SIGNED_URL_EXPIRES_IN);
+  if (image.storage_backend !== 'r2') {
+    throw new Error(`Unsupported gallery storage backend: ${String(image.storage_backend)}`);
   }
-
-  if (image.storage_backend === 'supabase') {
-    const { data, error } = await supabaseAdmin.storage
-      .from(LEGACY_GALLERY_BUCKET)
-      .createSignedUrl(image.storage_path, SIGNED_URL_EXPIRES_IN);
-    if (error || !data?.signedUrl) {
-      throw new Error(`Failed to sign legacy gallery image: ${error?.message ?? 'no signed URL'}`);
-    }
-    return data.signedUrl;
-  }
-
-  throw new Error(`Unknown gallery storage backend: ${String(image.storage_backend)}`);
+  const objectKey = objectKeys.get(image.id) ?? buildSavedKey(image.storage_path);
+  return presignGet(R2_PRIVATE_BUCKET, objectKey, SIGNED_URL_EXPIRES_IN);
 }
 
 function generateThumbnailUrl(imageId: string): string {

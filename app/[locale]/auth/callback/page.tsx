@@ -2,9 +2,8 @@
 
 import { useEffect, useState, Suspense, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { createClient } from '@shared/utils/supabase/client';
 import { handleAuthRedirect, setAuthIntent } from '@client/utils/authRedirectManager';
-import { completeAccountSetup } from '@client/utils/account-setup';
+import { completeNativeSignIn } from '@client/store/userStore';
 
 function AuthCallbackContent() {
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
@@ -13,7 +12,6 @@ function AuthCallbackContent() {
 
   useEffect(() => {
     const handleCallback = async () => {
-      const supabase = createClient();
       const returnTo = searchParams.get('returnTo');
 
       // Store the returnTo parameter as auth intent before processing the session
@@ -24,50 +22,15 @@ function AuthCallbackContent() {
         });
       }
 
-      // Function to handle successful auth and redirect
-      const handleSuccess = async (session?: { access_token?: string } | null) => {
-        if (hasRedirected.current) return;
-        hasRedirected.current = true;
-        if (!session?.access_token) {
-          setStatus('error');
-          return;
-        }
-
-        try {
-          await completeAccountSetup(session.access_token);
-          setStatus('success');
-          await handleAuthRedirect();
-        } catch {
-          setStatus('error');
-        }
-      };
-
-      // Listen for auth state changes
-      const {
-        data: { subscription },
-      } = supabase.auth.onAuthStateChange(async (event, session) => {
-        if (event === 'SIGNED_IN' && session) {
-          await handleSuccess(session);
-        } else if (event === 'SIGNED_OUT') {
-          setStatus('error');
-        }
-      });
-
-      // Check if we already have a session (code exchange may have already happened)
-      const {
-        data: { session },
-        error,
-      } = await supabase.auth.getSession();
-
-      if (session) {
-        await handleSuccess(session);
-      } else if (error) {
+      if (hasRedirected.current) return;
+      hasRedirected.current = true;
+      try {
+        await completeNativeSignIn();
+        setStatus('success');
+        await handleAuthRedirect();
+      } catch {
         setStatus('error');
       }
-
-      return () => {
-        subscription.unsubscribe();
-      };
     };
 
     handleCallback();

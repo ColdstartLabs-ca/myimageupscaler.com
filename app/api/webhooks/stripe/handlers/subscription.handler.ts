@@ -1,8 +1,7 @@
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
 import { stripe } from '@server/stripe';
 import { serverEnv } from '@shared/config/env';
-import { getPlanForPriceId, resolvePlanOrPack, assertKnownPriceId } from '@shared/config/stripe';
+import { resolvePlanOrPack, assertKnownPriceId } from '@shared/config/stripe';
 import { getTrialConfig } from '@shared/config/subscription.config';
 import { getPlanByKey } from '@shared/config/subscription.utils';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
@@ -12,6 +11,18 @@ import { isTest } from '@shared/config/env';
 import Stripe from 'stripe';
 import dayjs from 'dayjs';
 import type { IAnalyticsEventName } from '@server/analytics/types';
+import { InvoiceHandler } from '@app/api/webhooks/stripe/handlers/invoice.handler';
+import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
+import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
+import { readD1BillingEmail } from '@server/cloudflare/auto-top-up-settlement';
+import {
+  applyD1SubscriptionDeletion,
+  applyD1ScheduleCompletion,
+  readD1SubscriptionDeletion,
+} from '@server/cloudflare/subscription-webhook-state';
+import { observeD1Subscription, writeD1Subscription } from '@server/cloudflare/subscription-sync';
 
 // Stripe subscription interface for accessing fields not in the SDK types
 type IStripeSubscriptionExtended = Stripe.Subscription & {
@@ -159,18 +170,6 @@ async function trackAnalyticsSafely(
   }
 }
 
-function isSchemaMissingError(
-  error: { code?: string; message?: string } | null | undefined
-): boolean {
-  if (!error) return false;
-
-  return (
-    error.code === 'PGRST204' ||
-    (typeof error.message === 'string' &&
-      (error.message.includes('schema cache') || error.message.toLowerCase().includes('column')))
-  );
-}
-
 function extractLatestInvoiceId(subscription: Stripe.Subscription): string | null {
   const latestInvoice = (subscription as IStripeSubscriptionExtended).latest_invoice;
   if (typeof latestInvoice === 'string') {
@@ -194,21 +193,7 @@ export class SubscriptionHandler {
 
     if (userId) {
       try {
-        const { error } = await supabaseAdmin
-          .from('profiles')
-          .update({
-            stripe_customer_id: customer.id,
-          })
-          .eq('id', userId);
-
-        if (error) {
-          console.error(`Error updating profile ${userId} with customer ID ${customer.id}:`, error);
-          throw new Error(
-            `Failed to persist Stripe customer ${customer.id} for profile ${userId}: ${error.message}`
-          );
-        } else {
-          console.log(`Updated profile ${userId} with Stripe customer ID ${customer.id}`);
-        }
+        await associateD1StripeCustomer(configuredApplicationDatabase(), userId, customer.id, null);
       } catch (error) {
         console.error(`Exception updating profile for customer ${customer.id}:`, error);
         throw error;
@@ -227,7 +212,23 @@ export class SubscriptionHandler {
     subscription: Stripe.Subscription,
     options: ISubscriptionWebhookOptions = {}
   ): Promise<void> {
-    const customerId = subscription.customer as string;
+    const database = configuredApplicationDatabase();
+    const customerId =
+      typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
+    if (!customerId) throw new Error('Stripe subscription update is missing its customer');
+    const observed = await observeD1Subscription(database, subscription.id, customerId);
+    const current = await stripe.subscriptions.retrieve(subscription.id);
+    const currentCustomer =
+      typeof current.customer === 'string' ? current.customer : current.customer?.id;
+    if (current.id !== subscription.id || currentCustomer !== customerId)
+      throw new Error('Stripe subscription update changed owner');
+    if (
+      current.status !== subscription.status ||
+      current.cancel_at_period_end !== subscription.cancel_at_period_end ||
+      current.items.data[0]?.price.id !== subscription.items.data[0]?.price.id
+    )
+      options = { lifecycleAction: 'updated' };
+    subscription = current;
     const lifecycleAction =
       options.lifecycleAction ||
       (options.eventType === 'customer.subscription.created' ? 'created' : 'updated');
@@ -242,37 +243,13 @@ export class SubscriptionHandler {
     });
 
     // Get the user ID from the customer and current subscription details
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select(
-        'id, subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance'
-      )
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
-    // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
-    // In production, throw error so Stripe will retry
-    if (!profile) {
-      if (isTest()) {
-        console.warn(
-          `[WEBHOOK_TEST_MODE] No profile found for customer ${customerId} - skipping in test mode`,
-          {
-            subscriptionId: subscription.id,
-            customerId,
-            status: subscription.status,
-            timestamp: new Date().toISOString(),
-          }
-        );
-        return; // Return early in test mode - webhook returns 200
-      }
-      console.error(`[WEBHOOK_RETRY] No profile found for customer ${customerId}`, {
-        subscriptionId: subscription.id,
-        customerId,
-        status: subscription.status,
-        timestamp: new Date().toISOString(),
-      });
-      throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
-    }
+    const profile = {
+      id: observed.user_id,
+      subscription_status: observed.profile_status,
+      subscription_tier: observed.subscription_tier,
+      subscription_credits_balance: observed.subscription_credits_balance,
+      purchased_credits_balance: observed.purchased_credits_balance,
+    };
 
     const userId = profile.id;
     const previousStatus = profile.subscription_status;
@@ -281,16 +258,16 @@ export class SubscriptionHandler {
     // IMPORTANT: Prefer options.previousPriceId from Stripe's previous_attributes over DB value
     // because the /api/subscription/change route updates the DB BEFORE the webhook fires,
     // making the DB value stale (it already has the NEW price_id)
-    const { data: existingSubscription } = await supabaseAdmin
-      .from('subscriptions')
-      .select(
-        'price_id, status, cancel_at_period_end, cancellation_reason, current_period_end, updated_at'
-      )
-      .eq('id', subscription.id)
-      .maybeSingle();
+    const existingSubscription =
+      observed.updated_at !== null
+        ? {
+            ...observed,
+            cancel_at_period_end: observed.cancel_at_period_end === 1,
+          }
+        : null;
 
     // Prefer Stripe's previous_attributes (accurate) over DB (may be stale after plan change)
-    const previousPriceId = options.previousPriceId || existingSubscription?.price_id || null;
+    const previousPriceId = existingSubscription?.price_id ?? null;
     const previousCancelAtPeriodEnd =
       options.previousCancelAtPeriodEnd ?? existingSubscription?.cancel_at_period_end ?? null;
 
@@ -401,54 +378,17 @@ export class SubscriptionHandler {
       throw error;
     }
 
-    let latestInvoiceId = extractLatestInvoiceId(subscription);
+    const latestInvoiceId = extractLatestInvoiceId(subscription);
 
-    // Access period timestamps - these are standard Stripe subscription fields (Unix timestamps in seconds)
-    let currentPeriodStart = (subscription as IStripeSubscriptionExtended).current_period_start as
-      | number
-      | undefined;
-    let currentPeriodEnd = (subscription as IStripeSubscriptionExtended).current_period_end as
-      | number
-      | undefined;
-    const trialEnd = (subscription as IStripeSubscriptionExtended).trial_end as
-      | number
-      | null
-      | undefined;
-    const canceledAt = (subscription as IStripeSubscriptionExtended).canceled_at as
-      | number
-      | null
-      | undefined;
+    const { start: currentPeriodStart, end: currentPeriodEnd } =
+      readStripeSubscriptionPeriod(subscription);
 
-    // If period timestamps are missing, fetch fresh subscription data from Stripe
-    if (!currentPeriodStart || !currentPeriodEnd) {
-      console.warn('Period timestamps missing from webhook, fetching fresh subscription data...');
-      try {
-        const freshSubscription = await stripe.subscriptions.retrieve(subscription.id);
-        // Access the subscription data
-        latestInvoiceId = latestInvoiceId ?? extractLatestInvoiceId(freshSubscription);
-        currentPeriodStart = (freshSubscription as IStripeSubscriptionExtended)
-          .current_period_start;
-        currentPeriodEnd = (freshSubscription as IStripeSubscriptionExtended).current_period_end;
-        console.log('Fetched fresh subscription data:', {
-          id: subscription.id,
-          current_period_start: currentPeriodStart,
-          current_period_end: currentPeriodEnd,
-        });
-      } catch (fetchError) {
-        console.error('Failed to fetch subscription from Stripe:', fetchError);
-      }
-    }
-
-    // If still missing, use fallback values (common in test mode)
-    // Use dayjs to calculate reasonable defaults
-    if (!currentPeriodStart || !currentPeriodEnd) {
-      console.warn('Using fallback period timestamps for subscription:', subscription.id);
-      const now = dayjs();
-      currentPeriodStart = now.unix();
-      currentPeriodEnd = now.add(30, 'day').unix();
-    }
+    if (!currentPeriodStart || !currentPeriodEnd)
+      throw new Error('Stripe subscription is missing its billing period');
 
     // Validate that timestamps are valid numbers
+    if (currentPeriodStart >= currentPeriodEnd)
+      throw new Error('Stripe subscription billing period is invalid');
     if (isNaN(currentPeriodStart) || isNaN(currentPeriodEnd)) {
       console.error('Invalid timestamp values in subscription:', {
         id: subscription.id,
@@ -461,98 +401,47 @@ export class SubscriptionHandler {
     // Convert Unix timestamps to ISO strings using dayjs
     const currentPeriodStartISO = dayjs.unix(currentPeriodStart).toISOString();
     const currentPeriodEndISO = dayjs.unix(currentPeriodEnd).toISOString();
-    const trialEndISO = trialEnd ? dayjs.unix(trialEnd).toISOString() : null;
-    const canceledAtISO = canceledAt ? dayjs.unix(canceledAt).toISOString() : null;
 
-    // Store trial end date in subscriptions table
-    const subscriptionUpsertPayload = {
-      id: subscription.id,
-      user_id: userId,
-      status: subscription.status,
-      price_id: basePriceId,
-      current_period_start: currentPeriodStartISO,
-      current_period_end: currentPeriodEndISO,
-      trial_end: trialEndISO,
-      cancel_at_period_end: subscription.cancel_at_period_end,
-      canceled_at: canceledAtISO,
+    const grantSubscription = async (
+      amount: number,
+      reference: string,
+      description: string
+    ): Promise<{ error: { message: string } | null }> => {
+      const binding = configuredCreditAuthority<{
+        addSubscriptionCredits(
+          id: string,
+          amount: number,
+          reference: string,
+          description: string
+        ): Promise<number>;
+        flush(): Promise<void>;
+      }>();
+      await binding.authority.addSubscriptionCredits(userId, amount, reference, description);
+      await binding.authority.flush();
+      return { error: null };
     };
 
-    const { error: subError } = await supabaseAdmin
-      .from('subscriptions')
-      .upsert(subscriptionUpsertPayload);
-
-    if (subError) {
-      console.error('Error upserting subscription:', subError);
-
-      if (isSchemaMissingError(subError)) {
-        const minimalPayload = {
-          id: subscription.id,
-          user_id: userId,
-          status: subscription.status,
-          price_id: basePriceId,
-          current_period_start: currentPeriodStartISO,
-          current_period_end: currentPeriodEndISO,
-          cancel_at_period_end: subscription.cancel_at_period_end,
-        };
-
-        const { error: fallbackError } = await supabaseAdmin
-          .from('subscriptions')
-          .upsert(minimalPayload);
-
-        if (fallbackError) {
-          console.error('Fallback subscription upsert failed:', fallbackError);
-          throw new Error(
-            `Failed to upsert subscription ${subscription.id}: ${fallbackError.message}`
-          );
-        } else {
-          console.log('Fallback subscription upsert succeeded without optional columns.');
-        }
-      } else {
-        throw new Error(`Failed to upsert subscription ${subscription.id}: ${subError.message}`);
-      }
-    }
-
     const isNewActiveSubscription =
-      !existingSubscription && subscription.status === 'active' && previousStatus !== 'trialing';
+      (!existingSubscription || existingSubscription.status === 'incomplete') &&
+      subscription.status === 'active' &&
+      previousStatus !== 'trialing';
 
     if (isNewActiveSubscription && latestInvoiceId) {
-      const initialCreditRefId = `invoice_${latestInvoiceId}`;
-
-      const { data: existingInitialCredit } = await supabaseAdmin
-        .from('credit_transactions')
-        .select('id')
-        .eq('reference_id', initialCreditRefId)
-        .limit(1)
-        .maybeSingle();
-
-      if (existingInitialCredit) {
-        console.log(
-          `[SUBSCRIPTION_INITIAL_CREDITS_SKIP] Credits already exist for ${initialCreditRefId}`
-        );
-      } else {
-        const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-          target_user_id: userId,
-          amount: planMetadata.creditsPerCycle!,
-          ref_id: initialCreditRefId,
-          description: `Initial subscription credits fallback - ${planMetadata.name} plan - ${planMetadata.creditsPerCycle} credits`,
-        });
-
-        if (error) {
-          console.error('[SUBSCRIPTION_INITIAL_CREDITS_ERROR]', {
-            userId,
-            subscriptionId: subscription.id,
-            refId: initialCreditRefId,
-            error,
-          });
-          throw new Error(
-            `Failed to add initial subscription credits for ${subscription.id}: ${error.message}`
-          );
-        } else {
-          console.log(
-            `[SUBSCRIPTION_INITIAL_CREDITS_ADDED] Added ${planMetadata.creditsPerCycle} credits to user ${userId} for ${planMetadata.name} plan`
-          );
-        }
-      }
+      const invoice = await stripe.invoices.retrieve(latestInvoiceId);
+      const invoiceSubscription =
+        invoice.parent?.subscription_details?.subscription ??
+        (invoice as Stripe.Invoice & { subscription?: string | Stripe.Subscription }).subscription;
+      const invoiced =
+        typeof invoiceSubscription === 'string' ? invoiceSubscription : invoiceSubscription?.id;
+      const invoicedCustomer =
+        typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+      if (
+        invoice.id !== latestInvoiceId ||
+        invoiced !== subscription.id ||
+        invoicedCustomer !== customerId
+      )
+        throw new Error('Latest invoice does not belong to this subscription');
+      if (invoice.status === 'paid') await InvoiceHandler.handleInvoicePaymentSucceeded(invoice);
     }
 
     // Handle trial start - allocate trial-specific credits
@@ -563,12 +452,11 @@ export class SubscriptionHandler {
         // Determine how many credits to allocate for trial
         const trialCredits = trialConfig.trialCredits ?? planMetadata.creditsPerCycle!;
 
-        const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-          target_user_id: userId,
-          amount: trialCredits,
-          ref_id: subscription.id,
-          description: `Trial credits - ${planMetadata.name} plan - ${trialCredits} credits`,
-        });
+        const { error } = await grantSubscription(
+          trialCredits,
+          subscription.id,
+          `Trial credits - ${planMetadata.name} plan - ${trialCredits} credits`
+        );
 
         if (error) {
           console.error('Error adding trial credits:', error);
@@ -597,12 +485,11 @@ export class SubscriptionHandler {
         const creditsToAdd = Math.max(0, fullCredits - currentBalance);
 
         if (creditsToAdd > 0) {
-          const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-            target_user_id: userId,
-            amount: creditsToAdd,
-            ref_id: subscription.id,
-            description: `Trial conversion - ${planMetadata.name} plan - ${creditsToAdd} additional credits`,
-          });
+          const { error } = await grantSubscription(
+            creditsToAdd,
+            subscription.id,
+            `Trial conversion - ${planMetadata.name} plan - ${creditsToAdd} additional credits`
+          );
 
           if (error) {
             console.error('Error adjusting credits after trial:', error);
@@ -619,6 +506,7 @@ export class SubscriptionHandler {
     // Handle plan changes (upgrade/downgrade)
     // Only process if this is an existing subscription being updated (not a new creation)
     const effectivePreviousPriceId = previousPriceId;
+    let notifyPlan: (() => Promise<void>) | undefined;
 
     // Debug logging for plan change detection
     console.log('[WEBHOOK_PLAN_CHANGE_DETECTION]', {
@@ -722,47 +610,30 @@ export class SubscriptionHandler {
           });
 
           if (calculation.creditsToAdd > 0) {
-            const { data: existingUpgradeCredit } = await supabaseAdmin
-              .from('credit_transactions')
-              .select('id')
-              .eq('reference_id', creditRefId)
-              .limit(1)
-              .maybeSingle();
+            const { error } = await grantSubscription(
+              calculation.creditsToAdd,
+              creditRefId,
+              `Plan upgrade - ${previousPlanMetadata.name} → ${planMetadata.name} - ${calculation.creditsToAdd} credits (tier difference)`
+            );
 
-            if (existingUpgradeCredit) {
-              console.log('[WEBHOOK_CREDITS_UPGRADE_SKIP]', {
+            if (error) {
+              console.error('[WEBHOOK_CREDITS_UPGRADE_ERROR]', {
                 userId,
-                subscriptionId: subscription.id,
+                error,
+                creditsToAdd: calculation.creditsToAdd,
                 creditRefId,
-                reason: 'Credits already applied for this plan change',
               });
+              throw new Error(
+                `Failed to add upgrade credits for ${subscription.id}: ${error.message}`
+              );
             } else {
-              const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-                target_user_id: userId,
-                amount: calculation.creditsToAdd,
-                ref_id: creditRefId,
-                description: `Plan upgrade - ${previousPlanMetadata.name} → ${planMetadata.name} - ${calculation.creditsToAdd} credits (tier difference)`,
+              console.log('[WEBHOOK_CREDITS_UPGRADE_SUCCESS]', {
+                userId,
+                creditsAdded: calculation.creditsToAdd,
+                previousBalance: currentBalance,
+                newBalance: currentBalance + calculation.creditsToAdd,
+                creditRefId,
               });
-
-              if (error) {
-                console.error('[WEBHOOK_CREDITS_UPGRADE_ERROR]', {
-                  userId,
-                  error,
-                  creditsToAdd: calculation.creditsToAdd,
-                  creditRefId,
-                });
-                throw new Error(
-                  `Failed to add upgrade credits for ${subscription.id}: ${error.message}`
-                );
-              } else {
-                console.log('[WEBHOOK_CREDITS_UPGRADE_SUCCESS]', {
-                  userId,
-                  creditsAdded: calculation.creditsToAdd,
-                  previousBalance: currentBalance,
-                  newBalance: currentBalance + calculation.creditsToAdd,
-                  creditRefId,
-                });
-              }
             }
           } else {
             console.log('[WEBHOOK_CREDITS_UPGRADE_BLOCKED]', {
@@ -789,218 +660,206 @@ export class SubscriptionHandler {
           });
         }
 
-        // Send plan change email notification
-        try {
-          const { data: profileWithEmail } = await supabaseAdmin
-            .from('profiles')
-            .select('email')
-            .eq('id', userId)
-            .single();
-
-          if (profileWithEmail?.email) {
-            const emailService = getEmailService();
-            await emailService.send({
-              to: profileWithEmail.email,
-              template: 'subscription-update',
-              data: {
-                userName: profileWithEmail.email.split('@')[0] || 'there',
-                status: creditDifference > 0 ? 'upgraded' : 'changed',
-                action: `Your plan has been ${creditDifference > 0 ? 'upgraded' : 'changed'} from ${previousPlanMetadata.name} to ${planMetadata.name}`,
-                newPlan: planMetadata.name,
-                previousPlan: previousPlanMetadata.name,
-              },
-              userId,
-            });
+        notifyPlan = async (): Promise<void> => {
+          try {
+            const email = await readD1BillingEmail(database, userId);
+            if (email) {
+              const emailService = getEmailService();
+              await emailService.send({
+                to: email,
+                template: 'subscription-update',
+                data: {
+                  userName: email.split('@')[0] || 'there',
+                  status: creditDifference > 0 ? 'upgraded' : 'changed',
+                  action: `Your plan has been ${creditDifference > 0 ? 'upgraded' : 'changed'} from ${previousPlanMetadata.name} to ${planMetadata.name}`,
+                  newPlan: planMetadata.name,
+                  previousPlan: previousPlanMetadata.name,
+                },
+                userId,
+              });
+            }
+          } catch (emailError) {
+            // Log but don't fail the webhook
+            console.error('Failed to send plan change email:', emailError);
           }
-        } catch (emailError) {
-          // Log but don't fail the webhook
-          console.error('Failed to send plan change email:', emailError);
-        }
+        };
       }
     }
 
     // Update profile subscription status
     // IMPORTANT: Use plan key (e.g., 'pro') not display name (e.g., 'Professional')
     // This ensures getBatchLimit() and other tier-based logic works correctly
-    const { error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .update({
-        subscription_status: subscription.status,
-        subscription_tier: planMetadata.key,
-      })
-      .eq('id', userId);
+    const updated = await writeD1Subscription(database, observed, subscription, {
+      priceId: basePriceId,
+      plan: planMetadata,
+      start: currentPeriodStartISO,
+      end: currentPeriodEndISO,
+    });
+    if (updated) await notifyPlan?.();
 
-    if (profileError) {
-      console.error('[WEBHOOK_PROFILE_UPDATE_ERROR]', {
-        userId,
-        error: profileError,
-      });
-      throw new Error(`Failed to update profile subscription state: ${profileError.message}`);
-    } else {
-      console.log('[WEBHOOK_SUBSCRIPTION_UPDATE_COMPLETE]', {
-        userId,
-        subscriptionId: subscription.id,
-        plan: planMetadata.name,
-        status: subscription.status,
-        timestamp: new Date().toISOString(),
-      });
+    console.log('[WEBHOOK_SUBSCRIPTION_UPDATE_COMPLETE]', {
+      userId,
+      subscriptionId: subscription.id,
+      plan: planMetadata.name,
+      status: subscription.status,
+      timestamp: new Date().toISOString(),
+    });
 
-      const isAcceptedStatus = isAcceptedSubscriptionStatus(subscription.status);
-      const becameActiveFromIncomplete =
-        lifecycleAction === 'updated' &&
-        isAcceptedStatus &&
-        (existingSubscription?.status === 'incomplete' ||
-          previousStatus === 'incomplete' ||
-          options.previousStatus === 'incomplete');
-      const shouldEmitCreated =
-        isAcceptedStatus && (lifecycleAction === 'created' || becameActiveFromIncomplete);
-      const gaContext = {
-        ...(subscription.metadata?.ga_client_id
-          ? { gaClientId: subscription.metadata.ga_client_id }
-          : {}),
-        ...(subscription.metadata?.ga_session_id
-          ? { gaSessionId: subscription.metadata.ga_session_id }
-          : {}),
-      };
+    const isAcceptedStatus = isAcceptedSubscriptionStatus(subscription.status);
+    const becameActiveFromIncomplete =
+      lifecycleAction === 'updated' &&
+      isAcceptedStatus &&
+      (existingSubscription?.status === 'incomplete' ||
+        previousStatus === 'incomplete' ||
+        options.previousStatus === 'incomplete');
+    const shouldEmitCreated =
+      isAcceptedStatus && (lifecycleAction === 'created' || becameActiveFromIncomplete);
+    const gaContext = {
+      ...(subscription.metadata?.ga_client_id
+        ? { gaClientId: subscription.metadata.ga_client_id }
+        : {}),
+      ...(subscription.metadata?.ga_session_id
+        ? { gaSessionId: subscription.metadata.ga_session_id }
+        : {}),
+    };
 
-      // Later lifecycle events keep the GA client, not the checkout session.
-      const gaClientContext = gaContext.gaClientId ? { gaClientId: gaContext.gaClientId } : {};
+    // Later lifecycle events keep the GA client, not the checkout session.
+    const gaClientContext = gaContext.gaClientId ? { gaClientId: gaContext.gaClientId } : {};
 
-      // Creation semantics come from Stripe's lifecycle action, not from whether another
-      // webhook (usually checkout.session.completed) inserted the database row first.
-      if (shouldEmitCreated) {
-        await trackAnalyticsSafely(
-          'subscription_created',
+    // Creation semantics come from Stripe's lifecycle action, not from whether another
+    // webhook (usually checkout.session.completed) inserted the database row first.
+    if (shouldEmitCreated) {
+      await trackAnalyticsSafely(
+        'subscription_created',
+        {
+          plan: planMetadata.key,
+          amountCents: subscription.items.data[0]?.price.unit_amount || 0,
+          currency: (subscription.currency ?? 'usd').toLowerCase(),
+          billingInterval: subscription.items.data[0]?.price.recurring?.interval || 'month',
+          status: subscription.status,
+          subscriptionId: subscription.id,
+        },
+        {
+          apiKey: serverEnv.AMPLITUDE_API_KEY,
+          userId,
+          sourceObjectId: subscription.id,
+          lifecycleAction: 'subscription_created',
+          deduplicate: true,
+          ...gaContext,
+        }
+      );
+    } else if (isAcceptedStatus && lifecycleAction === 'updated') {
+      await trackAnalyticsSafely(
+        'subscription_updated',
+        {
+          plan: planMetadata.key,
+          amountCents: subscription.items.data[0]?.price.unit_amount || 0,
+          currency: (subscription.currency ?? 'usd').toLowerCase(),
+          billingInterval: subscription.items.data[0]?.price.recurring?.interval || 'month',
+          status: subscription.status,
+          subscriptionId: subscription.id,
+        },
+        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId, ...gaClientContext }
+      );
+
+      const isPlanChange = Boolean(
+        effectivePreviousPriceId && effectivePreviousPriceId !== basePriceId
+      );
+      const planChangeAmountCents = subscription.items.data[0]?.price.unit_amount || 0;
+
+      // Keep the subscription-change purchase signal for the legacy plan-change funnel. The
+      // invoice webhook remains the authoritative paid-revenue source and deduplication keeps
+      // retries from producing a second event for the same subscription transition.
+      if (isPlanChange && planChangeAmountCents > 0) {
+        void trackAnalyticsSafely(
+          'purchase_confirmed',
           {
-            plan: planMetadata.key,
-            amountCents: subscription.items.data[0]?.price.unit_amount || 0,
+            purchaseType: 'subscription',
+            sessionId: subscription.id,
+            pricingRegion: 'standard',
+            planTier: planMetadata.key,
+            amount: planChangeAmountCents,
+            amountCents: planChangeAmountCents,
             currency: (subscription.currency ?? 'usd').toLowerCase(),
-            billingInterval: subscription.items.data[0]?.price.recurring?.interval || 'month',
-            status: subscription.status,
-            subscriptionId: subscription.id,
+            source: 'subscription_plan_change',
+            stripeSubscriptionId: subscription.id,
+            ...(latestInvoiceId ? { stripeInvoiceId: latestInvoiceId } : {}),
+            priceId: basePriceId,
           },
           {
             apiKey: serverEnv.AMPLITUDE_API_KEY,
             userId,
             sourceObjectId: subscription.id,
-            lifecycleAction: 'subscription_created',
+            lifecycleAction: 'subscription_plan_change',
             deduplicate: true,
-            ...gaContext,
+            ...gaClientContext,
           }
-        );
-      } else if (isAcceptedStatus && lifecycleAction === 'updated') {
+        ).catch(error => {
+          console.error('[ANALYTICS] Plan-change purchase tracking failed', {
+            userId,
+            subscriptionId: subscription.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    }
+
+    if (
+      lifecycleAction === 'updated' &&
+      isAcceptedStatus &&
+      previousCancelAtPeriodEnd !== null &&
+      previousCancelAtPeriodEnd !== subscription.cancel_at_period_end
+    ) {
+      const reason = getCancellationReason(subscription, existingSubscription);
+      const cancellationOptions = {
+        apiKey: serverEnv.AMPLITUDE_API_KEY,
+        userId,
+        sourceObjectId: subscription.id,
+        deduplicate: true,
+        ...gaClientContext,
+      };
+
+      if (subscription.cancel_at_period_end) {
         await trackAnalyticsSafely(
-          'subscription_updated',
+          'subscription_cancel_scheduled',
           {
             plan: planMetadata.key,
-            amountCents: subscription.items.data[0]?.price.unit_amount || 0,
-            currency: (subscription.currency ?? 'usd').toLowerCase(),
-            billingInterval: subscription.items.data[0]?.price.recurring?.interval || 'month',
-            status: subscription.status,
             subscriptionId: subscription.id,
+            effectiveAt: resolveCancellationEffectiveAt(subscription, existingSubscription),
+            reasonCategory: reason.category,
+            reasonSource: reason.source,
           },
-          { apiKey: serverEnv.AMPLITUDE_API_KEY, userId, ...gaClientContext }
+          { ...cancellationOptions, lifecycleAction: 'subscription_cancel_scheduled' }
         );
-
-        const isPlanChange = Boolean(
-          effectivePreviousPriceId && effectivePreviousPriceId !== basePriceId
-        );
-        const planChangeAmountCents = subscription.items.data[0]?.price.unit_amount || 0;
-
-        // Keep the subscription-change purchase signal for the legacy plan-change funnel. The
-        // invoice webhook remains the authoritative paid-revenue source and deduplication keeps
-        // retries from producing a second event for the same subscription transition.
-        if (isPlanChange && planChangeAmountCents > 0) {
-          void trackAnalyticsSafely(
-            'purchase_confirmed',
-            {
-              purchaseType: 'subscription',
-              sessionId: subscription.id,
-              pricingRegion: 'standard',
-              planTier: planMetadata.key,
-              amount: planChangeAmountCents,
-              amountCents: planChangeAmountCents,
-              currency: (subscription.currency ?? 'usd').toLowerCase(),
-              source: 'subscription_plan_change',
-              stripeSubscriptionId: subscription.id,
-              ...(latestInvoiceId ? { stripeInvoiceId: latestInvoiceId } : {}),
-              priceId: basePriceId,
-            },
-            {
-              apiKey: serverEnv.AMPLITUDE_API_KEY,
-              userId,
-              sourceObjectId: subscription.id,
-              lifecycleAction: 'subscription_plan_change',
-              deduplicate: true,
-              ...gaClientContext,
-            }
-          ).catch(error => {
-            console.error('[ANALYTICS] Plan-change purchase tracking failed', {
-              userId,
-              subscriptionId: subscription.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
-        }
-      }
-
-      if (
-        lifecycleAction === 'updated' &&
-        isAcceptedStatus &&
-        previousCancelAtPeriodEnd !== null &&
-        previousCancelAtPeriodEnd !== subscription.cancel_at_period_end
-      ) {
-        const reason = getCancellationReason(subscription, existingSubscription);
-        const cancellationOptions = {
-          apiKey: serverEnv.AMPLITUDE_API_KEY,
-          userId,
-          sourceObjectId: subscription.id,
-          deduplicate: true,
-          ...gaClientContext,
-        };
-
-        if (subscription.cancel_at_period_end) {
-          await trackAnalyticsSafely(
-            'subscription_cancel_scheduled',
-            {
-              plan: planMetadata.key,
-              subscriptionId: subscription.id,
-              effectiveAt: resolveCancellationEffectiveAt(subscription, existingSubscription),
-              reasonCategory: reason.category,
-              reasonSource: reason.source,
-            },
-            { ...cancellationOptions, lifecycleAction: 'subscription_cancel_scheduled' }
-          );
-        } else {
-          await trackAnalyticsSafely(
-            'subscription_cancel_reversed',
-            {
-              plan: planMetadata.key,
-              subscriptionId: subscription.id,
-              reversedAt: dayjs().toISOString(),
-            },
-            { ...cancellationOptions, lifecycleAction: 'subscription_cancel_reversed' }
-          );
-        }
-      }
-
-      if (shouldEmitCreated || isAcceptedStatus) {
-        // Update user properties in Amplitude via $identify. This is observability only and
-        // must never turn a successful billing state update into a failed webhook.
-        const billingInterval = subscription.items.data[0]?.price.recurring?.interval || 'month';
+      } else {
         await trackAnalyticsSafely(
-          '$identify',
+          'subscription_cancel_reversed',
           {
-            $set: {
-              plan: planMetadata.key,
-              subscription_status: subscription.status,
-              subscription_started_at: new Date().toISOString(),
-              billing_interval: billingInterval === 'month' ? 'monthly' : billingInterval,
-            },
+            plan: planMetadata.key,
+            subscriptionId: subscription.id,
+            reversedAt: dayjs().toISOString(),
           },
-          { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
+          { ...cancellationOptions, lifecycleAction: 'subscription_cancel_reversed' }
         );
       }
+    }
+
+    if (shouldEmitCreated || isAcceptedStatus) {
+      // Update user properties in Amplitude via $identify. This is observability only and
+      // must never turn a successful billing state update into a failed webhook.
+      const billingInterval = subscription.items.data[0]?.price.recurring?.interval || 'month';
+      await trackAnalyticsSafely(
+        '$identify',
+        {
+          $set: {
+            plan: planMetadata.key,
+            subscription_status: subscription.status,
+            subscription_started_at: new Date().toISOString(),
+            billing_interval: billingInterval === 'month' ? 'monthly' : billingInterval,
+          },
+        },
+        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
+      );
     }
   }
 
@@ -1011,18 +870,20 @@ export class SubscriptionHandler {
     subscription: Stripe.Subscription,
     _options: ISubscriptionWebhookOptions = {}
   ): Promise<void> {
-    const customerId = subscription.customer as string;
+    const customerId =
+      typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
+    const database = configuredApplicationDatabase();
+    if (!customerId) throw new Error('Stripe subscription cancellation is missing its customer');
+    if (subscription.status !== 'canceled')
+      throw new Error('Stripe subscription deletion must have canceled status');
+    const d1State = await readD1SubscriptionDeletion(database, customerId, subscription.id);
 
     // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const userId = d1State?.userId;
 
     // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
     // In production, throw error so Stripe will retry
-    if (!profile) {
+    if (!userId) {
       if (isTest()) {
         console.warn(
           `[WEBHOOK_TEST_MODE] No profile found for customer ${customerId} - skipping in test mode`,
@@ -1042,23 +903,8 @@ export class SubscriptionHandler {
       throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
     }
 
-    const userId = profile.id;
-
-    let storedSubscription: IStoredSubscriptionLifecycleState | null = null;
-    try {
-      const { data } = await supabaseAdmin
-        .from('subscriptions')
-        .select('price_id, cancellation_reason, current_period_end')
-        .eq('id', subscription.id)
-        .maybeSingle();
-      storedSubscription = data as IStoredSubscriptionLifecycleState | null;
-    } catch (error) {
-      // Deletion must still converge billing state if the optional reason lookup is unavailable.
-      console.error('[WEBHOOK_CANCELLATION_CONTEXT_UNAVAILABLE]', {
-        subscriptionId: subscription.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const storedSubscription: IStoredSubscriptionLifecycleState | null =
+      d1State?.subscription ?? null;
 
     let planKey = subscription.metadata?.plan_key || undefined;
     if (!planKey && storedSubscription?.price_id) {
@@ -1071,53 +917,39 @@ export class SubscriptionHandler {
       ? { gaClientId: subscription.metadata.ga_client_id }
       : {};
 
-    // Update subscription status
-    const { error: subError } = await supabaseAdmin
-      .from('subscriptions')
-      .update({
-        status: 'canceled',
-        canceled_at: dayjs().toISOString(),
-      })
-      .eq('id', subscription.id);
+    const result = await applyD1SubscriptionDeletion(
+      database,
+      userId,
+      customerId,
+      subscription.id,
+      isoFromUnixTimestamp(subscription.canceled_at) ?? effectiveAt
+    );
+    if (!result.changed) return;
+    const resetPlan = result.profileReset;
 
-    if (subError) {
-      console.error('Error updating canceled subscription:', subError);
-    }
+    console.log(`Canceled subscription for user ${userId}`);
 
-    // Update profile
-    const { error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .update({
-        subscription_status: 'canceled',
-        subscription_tier: null,
-      })
-      .eq('id', userId);
+    await trackAnalyticsSafely(
+      'subscription_canceled',
+      {
+        plan: planKey || 'unknown',
+        subscriptionId: subscription.id,
+        effectiveAt,
+        reasonCategory: cancellationReason.category,
+        reasonSource: cancellationReason.source,
+      },
+      {
+        apiKey: serverEnv.AMPLITUDE_API_KEY,
+        userId,
+        sourceObjectId: subscription.id,
+        lifecycleAction: 'subscription_canceled',
+        deduplicate: true,
+        ...gaContext,
+      }
+    );
 
-    if (profileError) {
-      console.error('Error updating profile subscription status:', profileError);
-    } else {
-      console.log(`Canceled subscription for user ${userId}`);
-
-      await trackAnalyticsSafely(
-        'subscription_canceled',
-        {
-          plan: planKey || 'unknown',
-          subscriptionId: subscription.id,
-          effectiveAt,
-          reasonCategory: cancellationReason.category,
-          reasonSource: cancellationReason.source,
-        },
-        {
-          apiKey: serverEnv.AMPLITUDE_API_KEY,
-          userId,
-          sourceObjectId: subscription.id,
-          lifecycleAction: 'subscription_canceled',
-          deduplicate: true,
-          ...gaContext,
-        }
-      );
-
-      // Update user properties in Amplitude - set plan to 'free'
+    // Update user properties in Amplitude - set plan to 'free'
+    if (resetPlan)
       await trackAnalyticsSafely(
         '$identify',
         {
@@ -1130,32 +962,26 @@ export class SubscriptionHandler {
         { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
       );
 
-      // Send cancellation email notification
-      try {
-        const { data: profileWithEmail } = await supabaseAdmin
-          .from('profiles')
-          .select('email')
-          .eq('id', userId)
-          .single();
-
-        if (profileWithEmail?.email) {
-          const emailService = getEmailService();
-          await emailService.send({
-            to: profileWithEmail.email,
-            template: 'subscription-update',
-            data: {
-              userName: profileWithEmail.email.split('@')[0] || 'there',
-              status: 'canceled',
-              action:
-                'Your subscription has been canceled. Your remaining credits will be available until the end of your billing period.',
-            },
-            userId,
-          });
-        }
-      } catch (emailError) {
-        // Log but don't fail the webhook
-        console.error('Failed to send cancellation email:', emailError);
+    // Send cancellation email notification
+    try {
+      const email = await readD1BillingEmail(database, userId);
+      if (email) {
+        const emailService = getEmailService();
+        await emailService.send({
+          to: email,
+          template: 'subscription-update',
+          data: {
+            userName: email.split('@')[0] || 'there',
+            status: 'canceled',
+            action:
+              'Your subscription has been canceled. Your remaining credits will be available until the end of your billing period.',
+          },
+          userId,
+        });
       }
+    } catch (emailError) {
+      // Log but don't fail the webhook
+      console.error('Failed to send cancellation email:', emailError);
     }
   }
 
@@ -1164,35 +990,14 @@ export class SubscriptionHandler {
    */
   static async handleTrialWillEnd(subscription: Stripe.Subscription): Promise<void> {
     const customerId = subscription.customer as string;
+    const database = configuredApplicationDatabase();
+    const observed = await observeD1Subscription(database, subscription.id, customerId);
 
     // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id, email')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
-    // In test mode, handle unknown customers gracefully since stripe_customer_id mapping won't exist
-    // In production, throw error so Stripe will retry
-    if (!profile) {
-      if (isTest()) {
-        console.warn(
-          `[WEBHOOK_TEST_MODE] No profile found for customer ${customerId} - skipping in test mode`,
-          {
-            subscriptionId: subscription.id,
-            customerId,
-            timestamp: new Date().toISOString(),
-          }
-        );
-        return; // Return early in test mode - webhook returns 200
-      }
-      console.error(`[WEBHOOK_RETRY] No profile found for customer ${customerId}`, {
-        subscriptionId: subscription.id,
-        customerId,
-        timestamp: new Date().toISOString(),
-      });
-      throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
-    }
+    const profile = {
+      id: observed.user_id,
+      email: await readD1BillingEmail(database, observed.user_id),
+    };
 
     const userId = profile.id;
     const trialEnd = (subscription as IStripeSubscriptionExtended).trial_end as number | null;
@@ -1224,21 +1029,6 @@ export class SubscriptionHandler {
       // Log but don't fail the webhook
       console.error('Failed to send trial ending email:', emailError);
     }
-
-    // Log this notification attempt for tracking
-    await supabaseAdmin.from('credit_transactions').insert({
-      user_id: userId,
-      amount: 0,
-      balance_after: 0,
-      type: 'trial_warning',
-      description: `Trial ending in ${daysUntilEnd} days`,
-      metadata: {
-        subscription_id: subscription.id,
-        trial_end_date: trialEndDate.toISOString(),
-        days_remaining: daysUntilEnd,
-        email: profile.email,
-      },
-    });
   }
 
   /**
@@ -1247,77 +1037,6 @@ export class SubscriptionHandler {
   static async handleSubscriptionScheduleCompleted(
     schedule: Stripe.SubscriptionSchedule
   ): Promise<void> {
-    const subscriptionId = schedule.subscription;
-
-    if (!subscriptionId) {
-      console.log(`Schedule ${schedule.id} has no subscription, skipping`);
-      return;
-    }
-
-    console.log(
-      `[SCHEDULE_COMPLETED] Schedule ${schedule.id} completed for subscription ${subscriptionId}`
-    );
-
-    // Get the subscription from our database
-    const { data: subscription, error: subError } = await supabaseAdmin
-      .from('subscriptions')
-      .select('id, user_id, scheduled_price_id, price_id')
-      .eq('id', subscriptionId)
-      .maybeSingle();
-
-    if (subError || !subscription) {
-      console.error(`No subscription found for schedule completion: ${subscriptionId}`, subError);
-      throw new Error(`Subscription lookup failed for completed schedule ${schedule.id}`);
-    }
-
-    const scheduledPriceId = subscription.scheduled_price_id;
-
-    // Clear the scheduled fields since the schedule has completed
-    const { error: updateError } = await supabaseAdmin
-      .from('subscriptions')
-      .update({
-        scheduled_price_id: null,
-        scheduled_change_date: null,
-        price_id: scheduledPriceId || subscription.price_id, // Update to new price
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', subscriptionId);
-
-    if (updateError) {
-      console.error(
-        `Error clearing scheduled downgrade for subscription ${subscriptionId}:`,
-        updateError
-      );
-      throw new Error(`Failed to converge completed schedule ${schedule.id}`);
-    }
-
-    // If this was a scheduled downgrade, update the profile tier
-    // NOTE: Credit allocation is handled exclusively by handleInvoicePaymentSucceeded
-    // to avoid double-granting credits (the schedule completion triggers a new invoice)
-    if (scheduledPriceId) {
-      const newPlan = getPlanForPriceId(scheduledPriceId);
-
-      if (newPlan) {
-        // Update profile tier
-        // IMPORTANT: Use plan.key (e.g., 'pro') not plan.name (e.g., 'Professional')
-        const { error: profileUpdateError } = await supabaseAdmin
-          .from('profiles')
-          .update({
-            subscription_tier: newPlan.key,
-          })
-          .eq('id', subscription.user_id);
-        if (profileUpdateError) {
-          throw new Error(`Failed to update profile for completed schedule ${schedule.id}`);
-        }
-
-        console.log(
-          `[SCHEDULE_DOWNGRADE_TIER_UPDATED] User ${subscription.user_id} tier updated to ${newPlan.key} for ${newPlan.name} plan. Credits will be allocated by invoice handler.`
-        );
-      }
-    }
-
-    console.log(
-      `[SCHEDULE_COMPLETED_DONE] Cleared scheduled downgrade for subscription ${subscriptionId}`
-    );
+    return applyD1ScheduleCompletion(configuredApplicationDatabase(), schedule);
   }
 }

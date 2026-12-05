@@ -1,6 +1,5 @@
 import { test, expect } from '../test-fixtures';
 import { PricingPage } from '../pages/PricingPage';
-import { TestContext } from '../helpers';
 
 const AUTH_CHECKOUT_TOAST = 'Please sign in or create an account to complete your purchase';
 
@@ -17,23 +16,13 @@ function authCheckoutFeedback(page: Parameters<typeof test>[1]['page'], modalId:
  * Strategy:
  * - Pricing page tests: Public page, no auth needed
  * - Checkout flow tests: Mock the /api/checkout endpoint to bypass Stripe
- * - Billing page tests: Enhanced with TestContext for better test management
+ * - Billing page tests: Enhanced page objects for better test management
  *
  * The tests focus on validating the frontend behavior with mocked API responses
  * while leveraging enhanced page object patterns for better reliability.
  */
 
 test.describe('Billing E2E Tests', () => {
-  let ctx: TestContext;
-
-  test.beforeAll(async () => {
-    ctx = new TestContext();
-  });
-
-  test.afterAll(async () => {
-    await ctx.cleanup();
-  });
-
   test.describe('Checkout Flow - Unauthenticated User', () => {
     let pricingPage: PricingPage;
 

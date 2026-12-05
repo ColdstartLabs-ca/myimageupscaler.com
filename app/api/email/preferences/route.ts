@@ -1,30 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
-import { getAuthenticatedUser } from '@server/middleware/getAuthenticatedUser';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { patchEmailPreferences, readEmailPreferences } from '@server/cloudflare/email-preferences';
 import { updatePreferencesSchema } from '@shared/validation/email.schema';
-import { getEmailLifecycleService } from '@server/services/email-lifecycle.service';
 import { trackServerEvent } from '@server/analytics';
 import { serverEnv } from '@shared/config/env';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
-    const user = await getAuthenticatedUser(request);
-    if (!user) {
+    const database = configuredApplicationDatabase();
+    const userId = request.headers.get('x-user-id');
+    if (!userId) {
       return NextResponse.json(
         { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
         { status: 401 }
       );
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('email_preferences')
-      .select('*')
-      .eq('user_id', user.id)
-      .single();
-
-    if (error && error.code !== 'PGRST116') {
-      throw error;
-    }
+    const data = await readEmailPreferences(database, userId);
 
     // Return defaults if no preferences exist
     return NextResponse.json({
@@ -46,8 +38,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
 export async function PATCH(request: NextRequest): Promise<NextResponse> {
   try {
-    const user = await getAuthenticatedUser(request);
-    if (!user) {
+    const database = configuredApplicationDatabase();
+    const userId = request.headers.get('x-user-id');
+    if (!userId) {
       return NextResponse.json(
         { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
         { status: 401 }
@@ -71,34 +64,13 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('email_preferences')
-      .upsert({
-        user_id: user.id,
-        ...validated.data,
-        updated_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
+    const data = await patchEmailPreferences(database, userId, validated.data);
 
     if (
       validated.data.marketing_emails === false ||
       validated.data.product_updates === false ||
       validated.data.low_credit_alerts === false
     ) {
-      const lifecycleService = getEmailLifecycleService();
-      await lifecycleService.recordLifecycleEvent({
-        userId: user.id,
-        eventType: 'unsubscribed',
-        metadata: {
-          marketing_emails: validated.data.marketing_emails,
-          product_updates: validated.data.product_updates,
-          low_credit_alerts: validated.data.low_credit_alerts,
-        },
-      });
-      await lifecycleService.cancelPendingForUser(user.id, 'email_preference_opt_out');
       await trackServerEvent(
         'email_lifecycle_unsubscribed',
         {
@@ -106,7 +78,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
           product_updates: validated.data.product_updates,
           low_credit_alerts: validated.data.low_credit_alerts,
         },
-        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId: user.id }
+        { apiKey: serverEnv.AMPLITUDE_API_KEY, userId }
       );
     }
 

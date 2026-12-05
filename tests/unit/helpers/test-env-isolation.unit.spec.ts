@@ -2,42 +2,17 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const { mockCreateClient } = vi.hoisted(() => ({ mockCreateClient: vi.fn() }));
-vi.mock('@supabase/supabase-js', () => ({ createClient: mockCreateClient }));
+import { applyIsolatedTestEnv, buildIsolatedTestEnv } from '../../helpers/test-env-isolation';
 
-import {
-  applyIsolatedTestEnv,
-  assertSafeTestDatabaseTarget,
-  buildIsolatedTestEnv,
-  MOCK_SUPABASE_URL,
-} from '../../helpers/test-env-isolation';
-import { cleanupOldTestUsers, resetTestUser } from '../../helpers/test-user-reset';
-import { TestDataManager } from '../../helpers/test-data-manager';
-
-// Synthetic values only. The production ref is the public project id, not a secret.
-const PROD_URL = 'https://xqysaylskffsfwunczbd.supabase.co';
-const jwt = (payload: object) =>
-  `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
-const PROD_SERVICE_JWT = jwt({
-  iss: 'supabase',
-  ref: 'xqysaylskffsfwunczbd',
-  role: 'service_role',
-});
-const OTHER_PROJECT_JWT = jwt({ iss: 'supabase', ref: 'abcdefghijklmnopqrst', role: 'anon' });
-const LOCAL_DEMO_JWT = jwt({ iss: 'supabase-demo', role: 'service_role' });
-const OWNED_LOCAL = 'http://127.0.0.1:55421';
-
+// Synthetic values only.
 const maliciousInherited = {
   PATH: '/usr/bin',
   HOME: '/home/tester',
   TEST_PORT: '3456',
   ENV: 'production',
   NEXT_PUBLIC_ENV: 'production',
-  NEXT_PUBLIC_SUPABASE_URL: PROD_URL,
-  SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT,
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: PROD_SERVICE_JWT,
   STRIPE_SECRET_KEY: 'sk_live_synthetic',
   REPLICATE_API_TOKEN: 'r8_synthetic',
   BREVO_API_KEY: 'xkeysib-synthetic',
@@ -45,74 +20,11 @@ const maliciousInherited = {
   ALLOW_PRODUCTION_TESTS: 'true',
 };
 
-function dbEnv(url: string | undefined, extra: Record<string, string> = {}) {
-  return {
-    ENV: 'test',
-    NEXT_PUBLIC_ENV: 'test',
-    NEXT_PUBLIC_SUPABASE_URL: url,
-    SUPABASE_SERVICE_ROLE_KEY: 'synthetic-service-key',
-    NEXT_PUBLIC_SUPABASE_ANON_KEY: 'synthetic-anon-key',
-    ...extra,
-  };
-}
-
-describe('assertSafeTestDatabaseTarget', () => {
-  it.each([
-    ['missing', dbEnv(undefined)],
-    ['malformed', dbEnv('not a url')],
-    ['canonical production', dbEnv(PROD_URL)],
-    ['production even with an explicit override', dbEnv(PROD_URL, { MIU_TEST_DB_URL: PROD_URL })],
-    ['another remote project', dbEnv('https://test-project.supabase.co')],
-    ['undeclared loopback', dbEnv(OWNED_LOCAL)],
-    ['declaration mismatch', dbEnv(OWNED_LOCAL, { MIU_TEST_DB_URL: 'http://127.0.0.1:55422' })],
-    [
-      'the unrelated local Supabase stack',
-      dbEnv('http://127.0.0.1:54321', { MIU_TEST_DB_URL: 'http://127.0.0.1:54321' }),
-    ],
-    [
-      'loopback with a production key claim',
-      dbEnv(OWNED_LOCAL, {
-        MIU_TEST_DB_URL: OWNED_LOCAL,
-        SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT,
-      }),
-    ],
-    [
-      'loopback with a hosted-project key claim',
-      dbEnv(OWNED_LOCAL, {
-        MIU_TEST_DB_URL: OWNED_LOCAL,
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: OTHER_PROJECT_JWT,
-      }),
-    ],
-    [
-      'loopback with a new-format secret key',
-      dbEnv(OWNED_LOCAL, {
-        MIU_TEST_DB_URL: OWNED_LOCAL,
-        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_synthetic',
-      }),
-    ],
-  ])('refuses a %s target', (_label, env) => {
-    expect(() => assertSafeTestDatabaseTarget(env)).toThrow(/Unsafe test environment/);
-  });
-
-  it('accepts only the harness mock sentinel', () => {
-    expect(() => assertSafeTestDatabaseTarget(dbEnv(MOCK_SUPABASE_URL))).not.toThrow();
-    expect(() =>
-      assertSafeTestDatabaseTarget(
-        dbEnv(OWNED_LOCAL, {
-          MIU_TEST_DB_URL: OWNED_LOCAL,
-          SUPABASE_SERVICE_ROLE_KEY: LOCAL_DEMO_JWT,
-        })
-      )
-    ).toThrow(/real-database tests are blocked/);
-  });
-});
-
 describe('buildIsolatedTestEnv', () => {
   it('drops every inherited production credential and provider key', () => {
     const env = buildIsolatedTestEnv(maliciousInherited, undefined);
 
-    expect(env.NEXT_PUBLIC_SUPABASE_URL).toBe(MOCK_SUPABASE_URL);
-    expect(Object.values(env).join('\n')).not.toMatch(/xqysaylskffsfwunczbd|sk_live_|r8_|xkeysib/);
+    expect(Object.values(env).join('\n')).not.toMatch(/sk_live_|r8_|xkeysib/);
     for (const key of [
       'REPLICATE_API_TOKEN',
       'BREVO_API_KEY',
@@ -131,18 +43,11 @@ describe('buildIsolatedTestEnv', () => {
       STRIPE_SECRET_KEY: 'sk_test_dummy_key',
       NEXT_PUBLIC_BASE_URL: 'https://myimageupscaler.com',
     });
-    expect(() => assertSafeTestDatabaseTarget(env)).not.toThrow();
   });
 
   it.each([
-    ['a production URL', { NEXT_PUBLIC_SUPABASE_URL: PROD_URL }],
-    ['a production key claim', { SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT }],
-    [
-      'a production ref in any variable',
-      { DATABASE_URL: 'postgres://db.xqysaylskffsfwunczbd.supabase.co' },
-    ],
     ['a live Stripe key', { STRIPE_WEBHOOK_SECRET: 'sk_live_synthetic' }],
-    ['a remote project URL', { NEXT_PUBLIC_SUPABASE_URL: 'https://test-project.supabase.co' }],
+    ['a restricted live key', { OTHER_KEY: 'rk_live_synthetic' }],
   ])(
     'fails closed when .env.test contains %s, even with ENV=test and an override',
     (_l, unsafe) => {
@@ -173,14 +78,13 @@ describe('applyIsolatedTestEnv', () => {
   it('replaces the target environment in place', () => {
     const target: Record<string, string | undefined> = { ...maliciousInherited };
     applyIsolatedTestEnv(target, path.join(dir, '.env.test'));
-    expect(target.SUPABASE_SERVICE_ROLE_KEY).not.toBe(PROD_SERVICE_JWT);
     expect(target).not.toHaveProperty('REPLICATE_API_TOKEN');
-    expect(target.NEXT_PUBLIC_SUPABASE_URL).toBe(MOCK_SUPABASE_URL);
+    expect(target.STRIPE_SECRET_KEY).toBe('sk_test_dummy_key');
   });
 
   it('refuses an unsafe .env.test file before mutating anything', () => {
     const file = path.join(dir, '.env.test');
-    writeFileSync(file, `NEXT_PUBLIC_SUPABASE_URL=${PROD_URL}\nENV=test\n`);
+    writeFileSync(file, 'STRIPE_SECRET_KEY=sk_live_synthetic\nENV=test\n');
     const target: Record<string, string | undefined> = { PATH: '/usr/bin' };
     expect(() => applyIsolatedTestEnv(target, file)).toThrow(/Unsafe test environment/);
     expect(target).toEqual({ PATH: '/usr/bin' });
@@ -204,150 +108,26 @@ describe('applyIsolatedTestEnv', () => {
     );
 
   it('dev server entrypoint guard exits non-zero for production and Next-auto-loaded env files', () => {
-    writeFileSync(path.join(dir, '.env.test'), `ENV=test\nNEXT_PUBLIC_SUPABASE_URL=${PROD_URL}\n`);
+    writeFileSync(
+      path.join(dir, '.env.test'),
+      'ENV=test\nSTRIPE_WEBHOOK_SECRET=sk_live_synthetic\n'
+    );
     const prod = runServerGuard({ ENV: 'test' });
     expect(prod.status).toBe(1);
     expect(prod.stderr).toMatch(/Unsafe test environment/);
 
     rmSync(path.join(dir, '.env.test'));
     writeFileSync(path.join(dir, '.env.local'), 'REPLICATE_API_TOKEN=r8_synthetic\n');
-    const autoLoaded = runServerGuard({ NEXT_PUBLIC_SUPABASE_URL: MOCK_SUPABASE_URL });
+    const autoLoaded = runServerGuard({ ENV: 'test' });
     expect(autoLoaded.status).toBe(1);
     expect(autoLoaded.stderr).toMatch(/\.env\.local would be auto-loaded/);
   });
 
   // Exit status + no safety error; benign runtime warnings (e.g. Node 26 DEP0205) are allowed.
-  it('dev server entrypoint guard passes the isolated mock environment', () => {
+  it('dev server entrypoint guard passes the isolated environment', () => {
     const mock = runServerGuard(maliciousInherited);
     expect(mock.stderr).not.toMatch(/Unsafe test environment|refused/i);
     expect(mock.status).toBe(0);
-  });
-});
-
-describe('destructive helpers refuse unsafe targets before any client exists', () => {
-  beforeEach(() => vi.clearAllMocks());
-  afterEach(() => vi.unstubAllEnvs());
-
-  function stub(env: Record<string, string | undefined>) {
-    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value ?? '');
-  }
-
-  it('cleanupOldTestUsers refuses production even with ENV=test and an override', async () => {
-    stub({
-      ...dbEnv(PROD_URL),
-      SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT,
-      MIU_TEST_DB_URL: PROD_URL,
-    });
-    await expect(cleanupOldTestUsers()).rejects.toThrow(/Unsafe test environment/);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-
-  it('cleanupOldTestUsers does nothing against the mock-only target', async () => {
-    stub({ ...dbEnv(MOCK_SUPABASE_URL), MIU_TEST_DB_URL: '' });
-    await expect(cleanupOldTestUsers()).resolves.toBe(0);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-
-  it('resetTestUser refuses production and the mock-only target', async () => {
-    stub({ ...dbEnv(PROD_URL), MIU_TEST_DB_URL: '' });
-    await expect(resetTestUser()).rejects.toThrow(/Unsafe test environment/);
-    stub({ NEXT_PUBLIC_SUPABASE_URL: MOCK_SUPABASE_URL });
-    await expect(resetTestUser()).rejects.toThrow(/Real-database test helpers are disabled/);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-
-  it('TestDataManager refuses production outside test mode', () => {
-    stub({ ...dbEnv(PROD_URL), ENV: 'development', MIU_TEST_DB_URL: '' });
-    expect(() => new TestDataManager()).toThrow(/Unsafe test environment/);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-});
-
-describe('review blockers (2026-10-03)', () => {
-  const DECLARED_LOOPBACK = { ...dbEnv(OWNED_LOCAL), MIU_TEST_DB_URL: OWNED_LOCAL };
-  beforeEach(() => vi.clearAllMocks());
-  afterEach(() => vi.unstubAllEnvs());
-
-  function stub(env: Record<string, string | undefined>) {
-    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value ?? '');
-  }
-
-  // Blocker 1: a self-declared loopback URL is not a provisioned, verified MIU test DB.
-  it('keeps every real-database helper closed for a self-declared loopback target', async () => {
-    expect(() => assertSafeTestDatabaseTarget(DECLARED_LOOPBACK)).toThrow(
-      /Unsafe test environment/
-    );
-    stub(DECLARED_LOOPBACK);
-    await expect(resetTestUser()).rejects.toThrow(/Real-database test helpers are disabled/);
-    await expect(cleanupOldTestUsers()).rejects.toThrow(/Real-database test helpers are disabled/);
-    stub({ ...DECLARED_LOOPBACK, ENV: 'development' });
-    expect(() => new TestDataManager()).toThrow(/Real-database test helpers are disabled/);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-
-  // Blockers 2 + 6: helpers build clients from the cached @shared/config/env snapshot.
-  async function importWithCachedEnv(cached: Record<string, string | undefined>) {
-    vi.resetModules();
-    stub(cached);
-    await import('@shared/config/env');
-    vi.unstubAllEnvs();
-    stub({ ...DECLARED_LOOPBACK });
-    const [{ AccountCreationHarness }, { uploadUpscaleInput }] = await Promise.all([
-      import('../../helpers/account-creation-e2e'),
-      import('../../helpers/upscale-input'),
-    ]);
-    return { AccountCreationHarness, uploadUpscaleInput };
-  }
-
-  it.each([
-    ['production', { ...dbEnv(PROD_URL), SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT }],
-    ['the mock sentinel', dbEnv(MOCK_SUPABASE_URL)],
-  ])(
-    'refuses the cached %s client config before any request, even when process.env looks safe',
-    async (_label, cached) => {
-      const { AccountCreationHarness, uploadUpscaleInput } = await importWithCachedEnv(cached);
-      const api = { post: vi.fn() };
-
-      expect(() => new AccountCreationHarness()).toThrow(
-        /Unsafe test environment|Real-database test helpers are disabled/
-      );
-      await expect(
-        uploadUpscaleInput(api as never, {
-          dataUrl: 'data:image/png;base64,AA==',
-          mimeType: 'image/png',
-        })
-      ).rejects.toThrow(/Unsafe test environment|Real-database test helpers are disabled/);
-      expect(api.post).not.toHaveBeenCalled();
-      expect(mockCreateClient).not.toHaveBeenCalled();
-    }
-  );
-
-  it('uploadUpscaleInput requests no upload grant when its storage client config is unsafe', async () => {
-    const { uploadUpscaleInput } = await importWithCachedEnv({
-      ...dbEnv(PROD_URL),
-      SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT,
-    });
-    const api = {
-      post: vi
-        .fn()
-        .mockResolvedValue({ status: 500, raw: { ok: () => false }, json: async () => ({}) }),
-    };
-    await expect(
-      uploadUpscaleInput(api as never, {
-        dataUrl: 'data:image/png;base64,AA==',
-        mimeType: 'image/png',
-      })
-    ).rejects.toThrow(/Unsafe test environment/);
-    expect(api.post).not.toHaveBeenCalled();
-  });
-
-  it('cached production config is reported as unsafe, not merely disabled', async () => {
-    const { AccountCreationHarness } = await importWithCachedEnv({
-      ...dbEnv(PROD_URL),
-      SUPABASE_SERVICE_ROLE_KEY: PROD_SERVICE_JWT,
-    });
-    expect(() => new AccountCreationHarness()).toThrow(/Unsafe test environment/);
-    expect(mockCreateClient).not.toHaveBeenCalled();
   });
 
   // Blockers 3 + 5: explicit allowlists, no prefix or token-pattern trust.

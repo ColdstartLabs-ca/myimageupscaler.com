@@ -1,9 +1,6 @@
 import { test, expect } from '../test-fixtures';
 import type { Page } from '@playwright/test';
-import {
-  setupAuthenticatedState,
-  setupAuthenticatedStateWithSupabase,
-} from '../helpers/auth-helpers';
+import { setupAuthenticatedState, setupAuthenticatedStateWithMocks } from '../helpers/auth-helpers';
 
 async function uploadImageAndWaitForMobileQualitySelector(page: Page) {
   const fileChooserPromise = page.waitForEvent('filechooser');
@@ -59,7 +56,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
       page,
     }) => {
       // Authenticated user arriving after post-auth redirect
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null,
         profile: {
           id: 'test-user-checkout-modal',
@@ -86,7 +83,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     });
 
     test('should not open checkout when ?checkout param is missing', async ({ page }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null,
         profile: {
           id: 'test-user-no-checkout',
@@ -105,7 +102,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     });
 
     test('should only open one checkout modal instance', async ({ page }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null,
         profile: {
           id: 'test-user-one-modal',
@@ -130,7 +127,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     });
 
     test('should close checkout modal when close button is clicked', async ({ page }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null,
         profile: {
           id: 'test-user-close-modal',
@@ -171,7 +168,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
         { key: sessionStorageKey, tier: testTier }
       );
 
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null,
         profile: {
           id: 'test-user-preserve-model',
@@ -198,7 +195,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     });
 
     test('should preserve originating model across same-origin navigation', async ({ page }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null,
         profile: {
           id: 'test-user-same-origin',
@@ -235,9 +232,9 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     test('should set originating model in sessionStorage when locked tier is clicked', async ({
       page,
     }) => {
-      // Use setupAuthenticatedStateWithSupabase to properly mock all user data
+      // Use setupAuthenticatedStateWithMocks to properly mock all user data
       // This ensures isFreeUser is computed correctly in the workspace
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null, // Free user
         profile: {
           id: 'test-free-user',
@@ -297,7 +294,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     });
 
     test('should not set originating model when free tier is selected', async ({ page }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null, // Free user
         profile: {
           id: 'test-free-user-2',
@@ -347,7 +344,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     test('should open model gallery from mobile quality selector in active workspace', async ({
       page,
     }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null, // Free user
         profile: {
           id: 'test-free-user-4',
@@ -381,7 +378,7 @@ test.describe('Upgrade Funnel - Post-Auth Redirect', () => {
     test('should complete full flow: locked model click → sessionStorage → direct checkout modal', async ({
       page,
     }) => {
-      await setupAuthenticatedStateWithSupabase(page, {
+      await setupAuthenticatedStateWithMocks(page, {
         subscription: null, // Free user
         profile: {
           id: 'test-free-user-5',

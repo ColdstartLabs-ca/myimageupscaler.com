@@ -2,15 +2,12 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  from: vi.fn(),
   insert: vi.fn(),
   trackServerEvent: vi.fn(),
 }));
 
 vi.mock('@server/analytics', () => ({ trackServerEvent: mocks.trackServerEvent }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.from },
-}));
+vi.mock('@server/cloudflare/processing-jobs', () => ({ writeProcessingJob: mocks.insert }));
 vi.mock('@shared/config/env', () => ({
   serverEnv: { AMPLITUDE_API_KEY: 'test-amplitude-key' },
 }));
@@ -31,8 +28,7 @@ function request(body: unknown, userId = 'user-1'): NextRequest {
 describe('POST /api/upscale/failure-observation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.from.mockReturnValue({ insert: mocks.insert });
-    mocks.insert.mockResolvedValue({ error: null });
+    mocks.insert.mockResolvedValue(undefined);
     mocks.trackServerEvent.mockResolvedValue(true);
   });
 

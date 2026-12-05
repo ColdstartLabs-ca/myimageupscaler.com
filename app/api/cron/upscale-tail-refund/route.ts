@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
 import { serverEnv } from '@shared/config/env';
 import { UUID_V4_PATTERN } from '@shared/validation/uuid';
 import { NextRequest, NextResponse } from 'next/server';
@@ -40,46 +40,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const { jobId, outcome, rayId } = parsed.data;
-  const { data: reservation, error: lookupError } = await supabaseAdmin
-    .from('processing_credit_reservations')
-    .select('user_id, status, failure_reason')
-    .eq('job_id', jobId)
-    .maybeSingle();
-
-  if (lookupError) {
-    console.error('Tail refund reservation lookup failed', {
-      jobId,
-      outcome,
-      error: lookupError.message,
-    });
-    return NextResponse.json({ success: false, refunded: false }, { status: 503 });
-  }
-
-  if (
-    !reservation ||
-    reservation.status !== 'processing' ||
-    reservation.failure_reason !== workerRayBinding(rayId)
-  ) {
+  const rayBinding = workerRayBinding(rayId);
+  try {
+    const cloudflare = configuredCreditAuthority<{
+      observeTail(
+        jobId: string,
+        outcome: z.infer<typeof hardWorkerOutcomes>,
+        rayBinding: string
+      ): Promise<'legacy' | 'handled'>;
+    }>();
+    await cloudflare.authority.observeTail(jobId, outcome, rayBinding);
     return NextResponse.json({ success: true, refunded: false });
-  }
-
-  const { data: refunded, error: refundError } = await supabaseAdmin.rpc(
-    'refund_processing_credit_reservation',
-    {
-      p_user_id: reservation.user_id,
-      p_job_id: jobId,
-      p_failure_reason: `tail_observed_${outcome}`,
-    }
-  );
-
-  if (refundError) {
-    console.error('Tail-observed Worker failure refund failed', {
-      jobId,
-      outcome,
-      error: refundError.message,
-    });
+  } catch (error) {
+    console.error('Tail observation credit authority unavailable', { jobId, outcome, error });
     return NextResponse.json({ success: false, refunded: false }, { status: 503 });
   }
-
-  return NextResponse.json({ success: true, refunded: refunded === true });
 }

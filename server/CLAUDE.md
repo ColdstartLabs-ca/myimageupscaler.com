@@ -12,11 +12,11 @@ Server-side code including API handlers, middleware, and external service integr
 - External API integrations
 - Utility functions for server operations
 
-### Supabase (`server/supabase/`)
+### Cloudflare (`server/cloudflare/`)
 
-- Database queries and operations
-- Authentication helpers
-- Row Level Security (RLS) policies
+- D1 database queries and operations
+- Durable Object credit authority bindings
+- R2 and cutover helpers
 
 ### Stripe (`server/stripe/`)
 

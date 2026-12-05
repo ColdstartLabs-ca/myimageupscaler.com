@@ -5,7 +5,11 @@
  * and usage monitoring.
  */
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  readEmailPreferences,
+  readMarketingPreferenceByEmail,
+} from '@server/cloudflare/email-preferences';
 import { isDevelopment, isTest, serverEnv } from '@shared/config/env';
 import type { ReactElement } from 'react';
 import type {
@@ -312,6 +316,8 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
       'subscription-update': 'SubscriptionUpdateEmail',
       'low-credits': 'LowCreditsEmail',
       'password-reset': 'PasswordResetEmail',
+      'email-verification': 'PasswordResetEmail',
+      'email-change': 'PasswordResetEmail',
       'support-request': 'SupportRequestEmail',
       'lifecycle-welcome': 'LifecycleWelcomeEmail',
       'feature-reminder': 'FeatureReminderEmail',
@@ -340,6 +346,8 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
       'subscription-update': () => import('@/emails/templates/SubscriptionUpdateEmail'),
       'low-credits': () => import('@/emails/templates/LowCreditsEmail'),
       'password-reset': () => import('@/emails/templates/PasswordResetEmail'),
+      'email-verification': () => import('@/emails/templates/PasswordResetEmail'),
+      'email-change': () => import('@/emails/templates/PasswordResetEmail'),
       'support-request': () => import('@/emails/templates/SupportRequestEmail'),
       'lifecycle-welcome': () => import('@/emails/templates/LifecycleWelcomeEmail'),
       'feature-reminder': () => import('@/emails/templates/FeatureReminderEmail'),
@@ -401,6 +409,11 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
           ? `ALERT: ${d.appName || 'MyImageUpscaler'} quota guard`
           : `URGENT: ${d.appName || 'MyImageUpscaler'} quota at 80% of budget`,
       'password-reset': 'Reset your password',
+      'email-verification': 'Confirm your email address',
+      'email-change': d =>
+        d.emailChangeStage === 'current'
+          ? 'Approve your email address change'
+          : 'Confirm your new email address',
       'support-request': d =>
         `[Support] [${String(d.category || 'GENERAL').toUpperCase()}] ${d.subject || 'Support Request'}`,
     };
@@ -415,52 +428,9 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
    * Check if should skip marketing emails based on preferences
    */
   protected async checkShouldSkipMarketing(userId?: string, email?: string): Promise<boolean> {
-    // If we have a userId, check preferences directly
-    if (userId) {
-      const { data, error } = await supabaseAdmin
-        .from('email_preferences')
-        .select('marketing_emails')
-        .eq('user_id', userId)
-        .single();
-
-      if (error && error.code !== 'PGRST116') {
-        // Log error but default to allowing (fail-open for transactional integrity)
-        console.error('Error checking email preferences by userId:', error);
-      }
-
-      return data?.marketing_emails === false;
-    }
-
-    // If no userId but we have email, look up user by email first
-    if (email) {
-      const { data: profile, error: profileError } = await supabaseAdmin
-        .from('profiles')
-        .select('id')
-        .eq('email', email)
-        .maybeSingle();
-
-      if (profileError) {
-        console.error('Error looking up user by email:', profileError);
-        return false; // Fail-open for transactional integrity
-      }
-
-      if (profile?.id) {
-        const { data, error } = await supabaseAdmin
-          .from('email_preferences')
-          .select('marketing_emails')
-          .eq('user_id', profile.id)
-          .single();
-
-        if (error && error.code !== 'PGRST116') {
-          console.error('Error checking email preferences by email lookup:', error);
-        }
-
-        return data?.marketing_emails === false;
-      }
-    }
-
-    // No user found - allow email (new user or non-registered recipient)
-    return false;
+    const database = configuredApplicationDatabase();
+    if (userId) return (await readEmailPreferences(database, userId))?.marketing_emails === false;
+    return email ? (await readMarketingPreferenceByEmail(database, email)) === false : false;
   }
 
   /**
@@ -475,15 +445,25 @@ export abstract class BaseEmailProviderAdapter implements IEmailProviderAdapter 
     response?: unknown;
   }): Promise<void> {
     try {
-      await supabaseAdmin.from('email_logs').insert({
-        user_id: params.userId || null,
-        email_type: params.type,
-        template_name: params.template,
-        recipient_email: params.to,
-        status: params.status,
-        // Pass object directly - column is JSONB, Supabase client handles serialization
-        provider_response: params.response ?? null,
-      });
+      const database = configuredApplicationDatabase();
+      await database.batch([
+        database
+          .prepare(
+            `INSERT INTO email_logs
+             (id, user_id, email_type, template_name, recipient_email, status, provider_response, sent_at)
+           VALUES (?, (SELECT id FROM profiles WHERE id = ?), ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            crypto.randomUUID(),
+            params.userId ?? null,
+            params.type,
+            params.template,
+            params.to,
+            params.status,
+            JSON.stringify(params.response ?? null),
+            new Date().toISOString()
+          ),
+      ]);
     } catch (error) {
       console.error('Failed to log email', { error });
     }

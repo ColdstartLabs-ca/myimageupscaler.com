@@ -1,4 +1,24 @@
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
+import {
+  activateD1AutoTopUpConsent,
+  expireD1AutoTopUpConsent,
+} from '@server/cloudflare/auto-top-up-settings';
+import {
+  readD1BillingEmail,
+  settleD1AutoTopUpFailure,
+  settleD1AutoTopUpSuccess,
+} from '@server/cloudflare/auto-top-up-settlement';
+import { configuredCreditAuthority } from '@server/cloudflare/credit-authority-binding';
+import {
+  applyD1SubscriptionInvoice,
+  recordD1RetentionRefund,
+} from '@server/cloudflare/subscription-invoice';
+import { associateD1StripeCustomer } from '@server/cloudflare/checkout';
+import { observeD1Subscription, writeD1Subscription } from '@server/cloudflare/subscription-sync';
+import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
 import { trackServerEvent, trackRevenue, type IServerTrackOptions } from '@server/analytics';
 import { stripe } from '@server/stripe';
 import { serverEnv } from '@shared/config/env';
@@ -29,22 +49,13 @@ export class PaymentHandler {
   ): Promise<void> {
     if (!invoiceId) return;
     try {
-      const { data: paidInvoice } = await supabaseAdmin
-        .from('subscription_retention_events')
-        .select('subscription_id, variant')
-        .eq('user_id', userId)
-        .eq('event_key', `invoice_paid:${invoiceId}`)
-        .maybeSingle();
-      if (!paidInvoice?.subscription_id) return;
-
-      const { error } = await supabaseAdmin.rpc('record_subscription_retention_refund', {
-        p_event_key: `refund:${sourceId}`,
-        p_subscription_id: paidInvoice.subscription_id,
-        p_user_id: userId,
-        p_variant: paidInvoice.variant,
-        p_amount_cents: amountCents,
-      });
-      if (error) console.warn('[RETENTION_MEASUREMENT] Failed to record refund', error);
+      await recordD1RetentionRefund(
+        configuredApplicationDatabase(),
+        userId,
+        sourceId,
+        amountCents,
+        invoiceId
+      );
     } catch (error) {
       console.warn('[RETENTION_MEASUREMENT] Failed to record refund', error);
     }
@@ -126,18 +137,7 @@ export class PaymentHandler {
       throw new Error(`Unable to resolve checkout session user: ${session.id} has no user_id`);
     }
 
-    const { data: profile, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
-    if (error) {
-      throw new Error(
-        `Failed to resolve checkout session user from customer ${customerId}: ${error.message}`
-      );
-    }
-
+    const profile = await this.findProfileByCustomer(customerId);
     if (!profile?.id) {
       throw new Error(`No profile found for checkout customer ${customerId}`);
     }
@@ -150,6 +150,14 @@ export class PaymentHandler {
     });
 
     return profile.id;
+  }
+
+  private static async findProfileByCustomer(customerId: string): Promise<{ id: string } | null> {
+    const d1 = configuredApplicationDatabase();
+    const [result] = await d1.batch([
+      d1.prepare('SELECT id FROM profiles WHERE stripe_customer_id = ?').bind(customerId),
+    ]);
+    return (result?.results[0] as { id: string } | undefined) ?? null;
   }
 
   private static async resolvePaymentIntentUserId(
@@ -168,18 +176,7 @@ export class PaymentHandler {
       throw new Error(`Unable to resolve payment intent user: ${paymentIntent.id} has no user_id`);
     }
 
-    const { data: profile, error } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
-    if (error) {
-      throw new Error(
-        `Failed to resolve payment intent user from customer ${customerId}: ${error.message}`
-      );
-    }
-
+    const profile = await this.findProfileByCustomer(customerId);
     if (!profile?.id) {
       throw new Error(`No profile found for payment intent customer ${customerId}`);
     }
@@ -213,75 +210,21 @@ export class PaymentHandler {
     planKey: string;
   }): Promise<void> {
     const { userId, customerId, subscription, priceId, planKey } = params;
-    const subscriptionWithPeriods = subscription as Stripe.Subscription & {
-      current_period_start?: number;
-      current_period_end?: number;
-    };
-
-    const profileUpdate: {
-      stripe_customer_id?: string;
-      subscription_status: string;
-      subscription_tier: string;
-    } = {
-      subscription_status: subscription.status,
-      subscription_tier: planKey,
-    };
-
-    if (customerId) {
-      profileUpdate.stripe_customer_id = customerId;
-    }
-
-    const { error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .update(profileUpdate)
-      .eq('id', userId);
-
-    if (profileError) {
-      console.error('[CHECKOUT_SYNC_PROFILE_ERROR]', {
-        userId,
-        customerId,
-        subscriptionId: subscription.id,
-        error: profileError,
-      });
-      throw new Error(`Failed to sync checkout profile state: ${profileError.message}`);
-    }
-
-    const currentPeriodStart = subscriptionWithPeriods.current_period_start;
-    const currentPeriodEnd = subscriptionWithPeriods.current_period_end;
-
-    if (!currentPeriodStart || !currentPeriodEnd) {
-      console.warn('[CHECKOUT_SYNC_SUBSCRIPTION_SKIPPED]', {
-        userId,
-        subscriptionId: subscription.id,
-        reason: 'Missing current period timestamps on subscription payload',
-      });
-      return;
-    }
-
-    const { error: subscriptionError } = await supabaseAdmin.from('subscriptions').upsert({
-      id: subscription.id,
-      user_id: userId,
-      status: subscription.status,
-      price_id: priceId,
-      current_period_start: new Date(currentPeriodStart * 1000).toISOString(),
-      current_period_end: new Date(currentPeriodEnd * 1000).toISOString(),
-      cancel_at_period_end: subscription.cancel_at_period_end,
-      trial_end: subscription.trial_end
-        ? new Date(subscription.trial_end * 1000).toISOString()
-        : null,
-      canceled_at: subscription.canceled_at
-        ? new Date(subscription.canceled_at * 1000).toISOString()
-        : null,
+    const database = configuredApplicationDatabase();
+    if (!customerId) throw new Error('Checkout subscription is missing its Stripe customer');
+    const { start, end } = readStripeSubscriptionPeriod(subscription);
+    if (!start || !end || start >= end)
+      throw new Error('Stripe subscription has an invalid billing period');
+    await associateD1StripeCustomer(database, userId, customerId, null);
+    const observed = await observeD1Subscription(database, subscription.id, customerId);
+    if (observed.user_id !== userId)
+      throw new Error('Checkout customer belongs to a different account');
+    await writeD1Subscription(database, observed, subscription, {
+      priceId,
+      plan: { key: planKey },
+      start: new Date(start * 1000).toISOString(),
+      end: new Date(end * 1000).toISOString(),
     });
-
-    if (subscriptionError) {
-      console.error('[CHECKOUT_SYNC_SUBSCRIPTION_ERROR]', {
-        userId,
-        subscriptionId: subscription.id,
-        error: subscriptionError,
-      });
-      throw new Error(`Failed to sync checkout subscription state: ${subscriptionError.message}`);
-    }
   }
 
   private static getExperimentRewardMetadata(session: Stripe.Checkout.Session): {
@@ -401,7 +344,6 @@ export class PaymentHandler {
    */
   static async handleCheckoutSessionCompleted(session: Stripe.Checkout.Session): Promise<void> {
     const userId = await this.resolveCheckoutSessionUserId(session);
-    await this.activateAutoTopUpConsent(session, userId);
     const amplitudeOpts = this.buildAmplitudeOpts(session, userId);
 
     console.log(`Checkout completed for user ${userId}, mode: ${session.mode}`);
@@ -442,166 +384,102 @@ export class PaymentHandler {
 
       if (subscriptionId) {
         try {
-          // Check if this is a test subscription ID
-          if (subscriptionId.startsWith('sub_test_')) {
-            console.log('Test subscription detected, using mock data');
+          // MEDIUM-5 FIX: Real subscription - get details from Stripe
+          const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+          const priceId = subscription.items.data[0]?.price.id;
+          const customerId =
+            typeof session.customer === 'string' ? session.customer : session.customer?.id || null;
 
-            // For test subscriptions, add credits based on session metadata or a default
-            const testPriceId = serverEnv.STRIPE_PRICE_PRO; // Default to PRO_MONTHLY for testing
+          // Get the invoice ID from the session for proper reference tracking
+          const invoiceId = session.invoice as string | null;
+
+          if (priceId) {
+            // For price_data subscriptions, Stripe generates a throwaway price ID;
+            // fall back to plan_key from subscription metadata to resolve the base price.
+            const subPlanKey = subscription.metadata?.plan_key || '';
+            const basePriceId = subPlanKey
+              ? (getBasePriceIdByPlanKey(subPlanKey) ?? priceId)
+              : priceId;
             let plan;
             try {
-              const resolved = assertKnownPriceId(testPriceId);
+              const resolved = assertKnownPriceId(basePriceId);
               if (resolved.type !== 'plan') {
-                throw new Error(`Test price ID ${testPriceId} is not a subscription plan`);
+                throw new Error(
+                  `Price ID ${priceId} in checkout session is not a subscription plan`
+                );
               }
-              plan = getPlanForPriceId(testPriceId); // Still use this for the legacy format
+              plan = getPlanForPriceId(basePriceId);
+              const planMetadata = resolvePlanOrPack(basePriceId);
+              planKey = planMetadata?.type === 'plan' ? planMetadata.key : undefined;
             } catch (error) {
-              console.error('Test subscription plan resolution failed:', error);
-              // Continue with mock plan data
+              console.error(`[WEBHOOK_ERROR] Checkout session plan resolution failed: ${priceId}`, {
+                error: error instanceof Error ? error.message : error,
+                subscriptionId,
+                sessionId: session.id,
+                userId,
+              });
+              // Don't return — analytics (purchase_confirmed, checkout_completed, revenue)
+              // must still fire even if credit allocation is deferred to subscription.created.
+              // Credit allocation will be handled by the subscription.created or
+              // invoice.payment_succeeded fallback.
             }
-
             if (plan) {
-              const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-                target_user_id: userId,
-                amount: plan.creditsPerMonth,
-                ref_id: session.id,
-                description: `Test subscription credits - ${plan.name} plan - ${plan.creditsPerMonth} credits`,
+              await this.syncSubscriptionStateFromCheckout({
+                userId,
+                customerId,
+                subscription,
+                priceId: basePriceId,
+                planKey: planKey ?? plan.key,
               });
 
-              if (error) {
-                console.error('Error adding test subscription credits:', error);
+              // Add initial credits for the first month.
+              // Always use invoice_${invoiceId} as ref_id so both this handler and
+              // invoice.payment_succeeded share the same dedup key. If session.invoice
+              // is unexpectedly null, skip here — invoice.payment_succeeded will add
+              // credits with the correct invoice ref_id and no double-credit can occur.
+              if (!invoiceId) {
+                console.warn(
+                  `[CHECKOUT_WARN] session.invoice is null for subscription ${subscriptionId}; ` +
+                    `deferring credit allocation to invoice.payment_succeeded`,
+                  { sessionId: session.id, userId }
+                );
               } else {
-                console.log(
-                  `Added ${plan.creditsPerMonth} test subscription credits to user ${userId} for ${plan.name} plan`
-                );
-              }
-            }
-          } else {
-            // MEDIUM-5 FIX: Real subscription - get details from Stripe
-            const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-            const priceId = subscription.items.data[0]?.price.id;
-            const customerId =
-              typeof session.customer === 'string'
-                ? session.customer
-                : session.customer?.id || null;
-
-            // Get the invoice ID from the session for proper reference tracking
-            const invoiceId = session.invoice as string | null;
-
-            if (priceId) {
-              // For price_data subscriptions, Stripe generates a throwaway price ID;
-              // fall back to plan_key from subscription metadata to resolve the base price.
-              const subPlanKey = subscription.metadata?.plan_key || '';
-              const basePriceId = subPlanKey
-                ? (getBasePriceIdByPlanKey(subPlanKey) ?? priceId)
-                : priceId;
-              let plan;
-              try {
-                const resolved = assertKnownPriceId(basePriceId);
-                if (resolved.type !== 'plan') {
-                  throw new Error(
-                    `Price ID ${priceId} in checkout session is not a subscription plan`
-                  );
-                }
-                plan = getPlanForPriceId(basePriceId);
-                const planMetadata = resolvePlanOrPack(basePriceId);
-                planKey = planMetadata?.type === 'plan' ? planMetadata.key : undefined;
-              } catch (error) {
-                console.error(
-                  `[WEBHOOK_ERROR] Checkout session plan resolution failed: ${priceId}`,
-                  {
-                    error: error instanceof Error ? error.message : error,
-                    subscriptionId,
-                    sessionId: session.id,
-                    userId,
-                  }
-                );
-                // Don't return — analytics (purchase_confirmed, checkout_completed, revenue)
-                // must still fire even if credit allocation is deferred to subscription.created.
-                // Credit allocation will be handled by the subscription.created or
-                // invoice.payment_succeeded fallback.
-              }
-              if (plan) {
-                await this.syncSubscriptionStateFromCheckout({
+                // Same idempotent reference as invoice.paid (invoice_<id>). The first month is
+                // granted in full: no rollover cap, no expiry. A cap would zero Business
+                // (maxRollover 0) and subscribers holding purchased credits.
+                await applyD1SubscriptionInvoice(
                   userId,
-                  customerId,
-                  subscription,
-                  priceId: basePriceId,
-                  planKey: planKey ?? plan.key,
-                });
-
-                // Add initial credits for the first month.
-                // Always use invoice_${invoiceId} as ref_id so both this handler and
-                // invoice.payment_succeeded share the same dedup key. If session.invoice
-                // is unexpectedly null, skip here — invoice.payment_succeeded will add
-                // credits with the correct invoice ref_id and no double-credit can occur.
-                if (!invoiceId) {
-                  console.warn(
-                    `[CHECKOUT_WARN] session.invoice is null for subscription ${subscriptionId}; ` +
-                      `deferring credit allocation to invoice.payment_succeeded`,
-                    { sessionId: session.id, userId }
-                  );
-                } else {
-                  const refId = `invoice_${invoiceId}`;
-
-                  // Check if credits were already added (e.g., by invoice.payment_succeeded fallback)
-                  // This prevents double-crediting if Stripe retries this event after invoice handler ran
-                  const { data: existingCredit } = await supabaseAdmin
-                    .from('credit_transactions')
-                    .select('id')
-                    .eq('reference_id', refId)
-                    .limit(1)
-                    .maybeSingle();
-
-                  if (existingCredit) {
-                    console.log(
-                      `[CHECKOUT_SKIP] Credits already added for ref ${refId} - skipping to prevent double allocation`
-                    );
-                  } else {
-                    const { error } = await supabaseAdmin.rpc('add_subscription_credits', {
-                      target_user_id: userId,
-                      amount: plan.creditsPerMonth,
-                      ref_id: refId,
-                      description: `Initial subscription credits - ${plan.name} plan - ${plan.creditsPerMonth} credits`,
-                    });
-
-                    if (error) {
-                      console.error('Error adding initial subscription credits:', error);
-                      throw new Error(
-                        `Failed to add initial subscription credits for session ${session.id}: ${error.message}`
-                      );
-                    } else {
-                      console.log(
-                        `Added ${plan.creditsPerMonth} initial subscription credits to user ${userId} for ${plan.name} plan`
-                      );
-                    }
-                  }
-                }
+                  invoiceId,
+                  plan.creditsPerMonth,
+                  Number.MAX_SAFE_INTEGER,
+                  'never',
+                  plan.name
+                );
               }
-
-              // Send payment success email for subscription
-              const subEmail = session.customer_email || session.customer_details?.email;
-              if (!subEmail) {
-                console.warn('No customer email available for subscription payment email');
-              } else
-                try {
-                  const emailService = getEmailService();
-                  await emailService.send({
-                    to: subEmail,
-                    template: 'payment-success',
-                    data: {
-                      userName: session.customer_details?.name || 'there',
-                      amount: `$${(session.amount_total || 0) / 100}`,
-                      planName: planKey,
-                      receiptUrl: (session as unknown as { receipt_url?: string }).receipt_url,
-                    },
-                    userId,
-                  });
-                } catch (emailError) {
-                  // Log but don't fail the webhook
-                  console.error('Failed to send subscription payment email:', emailError);
-                }
             }
+
+            // Send payment success email for subscription
+            const subEmail = session.customer_email || session.customer_details?.email;
+            if (!subEmail) {
+              console.warn('No customer email available for subscription payment email');
+            } else
+              try {
+                const emailService = getEmailService();
+                await emailService.send({
+                  to: subEmail,
+                  template: 'payment-success',
+                  data: {
+                    userName: session.customer_details?.name || 'there',
+                    amount: `$${(session.amount_total || 0) / 100}`,
+                    planName: planKey,
+                    receiptUrl: (session as unknown as { receipt_url?: string }).receipt_url,
+                  },
+                  userId,
+                });
+              } catch (emailError) {
+                // Log but don't fail the webhook
+                console.error('Failed to send subscription payment email:', emailError);
+              }
           }
         } catch (error) {
           console.error('Error processing subscription checkout:', error);
@@ -638,6 +516,7 @@ export class PaymentHandler {
       packKey = session.metadata?.pack_key;
       // Handle credit pack purchase
       await this.handleCreditPackPurchase(session, userId);
+      await this.activateAutoTopUpConsent(session, userId);
 
       // Handle engagement discount redemption (if applied)
       if (session.metadata?.engagement_discount_applied === 'true') {
@@ -825,7 +704,7 @@ export class PaymentHandler {
         if (banditArmIdRaw) {
           const banditArmId = parseInt(banditArmIdRaw, 10);
           if (!isNaN(banditArmId) && banditArmId > 0) {
-            await recordBanditConversion(banditArmId, amountCents);
+            await recordBanditConversion(banditArmId, amountCents, session.id);
           }
         }
       }
@@ -993,7 +872,7 @@ export class PaymentHandler {
     if (banditArmIdRaw) {
       const banditArmId = parseInt(banditArmIdRaw, 10);
       if (!isNaN(banditArmId) && banditArmId > 0) {
-        await recordBanditConversion(banditArmId, amountCents);
+        await recordBanditConversion(banditArmId, amountCents, session.id);
       }
     }
   }
@@ -1056,22 +935,7 @@ export class PaymentHandler {
 
   static async handleCheckoutSessionExpired(session: Stripe.Checkout.Session): Promise<void> {
     const consentVersion = session.metadata?.auto_top_up_consent_version;
-    const { error: consentCleanupError } = await supabaseAdmin
-      .from('auto_top_up_checkout_consents')
-      .delete()
-      .eq('checkout_session_id', session.id);
-    if (consentCleanupError) {
-      console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', consentCleanupError);
-    }
-    if (consentVersion) {
-      const { error: versionCleanupError } = await supabaseAdmin
-        .from('auto_top_up_checkout_consents')
-        .delete()
-        .eq('consent_version', consentVersion);
-      if (versionCleanupError) {
-        console.error('[AUTO_TOP_UP_CONSENT_CLEANUP_FAILED]', versionCleanupError);
-      }
-    }
+    const database = configuredApplicationDatabase();
 
     let userId: string;
     try {
@@ -1082,6 +946,14 @@ export class PaymentHandler {
     }
 
     const customerId = this.getStripeCustomerId(session.customer);
+    if (consentVersion && customerId) {
+      await expireD1AutoTopUpConsent(database, {
+        userId,
+        customerId,
+        consentVersion,
+        sessionId: session.id,
+      });
+    }
     const metadataType = session.metadata?.type;
     const selectedType = metadataType === 'pack' ? 'credit_pack' : 'subscription';
     const selectedKey =
@@ -1198,51 +1070,31 @@ export class PaymentHandler {
     const customerId = this.getStripeCustomerId(session.customer);
     if (!paymentMethodId || !customerId) return;
 
-    const { data: consent, error: consentError } = await supabaseAdmin
-      .from('auto_top_up_checkout_consents')
-      .select('threshold_credits, pack_key, stripe_price_id, stripe_customer_id')
-      .eq('user_id', userId)
-      .eq('consent_version', consentVersion)
-      .eq('checkout_session_id', session.id)
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-    if (consentError) {
-      throw new Error(`Unable to load auto top-up consent: ${consentError.message}`);
+    const database = configuredApplicationDatabase();
+    if (
+      session.mode !== 'payment' ||
+      paymentIntent.id !== paymentIntentId ||
+      this.getStripeCustomerId(paymentIntent.customer) !== customerId ||
+      paymentIntent.status !== 'succeeded' ||
+      paymentIntent.setup_future_usage !== 'off_session' ||
+      paymentIntent.metadata?.user_id !== userId ||
+      paymentIntent.metadata?.auto_top_up_consent_version !== consentVersion
+    ) {
+      throw new Error('Auto top-up payment did not match the checkout consent');
     }
-    if (!consent) return;
-
-    const { error: settingsError } = await supabaseAdmin.from('auto_top_up_settings').upsert(
-      {
-        user_id: userId,
-        enabled: true,
-        pending_enabled: false,
-        threshold_credits: consent.threshold_credits,
-        pack_key: consent.pack_key,
-        stripe_price_id: consent.stripe_price_id,
-        stripe_customer_id: customerId,
-        stripe_payment_method_id: paymentMethodId,
-        consent_version: consentVersion,
-        checkout_session_id: session.id,
-        consented_at: new Date().toISOString(),
-        consecutive_failures: 0,
-        failure_reason: null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'user_id' }
-    );
-    if (settingsError)
-      throw new Error(`Unable to activate auto top-up consent: ${settingsError.message}`);
-    const { error: deleteError } = await supabaseAdmin
-      .from('auto_top_up_checkout_consents')
-      .delete()
-      .eq('consent_version', consentVersion);
-    if (deleteError)
-      throw new Error(`Unable to finalize auto top-up consent: ${deleteError.message}`);
-    await trackServerEvent(
-      'auto_top_up_opted_in',
-      { checkoutSessionId: session.id },
-      this.buildAmplitudeOptsFromMetadata(session.metadata, userId)
-    );
+    if (
+      await activateD1AutoTopUpConsent(
+        database,
+        { userId, sessionId: session.id, consentVersion, customerId },
+        paymentMethodId
+      )
+    ) {
+      await trackServerEvent(
+        'auto_top_up_opted_in',
+        { checkoutSessionId: session.id },
+        this.buildAmplitudeOptsFromMetadata(session.metadata, userId)
+      );
+    }
   }
 
   static async handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent): Promise<void> {
@@ -1251,32 +1103,13 @@ export class PaymentHandler {
     const userId = paymentIntent.metadata.auto_top_up_user_id;
     if (!attemptId || !userId) throw new Error('Invalid auto top-up PaymentIntent metadata');
 
-    const { data: attempt, error: attemptError } = await supabaseAdmin
-      .from('auto_top_up_attempts')
-      .select('amount_cents, currency, status, pack_key, credits')
-      .eq('id', attemptId)
-      .eq('user_id', userId)
-      .eq('stripe_payment_intent_id', paymentIntent.id)
-      .maybeSingle();
-    if (attemptError || !attempt) throw new Error('Unknown auto top-up attempt');
-    if (
-      attempt.amount_cents !== paymentIntent.amount_received ||
-      attempt.currency !== paymentIntent.currency
-    )
-      throw new Error('Auto top-up amount mismatch');
-
-    if (
-      !attempt.pack_key ||
-      !attempt.credits ||
-      attempt.pack_key !== paymentIntent.metadata.auto_top_up_pack_key
-    )
-      throw new Error('Invalid auto top-up pack');
-
-    const { data: finalized, error: finalizeError } = await supabaseAdmin.rpc(
-      'finalize_auto_top_up_attempt',
-      { p_attempt_id: attemptId, p_payment_intent_id: paymentIntent.id, p_credits: attempt.credits }
+    const database = configuredApplicationDatabase();
+    const { attempt, fresh } = await settleD1AutoTopUpSuccess(
+      database,
+      paymentIntent,
+      userId,
+      attemptId
     );
-    if (finalizeError || !finalized) throw new Error('Unable to finalize auto top-up attempt');
     if (paymentIntent.amount_received > 0) {
       await trackPaymentRecovered({
         userId,
@@ -1288,7 +1121,7 @@ export class PaymentHandler {
         recoveryChannel: 'auto_top_up_retry',
       });
     }
-    if (attempt.status === 'succeeded') return;
+    if (!fresh) return;
     const billingAnalyticsOpts: IServerTrackOptions = {
       ...this.buildAmplitudeOptsFromMetadata(paymentIntent.metadata, userId),
       sourceObjectId: paymentIntent.id,
@@ -1335,8 +1168,7 @@ export class PaymentHandler {
       billingAnalyticsOpts
     );
 
-    const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(userId);
-    const email = authUser.user?.email;
+    const email = await readD1BillingEmail(database, userId);
     if (email) {
       await getEmailService()
         .send({
@@ -1362,12 +1194,15 @@ export class PaymentHandler {
     const userId = paymentIntent.metadata.auto_top_up_user_id;
     if (!attemptId || !userId) return true;
     const reason = paymentIntent.last_payment_error?.decline_code || 'payment_failed';
-    const { data: failures, error: failureError } = await supabaseAdmin.rpc(
-      'finalize_auto_top_up_failure',
-      { p_attempt_id: attemptId, p_payment_intent_id: paymentIntent.id, p_error_class: reason }
+    const database = configuredApplicationDatabase();
+    const failures = await settleD1AutoTopUpFailure(
+      database,
+      paymentIntent,
+      userId,
+      attemptId,
+      reason
     );
-    if (failureError)
-      throw new Error(`Unable to finalize auto top-up failure: ${failureError.message}`);
+    if (failures === null) return true;
     await recordPaymentFailure({
       failureObjectId: paymentIntent.id,
       userId,
@@ -1384,7 +1219,7 @@ export class PaymentHandler {
       this.buildAmplitudeOptsFromMetadata(paymentIntent.metadata, userId)
     );
 
-    await notifyAutoTopUpFailure(userId, failures, attemptId).catch(error =>
+    await notifyAutoTopUpFailure(userId, failures, attemptId, database).catch(error =>
       console.error('[AUTO_TOP_UP_EMAIL_FAILED]', error)
     );
     return true;
@@ -1403,12 +1238,8 @@ export class PaymentHandler {
       typeof charge.customer === 'string' ? charge.customer : charge.customer?.id || null;
     if (!customerId) return;
 
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-
+    // Lookup errors stay non-fatal here, as before.
+    const profile = await this.findProfileByCustomer(customerId).catch(() => null);
     const userId = profile?.id;
     if (!userId) return;
 
@@ -1505,21 +1336,26 @@ export class PaymentHandler {
       return;
     }
 
-    // Get payment intent for refund correlation
-    const paymentIntentId = session.payment_intent as string;
+    // Refunds and imported grants use the same payment reference.
+    const paymentIntentId =
+      typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id;
+    const reference = paymentIntentId ? `pi_${paymentIntentId}` : `session_${session.id}`;
+    const description = `Credit pack purchase - ${packKey || 'unknown'} - ${credits} credits`;
 
     try {
-      const { error } = await supabaseAdmin.rpc('add_purchased_credits', {
-        target_user_id: userId,
-        amount: credits,
-        ref_id: paymentIntentId ? `pi_${paymentIntentId}` : `session_${session.id}`,
-        description: `Credit pack purchase - ${packKey || 'unknown'} - ${credits} credits`,
-      });
-
-      if (error) {
-        console.error('Error adding purchased credits:', error);
-        throw error; // Trigger webhook retry
-      }
+      const cloudflare = configuredCreditAuthority<{
+        addPurchasedCredits(
+          userId: string,
+          amount: number,
+          reference: string,
+          description: string
+        ): Promise<number>;
+        flush(): Promise<void>;
+      }>();
+      await cloudflare.authority.addPurchasedCredits(userId, credits, reference, description);
+      await cloudflare.authority.flush();
 
       console.log(`Added ${credits} purchased credits to user ${userId} (pack: ${packKey})`);
 
@@ -1575,12 +1411,39 @@ export class PaymentHandler {
       }
   }
 
+  private static async refundOwner(database: IAccountDatabase, customerId: string | null) {
+    const [profiles] = await database.batch([
+      database.prepare('SELECT id FROM profiles WHERE stripe_customer_id = ?').bind(customerId),
+    ]);
+    return profiles.results[0] as { id: string } | undefined;
+  }
+
+  private static async clawbackD1Refund(userId: string, references: string[], reason: string) {
+    const binding = configuredCreditAuthority<{
+      clawbackCreditGrant(
+        userId: string,
+        reference: string,
+        reason: string
+      ): Promise<{ outcome: 'missing' | 'clawed_back' | 'replayed' }>;
+      flush(): Promise<void>;
+    }>();
+    for (const reference of references) {
+      const result = await binding.authority.clawbackCreditGrant(userId, reference, reason);
+      if (result.outcome !== 'missing') {
+        await binding.authority.flush();
+        return;
+      }
+    }
+    throw new Error('Original Stripe credit grant not found for refund');
+  }
+
   /**
    * Handle charge refund - clawback credits from appropriate pool
    * FIXED: Support multiple reference prefixes (invoice_, pi_, session_)
    */
   static async handleChargeRefunded(charge: IStripeChargeExtended): Promise<void> {
-    const customerId = charge.customer;
+    const database = configuredApplicationDatabase();
+    const customerId = this.getStripeCustomerId(charge.customer);
     const refundAmount = charge.amount_refunded || 0;
 
     if (refundAmount === 0) {
@@ -1588,12 +1451,7 @@ export class PaymentHandler {
       return;
     }
 
-    // Get the user ID from the customer
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile = await this.refundOwner(database, customerId);
 
     // FIX: Throw error instead of silent return - Stripe will retry
     if (!profile) {
@@ -1606,8 +1464,21 @@ export class PaymentHandler {
     }
 
     const userId = profile.id;
-    const invoiceId = charge.invoice;
-    const paymentIntentId = charge.payment_intent as string | null;
+    let invoiceId = charge.invoice;
+    const expandedIntent = typeof charge.payment_intent === 'object' ? charge.payment_intent : null;
+    const paymentIntentId =
+      typeof charge.payment_intent === 'string' ? charge.payment_intent : expandedIntent?.id;
+    if (!invoiceId && paymentIntentId) {
+      // Stripe API 2025-12-15.clover drops Charge.invoice; recover it as dispute-events.ts does.
+      const payments = await stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        status: 'paid',
+        limit: 2,
+      });
+      const invoice =
+        payments.data.length === 1 && !payments.has_more ? payments.data[0].invoice : null;
+      invoiceId = typeof invoice === 'string' ? invoice : invoice?.id;
+    }
 
     console.log(`[CHARGE_REFUND] Processing refund for charge ${charge.id}:`, {
       userId,
@@ -1621,9 +1492,7 @@ export class PaymentHandler {
     if (paymentIntentId) {
       try {
         const paymentIntent =
-          typeof charge.payment_intent === 'object' && charge.payment_intent
-            ? charge.payment_intent
-            : await stripe.paymentIntents.retrieve(paymentIntentId);
+          expandedIntent ?? (await stripe.paymentIntents.retrieve(paymentIntentId));
         const refundEvent =
           paymentIntent.metadata?.auto_top_up === 'true'
             ? 'auto_top_up_refunded'
@@ -1650,59 +1519,28 @@ export class PaymentHandler {
       `session_${charge.id}`, // Fallback: some old transactions used session ID
     ].filter(Boolean) as string[];
 
-    let clawbackSucceeded = false;
-
-    for (const refId of referenceIds) {
-      try {
-        const { data: result, error } = await supabaseAdmin.rpc('clawback_from_transaction_v2', {
-          p_target_user_id: userId,
-          p_original_ref_id: refId,
-          p_reason: `Refund for charge ${charge.id} (${refundAmount} cents)`,
-        });
-
-        if (!error && result && result.length > 0 && result[0]?.success) {
-          console.log(`[CHARGE_REFUND] Clawback succeeded with ref_id: ${refId}`, {
-            creditsClawedBack: result[0].credits_clawed_back,
-            subscriptionClawed: result[0].subscription_clawed,
-            purchasedClawed: result[0].purchased_clawed,
-            newSubscriptionBalance: result[0].new_subscription_balance,
-            newPurchasedBalance: result[0].new_purchased_balance,
-          });
-          clawbackSucceeded = true;
-          break;
-        }
-      } catch (err) {
-        console.warn(`[CHARGE_REFUND] Clawback attempt failed for ref_id ${refId}:`, err);
-      }
+    if (paymentIntentId) {
+      const topUp = `auto_top_up:${paymentIntentId}`;
+      if (expandedIntent?.metadata?.auto_top_up === 'true') referenceIds.unshift(topUp);
+      else referenceIds.push(topUp);
     }
-
-    if (!clawbackSucceeded) {
-      // Don't throw - refund processed even if clawback fails.
-      // This avoids blocking legitimate refunds for old/unknown transactions.
-      // Log at error level so Baselime captures it for manual review.
-      console.error(`[CHARGE_REFUND] Clawback failed — manual credit review required`, {
-        requiresManualReview: true,
-        userId,
-        chargeId: charge.id,
-        attemptedRefIds: referenceIds,
-        action: 'User may retain credits after refund — verify and adjust manually',
-      });
-    }
+    await this.clawbackD1Refund(
+      userId,
+      referenceIds,
+      `Refund for charge ${charge.id} (${refundAmount} cents)`
+    );
   }
 
   /**
    * Handle invoice payment refunded - clawback subscription credits
    */
   static async handleInvoicePaymentRefunded(invoice: Stripe.Invoice): Promise<void> {
-    const customerId = invoice.customer as string;
+    const database = configuredApplicationDatabase();
+    const customerId = this.getStripeCustomerId(invoice.customer);
 
     console.log(`[INVOICE_REFUND] Invoice ${invoice.id} payment refunded`);
 
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
+    const profile = await this.refundOwner(database, customerId);
 
     // FIX: Throw error instead of silent return - Stripe will retry
     if (!profile) {
@@ -1714,37 +1552,11 @@ export class PaymentHandler {
       throw new Error(`Profile not found for customer ${customerId} - webhook will retry`);
     }
 
+    await this.clawbackD1Refund(
+      profile.id,
+      [`invoice_${invoice.id}`],
+      `Invoice refund: ${invoice.id}`
+    );
     await this.recordRetentionRefund(profile.id, invoice.id, invoice.amount_paid, invoice.id);
-
-    try {
-      // Clawback using invoice reference - will route to correct pool automatically
-      // The clawback function will find the original transaction and remove all credits from it
-      const { data: result, error } = await supabaseAdmin.rpc('clawback_from_transaction_v2', {
-        p_target_user_id: profile.id,
-        p_original_ref_id: `invoice_${invoice.id}`,
-        p_reason: `Invoice refund: ${invoice.id}`,
-      });
-
-      if (error) {
-        console.error(`[INVOICE_REFUND] Failed to clawback credits:`, error);
-        throw error;
-      }
-
-      if (result && result.length > 0) {
-        const clawbackResult = result[0];
-        if (clawbackResult.success) {
-          console.log(
-            `[INVOICE_REFUND] Clawed back ${clawbackResult.credits_clawed_back} credits ` +
-              `(sub: ${clawbackResult.subscription_clawed}, pur: ${clawbackResult.purchased_clawed}) ` +
-              `New balances - sub: ${clawbackResult.new_subscription_balance}, pur: ${clawbackResult.new_purchased_balance}`
-          );
-        } else {
-          console.error(`[INVOICE_REFUND] Clawback failed: ${clawbackResult.error_message}`);
-        }
-      }
-    } catch (error) {
-      console.error(`[INVOICE_REFUND] Error during credit clawback:`, error);
-      throw error;
-    }
   }
 }

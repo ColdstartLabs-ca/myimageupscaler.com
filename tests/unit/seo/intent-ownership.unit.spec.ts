@@ -10,20 +10,13 @@ import {
   validateIntentPrimaryKeywordOwnership,
 } from '@/lib/seo/intent-ownership';
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
-
 vi.mock('@server/rateLimit', () => ({
   rateLimit: { limit: vi.fn() },
   publicRateLimit: { limit: vi.fn() },
 }));
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://test.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   serverEnv: {
     ENV: 'test',
     AMPLITUDE_API_KEY: 'test_amplitude_api_key',
@@ -31,8 +24,9 @@ vi.mock('@shared/config/env', () => ({
   isDevelopment: () => false,
 }));
 
-vi.mock('@shared/utils/supabase/middleware', () => ({
-  updateSession: vi.fn(),
+vi.mock('@lib/middleware/auth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@lib/middleware/auth')>()),
+  handlePageAuth: vi.fn(),
 }));
 
 async function getDataLoaderIntentPages(): Promise<IIndexableIntentPage[]> {

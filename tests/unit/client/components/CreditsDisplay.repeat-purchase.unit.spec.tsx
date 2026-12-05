@@ -16,13 +16,6 @@ vi.mock('@client/utils/purchaseModalDefaults', () => ({
 vi.mock('@client/utils/checkoutTrackingContext', () => ({
   setCheckoutTrackingContext: checkoutContextMock,
 }));
-vi.mock('@server/supabase/supabaseClient', () => ({
-  supabase: {
-    auth: {
-      getSession: vi.fn().mockResolvedValue({ data: { session: { access_token: 'token' } } }),
-    },
-  },
-}));
 vi.mock('@client/store/userStore', () => ({
   useCredits: () => ({ total: 3 }),
   useUserStore: () => ({

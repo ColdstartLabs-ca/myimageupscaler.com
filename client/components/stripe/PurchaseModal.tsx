@@ -1,5 +1,7 @@
 'use client';
 
+import { StripeService } from '@client/services/stripeService';
+
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Image from 'next/image';
 import { useTranslations } from 'next-intl';
@@ -227,15 +229,8 @@ export function PurchaseModal({
 
     if (!isOpen || !isAuthenticated || !user?.id) return;
 
-    void import('@server/supabase/supabaseClient')
-      .then(({ supabase }) => supabase.auth.getSession())
-      .then(async ({ data }) => {
-        const accessToken = data.session?.access_token;
-        if (!accessToken) return;
-
-        const response = await fetch('/api/auto-top-up/settings', {
-          headers: { authorization: `Bearer ${accessToken}` },
-        });
+    void StripeService.requestAutoTopUpSettings()
+      .then(async response => {
         if (!response.ok || cancelled) return;
 
         const payload = (await response.json()) as { autoTopUpEligible?: boolean };

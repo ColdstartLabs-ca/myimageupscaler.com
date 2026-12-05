@@ -19,10 +19,6 @@ vi.mock('@server/services/replicate/utils/credit-manager', () => ({
     releaseDeliverableOutput: mocks.releaseDeliverableOutput,
   },
 }));
-vi.mock('@shared/config/env', () => ({
-  serverEnv: { SUPABASE_URL: 'https://project-ref.supabase.co' },
-}));
-
 import { POST } from '@/app/api/upscale/output/route';
 
 function outputRequest(body: unknown, userId = 'user-1', signal?: AbortSignal): NextRequest {
@@ -87,12 +83,13 @@ describe('POST /api/upscale/output', () => {
     expect(mocks.acknowledgeReceipt).not.toHaveBeenCalled();
   });
 
-  it('allows only exact private Supabase output signed URLs for the configured project', async () => {
+  it('releases the lease without fetching a retired Supabase output URL', async () => {
     mocks.retrieveDeliverableOutput.mockResolvedValue({
       imageUrl:
         'https://project-ref.supabase.co/storage/v1/object/sign/upscale-inputs/user-1/outputs/11111111-1111-4111-8111-111111111111.png?token=abc',
       mimeType: 'image/png',
       expiresAt: null,
+      leaseToken: 'lease-1',
     });
     mocks.acknowledgeReceipt.mockResolvedValue(true);
     const providerFetch = vi.fn().mockResolvedValue(
@@ -105,11 +102,14 @@ describe('POST /api/upscale/output', () => {
 
     const response = await POST(outputRequest(capability));
 
-    expect(response.status).toBe(200);
-    await expect(response.text()).resolves.toBe('image-bytes');
-    expect(providerFetch).toHaveBeenCalledWith(
-      'https://project-ref.supabase.co/storage/v1/object/sign/upscale-inputs/user-1/outputs/11111111-1111-4111-8111-111111111111.png?token=abc',
-      expect.objectContaining({ redirect: 'manual' })
+    expect(response.status).toBe(422);
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect(mocks.acknowledgeReceipt).not.toHaveBeenCalled();
+    expect(mocks.releaseDeliverableOutput).toHaveBeenCalledWith(
+      'user-1',
+      capability.reservationJobId,
+      capability.deliveryToken,
+      'lease-1'
     );
   });
 

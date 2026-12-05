@@ -55,42 +55,6 @@ setup_environment() {
     return 0
 }
 
-configure_supabase_credentials() {
-    log_step "Configuring Supabase credentials..."
-
-    cd "$PROJECT_ROOT"
-
-    echo ""
-    echo -e "${BOLD}Supabase Configuration${NC}"
-    echo "Get these values from: https://supabase.com/dashboard/project/_/settings/api"
-    echo ""
-
-    # Read current values as defaults
-    local current_url=$(grep "^NEXT_PUBLIC_SUPABASE_URL=" .env.client 2>/dev/null | cut -d'=' -f2 || echo "")
-    local current_anon=$(grep "^NEXT_PUBLIC_SUPABASE_ANON_KEY=" .env.client 2>/dev/null | cut -d'=' -f2 || echo "")
-    local current_service=$(grep "^SUPABASE_SERVICE_ROLE_KEY=" .env.api 2>/dev/null | cut -d'=' -f2 || echo "")
-
-    prompt_value "  Project URL (e.g., https://xxx.supabase.co)" "$current_url" SUPABASE_URL
-    prompt_value "  Anon Key (public)" "$current_anon" SUPABASE_ANON_KEY
-    prompt_value "  Service Role Key (secret)" "$current_service" SUPABASE_SERVICE_KEY true
-
-    # Update .env.client
-    if [[ -n "$SUPABASE_URL" ]]; then
-        sed -i "s|^NEXT_PUBLIC_SUPABASE_URL=.*|NEXT_PUBLIC_SUPABASE_URL=$SUPABASE_URL|" .env.client
-    fi
-    if [[ -n "$SUPABASE_ANON_KEY" ]]; then
-        sed -i "s|^NEXT_PUBLIC_SUPABASE_ANON_KEY=.*|NEXT_PUBLIC_SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY|" .env.client
-    fi
-
-    # Update .env.api
-    if [[ -n "$SUPABASE_SERVICE_KEY" ]]; then
-        sed -i "s|^SUPABASE_SERVICE_ROLE_KEY=.*|SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_KEY|" .env.api
-    fi
-
-    log_success "Supabase credentials configured"
-    return 0
-}
-
 configure_stripe_credentials() {
     log_step "Configuring Stripe credentials..."
 
@@ -120,7 +84,6 @@ configure_stripe_credentials() {
 # Run if executed directly
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     setup_environment true
-    configure_supabase_credentials
 
     echo ""
     read -p "Configure Stripe keys now? [y/N] " -n 1 -r

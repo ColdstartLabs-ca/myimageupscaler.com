@@ -52,13 +52,6 @@ check_dependencies() {
     fi
 
     # Check optional tools
-    if command_exists supabase; then
-        log_success "Supabase CLI $(supabase --version 2>/dev/null || echo 'installed')"
-    else
-        log_warning "Supabase CLI not installed (optional)"
-        echo "  Install: brew install supabase/tap/supabase"
-    fi
-
     if command_exists stripe; then
         log_success "Stripe CLI installed"
     else

@@ -38,6 +38,7 @@ const KNOWN_API_ROOTS = new Set([
   'admin',
   'analytics',
   'analyze-image',
+  'auth',
   'auto-top-up',
   'blog',
   'bg-removal',
@@ -51,7 +52,6 @@ const KNOWN_API_ROOTS = new Set([
   'gallery',
   'geo',
   'health',
-  'migrate-blog',
   'models',
   'portal',
   'protected',
@@ -88,9 +88,7 @@ function boundLogValue(value: unknown, maxLength: number, fallback = 'unknown'):
 
 function classifyMethod(method: string | undefined): string {
   const normalized = typeof method === 'string' ? method.trim().toUpperCase() : '';
-  return /^[A-Z]+$/.test(normalized)
-    ? boundLogValue(normalized, MAX_LOG_METHOD_LENGTH)
-    : 'UNKNOWN';
+  return /^[A-Z]+$/.test(normalized) ? boundLogValue(normalized, MAX_LOG_METHOD_LENGTH) : 'UNKNOWN';
 }
 
 function redactPathname(pathname: string): string {
@@ -110,9 +108,7 @@ function redactPathname(pathname: string): string {
  * Return only safe, bounded route metadata for a hard Worker outcome.
  * The URL is parsed so query strings never enter the observation.
  */
-export function classifyHardWorkerFailure(
-  trace: ITraceItem
-): IHardWorkerFailureObservation | null {
+export function classifyHardWorkerFailure(trace: ITraceItem): IHardWorkerFailureObservation | null {
   if (!HARD_WORKER_FAILURES.has(trace.outcome)) return null;
 
   const request = trace.event?.request;
@@ -135,10 +131,13 @@ export function classifyHardWorkerFailure(
   };
 }
 
+const FENCE_RETRIES = 4;
+
 async function refundHardFailure(
   trace: ITraceItem,
   env: IEnv,
-  observation: IHardWorkerFailureObservation
+  observation: IHardWorkerFailureObservation,
+  send: typeof fetch
 ): Promise<void> {
   const request = trace.event?.request;
   if (observation.method !== 'POST' || observation.pathname !== '/api/upscale') return;
@@ -148,7 +147,7 @@ async function refundHardFailure(
 
   const rayId = observation.rayId;
   if (!rayId) return;
-  const response = await fetch(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, {
+  const init = {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -159,7 +158,15 @@ async function refundHardFailure(
       outcome: observation.outcome,
       ...(rayId ? { rayId } : {}),
     }),
-  });
+  };
+  // A cutover fence answers 503 with retry-after for a few seconds; wait it out briefly.
+  let response = await send(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, init);
+  for (let attempt = 0; attempt < FENCE_RETRIES; attempt++) {
+    const retryAfter = Number(response.headers.get('retry-after'));
+    if (response.status !== 503 || !(retryAfter > 0 && retryAfter <= 5)) break;
+    await new Promise(resolve => setTimeout(resolve, retryAfter * 1000));
+    response = await send(`${env.API_BASE_URL}/api/cron/upscale-tail-refund`, init);
+  }
 
   if (!response.ok) {
     console.warn('Tail refund endpoint rejected hard Worker failure', {
@@ -172,23 +179,31 @@ async function refundHardFailure(
   }
 }
 
-export default {
-  async tail(events: ITraceItem[], env: IEnv): Promise<void> {
-    await Promise.all(
-      events.map(async trace => {
-        try {
-          const observation = classifyHardWorkerFailure(trace);
-          if (!observation) return;
+export async function handleTailEvents(
+  events: ITraceItem[],
+  env: IEnv,
+  send: typeof fetch = fetch
+): Promise<void> {
+  await Promise.all(
+    events.map(async trace => {
+      try {
+        const observation = classifyHardWorkerFailure(trace);
+        if (!observation) return;
 
-          console.error('Cloudflare hard Worker outcome', observation);
-          await refundHardFailure(trace, env, observation);
-        } catch (error) {
-          console.warn('Failed to process hard Worker failure tail event', {
-            outcome: trace.outcome,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      })
-    );
+        console.error('Cloudflare hard Worker outcome', observation);
+        await refundHardFailure(trace, env, observation, send);
+      } catch (error) {
+        console.warn('Failed to process hard Worker failure tail event', {
+          outcome: trace.outcome,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })
+  );
+}
+
+export default {
+  tail(events: ITraceItem[], env: IEnv): Promise<void> {
+    return handleTailEvents(events, env);
   },
 };

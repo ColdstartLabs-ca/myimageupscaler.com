@@ -25,7 +25,7 @@ Cloudflare Cron Trigger
          ↓
    Next.js API (Cloudflare Pages)
          ↓
-   Supabase Database
+   D1 Database
 ```
 
 ## Setup

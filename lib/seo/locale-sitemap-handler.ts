@@ -14,7 +14,11 @@ import type { PSEOCategory } from './url-utils';
 import { clientEnv } from '@shared/config/env';
 import { getLocalizedPath, generateSitemapHreflangLinks } from './hreflang-generator';
 import { filterEligiblePages, logSitemapEligibility } from './page-eligibility';
-import { getSitemapResponseHeaders } from './sitemap-generator';
+import {
+  getSitemapResponseHeaders,
+  getMostRecentLastUpdated,
+  SITEMAP_FALLBACK_LASTMOD,
+} from './sitemap-generator';
 import { isClusterMember, isClusterOwner } from './intent-ownership';
 import { INTERACTIVE_TOOL_PATHS, isLocalizedInteractiveSlug } from './interactive-tool-routes';
 import { isTranslatedPair } from './localization-config';
@@ -109,7 +113,8 @@ export function generateLocaleCategorySitemapResponse(
     ? buildUrlEntry(
         `/${categoryPath}`,
         localeCategoryPath,
-        new Date().toISOString(),
+        // Hub lastmod follows the most recent page edit, never the request time.
+        getMostRecentLastUpdated(pages, new Date(SITEMAP_FALLBACK_LASTMOD)),
         priority,
         category
       )

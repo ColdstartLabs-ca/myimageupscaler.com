@@ -128,6 +128,7 @@ export class EmailProviderManager implements IEmailProviderManager {
           transient: lastError.transient,
           attemptedProviders,
         });
+        if (params.singleProviderAttempt && attemptedProviders.length) break;
         if (!lastError.transient && !lastError.fallbackEligible) {
           console.error('Email delivery terminated', {
             classification: lastError.classification,

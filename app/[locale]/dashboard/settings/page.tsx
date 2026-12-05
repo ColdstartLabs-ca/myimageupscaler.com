@@ -11,7 +11,7 @@ import {
 } from '@client/components/features/image-processing/OversizedImageModal';
 import { InternalTabs, ITabItem } from '@client/components/ui/InternalTabs';
 import { DeleteAccountModal } from '@client/components/settings/DeleteAccountModal';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, type FormEvent } from 'react';
 
 // --- Tab content components ---
 
@@ -20,7 +20,9 @@ function ProfileTab() {
   const { openAuthModal } = useModalStore();
   const t = useTranslations('dashboard.settings');
   const tDanger = useTranslations('dashboard.settings');
-  const isPasswordUser = user?.provider === 'email';
+  const isPasswordUser = user?.native
+    ? user.canChangePassword === true
+    : user?.provider === 'email';
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
   return (
@@ -47,6 +49,7 @@ function ProfileTab() {
               className="w-full px-4 py-2 bg-surface-light border border-border rounded-lg text-muted-foreground"
             />
           </div>
+          {user && <ChangeEmailForm key={user.id} userId={user.id} />}
           <div>
             <label className="block text-sm font-medium text-white mb-1">{t('displayName')}</label>
             <input
@@ -120,6 +123,74 @@ function ProfileTab() {
         userEmail={user?.email || ''}
       />
     </div>
+  );
+}
+
+function ChangeEmailForm({ userId }: { userId: string }) {
+  const t = useTranslations('auth.emailChange');
+  const [enabled, setEnabled] = useState(false);
+  const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch('/api/auth/get-session', { signal: controller.signal });
+        if (!response.ok) return;
+        const session = await response.json();
+        if (!controller.signal.aborted)
+          setEnabled(session?.emailChangeEnabled === true && session.user?.id === userId);
+      } catch {
+        if (!controller.signal.aborted) setEnabled(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [userId]);
+
+  const requestChange = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const newEmail = new FormData(event.currentTarget).get('newEmail');
+    setStatus('sending');
+    try {
+      const response = await fetch('/api/auth/email/change', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ newEmail }),
+      });
+      setStatus(response.ok ? 'sent' : 'error');
+    } catch {
+      setStatus('error');
+    }
+  };
+
+  if (!enabled) return null;
+  return (
+    <form onSubmit={requestChange} className="space-y-2">
+      <label htmlFor="newEmail" className="block text-sm font-medium text-white">
+        {t('newAddress')}
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          id="newEmail"
+          name="newEmail"
+          required
+          maxLength={254}
+          type="email"
+          autoComplete="email"
+          className="min-w-0 flex-1 rounded-lg border border-border bg-surface-light px-4 py-2"
+        />
+        <button
+          type="submit"
+          disabled={status === 'sending'}
+          className="rounded-lg border border-border px-4 py-2 text-sm text-white disabled:opacity-50"
+        >
+          {t('title')}
+        </button>
+      </div>
+      <p role="status" className="text-sm text-muted-foreground">
+        {status === 'sent' ? t('checkCurrent') : status === 'error' ? t('error') : ''}
+      </p>
+    </form>
   );
 }
 

@@ -1,6 +1,6 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { getEmailService } from '@server/services/email.service';
 import { getCronJobHealth } from '@server/services/cronHealth.service';
 import { measureR2AccountPayloadBytes } from '@server/services/r2-quota-metrics.service';
@@ -8,26 +8,23 @@ import { serverEnv } from '@shared/config/env';
 
 dayjs.extend(utc);
 
-const DECIMAL_MB = 1_000_000;
 const DECIMAL_GB = 1_000_000_000;
 
-// Free-plan budgets from docs/PRDs/platform/supabase-quota-recovery/README.md. Decimal
-// units, matching the audit evidence.
+// Decimal units, matching the audit evidence.
 export const MIU_QUOTA_BUDGETS = {
-  databaseBytes: 450 * DECIMAL_MB,
-  storageBytes: 50 * DECIMAL_MB,
   r2Bytes: 10 * DECIMAL_GB,
 } as const;
+
+const D1_DATABASE_BUDGET = 10 * DECIMAL_GB;
 
 export const QUOTA_ALERT_THRESHOLD = 0.8;
 export const QUOTA_GROWTH_WINDOW_DAYS = 30;
 
-export type QuotaResource = 'database' | 'storage' | 'r2';
+export type QuotaResource = 'database' | 'r2';
 
 export interface IQuotaSample {
   day: string;
   databaseBytes: number;
-  storageBytes: number;
   r2Bytes: number | null;
 }
 
@@ -52,9 +49,7 @@ export interface IQuotaGuardResult {
 }
 
 function isByteCount(value: unknown): value is number {
-  return (
-    typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0
-  );
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 export function computeUtilization(currentBytes: number, budgetBytes: number): number {
@@ -95,34 +90,6 @@ export function computeDaysLeft(
   const remaining = budgetBytes - currentBytes;
   if (remaining <= 0) return 0;
   return Math.ceil(remaining / growthBytesPerDay);
-}
-
-async function measureRpcByteCount(rpcName: string): Promise<number> {
-  const { data, error } = await supabaseAdmin.rpc(rpcName);
-  if (error || !isByteCount(data)) {
-    throw new Error(
-      `Failed to measure quota bytes via ${rpcName}: ${error?.message ?? 'invalid value'}`
-    );
-  }
-  return data;
-}
-
-async function loadSamples(now: Date): Promise<IQuotaSample[]> {
-  const since = dayjs(now).utc().subtract(QUOTA_GROWTH_WINDOW_DAYS, 'day').format('YYYY-MM-DD');
-  const { data, error } = await supabaseAdmin
-    .from('quota_guard_samples')
-    .select('sample_day,database_bytes,storage_bytes,r2_bytes')
-    .gte('sample_day', since)
-    .order('sample_day', { ascending: true });
-  if (error) {
-    throw new Error(`Failed to load quota guard samples: ${error.message}`);
-  }
-  return (data ?? []).map(row => ({
-    day: String(row.sample_day),
-    databaseBytes: Number(row.database_bytes),
-    storageBytes: Number(row.storage_bytes),
-    r2Bytes: row.r2_bytes === null ? null : Number(row.r2_bytes),
-  }));
 }
 
 function buildStatus(
@@ -186,8 +153,7 @@ async function sendQuotaAlert(
 }
 
 /**
- * Daily MIU quota guard (PRD-SQR-03 AC-6). Measures database and Supabase
- * Storage bytes, persists one sample per UTC day, computes the 30-day growth
+ * Daily MIU quota guard (PRD-SQR-03 AC-6). Measures the active database, persists one sample per UTC day, computes the 30-day growth
  * rate and days-left runway, and emails PROVIDER_ALERT_EMAIL when any resource
  * reaches 80% of budget or a scheduled cron job is stale. The stale-cron leg
  * covers the deploy gate, which sees HTTP 200 and cannot alert on a degraded
@@ -198,41 +164,41 @@ async function sendQuotaAlert(
 export async function runDailyQuotaGuard(now: Date = new Date()): Promise<IQuotaGuardResult> {
   const day = dayjs(now).utc().format('YYYY-MM-DD');
 
-  const databaseBytes = await measureRpcByteCount('measure_current_database_bytes');
-  const storageBytes = await measureRpcByteCount('measure_supabase_storage_bytes');
+  const database = configuredApplicationDatabase();
+  const databaseBytes = (await database.batch([database.prepare('SELECT 1')]))[0]?.meta?.size_after;
+  if (!isByteCount(databaseBytes)) throw new Error('Failed to measure D1 database size');
   const r2Bytes = await measureR2AccountPayloadBytes();
-
-  const { error: persistError } = await supabaseAdmin.rpc('record_quota_guard_sample', {
-    p_sample_day: day,
-    p_database_bytes: databaseBytes,
-    p_storage_bytes: storageBytes,
-    p_r2_bytes: r2Bytes,
-  });
-  if (persistError) {
-    throw new Error(`Failed to persist quota guard sample: ${persistError.message}`);
-  }
-
-  const samples = await loadSamples(now);
+  const since = dayjs(now).utc().subtract(QUOTA_GROWTH_WINDOW_DAYS, 'day').format('YYYY-MM-DD');
+  const [, recent] = await database.batch([
+    database
+      .prepare(
+        `INSERT INTO quota_guard_cloudflare_samples(sample_day,database_bytes,r2_bytes)
+         VALUES (?,?,?) ON CONFLICT(sample_day) DO UPDATE SET database_bytes=excluded.database_bytes,
+         r2_bytes=COALESCE(excluded.r2_bytes,quota_guard_cloudflare_samples.r2_bytes)`
+      )
+      .bind(day, databaseBytes, r2Bytes),
+    database
+      .prepare(
+        `SELECT sample_day AS day, database_bytes AS databaseBytes, r2_bytes AS r2Bytes
+         FROM quota_guard_cloudflare_samples WHERE sample_day>=? ORDER BY sample_day`
+      )
+      .bind(since),
+  ]);
+  const samples = recent.results as IQuotaSample[];
   const resources: IQuotaResourceStatus[] = [
     buildStatus(
       'database',
       databaseBytes,
-      MIU_QUOTA_BUDGETS.databaseBytes,
+      D1_DATABASE_BUDGET,
       samples.map(sample => ({ day: sample.day, bytes: sample.databaseBytes }))
-    ),
-    buildStatus(
-      'storage',
-      storageBytes,
-      MIU_QUOTA_BUDGETS.storageBytes,
-      samples.map(sample => ({ day: sample.day, bytes: sample.storageBytes }))
     ),
     buildStatus(
       'r2',
       r2Bytes,
       MIU_QUOTA_BUDGETS.r2Bytes,
-      samples
-        .filter(sample => sample.r2Bytes !== null)
-        .map(sample => ({ day: sample.day, bytes: sample.r2Bytes as number }))
+      samples.flatMap(sample =>
+        sample.r2Bytes === null ? [] : [{ day: sample.day, bytes: sample.r2Bytes }]
+      )
     ),
   ];
 

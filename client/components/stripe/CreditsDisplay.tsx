@@ -1,5 +1,7 @@
 'use client';
 
+import { StripeService } from '@client/services/stripeService';
+
 import { useState, useEffect, useRef } from 'react';
 import { useCredits, useUserStore } from '@client/store/userStore';
 import { SmartTooltip } from '@client/components/ui/SmartTooltip';
@@ -56,14 +58,9 @@ export function CreditsDisplay({ onUpgrade }: ICreditsDisplayProps = {}): JSX.El
     let cancelled = false;
     setRepeatPackKey(null);
     if (user?.id) setRepeatPurchaseContext(user.id, null);
-    if (!isProfileLoading && creditBalance <= LOW_CREDIT_THRESHOLD) {
-      void import('@server/supabase/supabaseClient')
-        .then(({ supabase }) => supabase.auth.getSession())
-        .then(async ({ data }) => {
-          if (!data.session?.access_token || !user?.id) return;
-          const response = await fetch('/api/auto-top-up/settings', {
-            headers: { authorization: `Bearer ${data.session.access_token}` },
-          });
+    if (user?.id && !isProfileLoading && creditBalance <= LOW_CREDIT_THRESHOLD) {
+      void StripeService.requestAutoTopUpSettings()
+        .then(async response => {
           if (!response.ok || cancelled) return;
           const payload = (await response.json()) as { repeatPackKey?: string | null };
           if (cancelled) return;

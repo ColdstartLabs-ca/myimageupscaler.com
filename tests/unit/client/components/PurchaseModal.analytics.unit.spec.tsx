@@ -138,10 +138,6 @@ vi.mock('@client/store/userStore', () => ({
   useUserStore: () => mockUserState,
 }));
 
-vi.mock('@server/supabase/supabaseClient', () => ({
-  supabase: { auth: { getSession: mockGetSession } },
-}));
-
 vi.mock('@client/store/modalStore', () => ({
   useModalStore: () => ({
     openAuthRequiredModal: vi.fn(),

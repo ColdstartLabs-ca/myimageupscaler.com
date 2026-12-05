@@ -1,65 +1,102 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerClient } from '@supabase/ssr';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { nativeSessionCookieName, readNativeSessionUser } from '@server/cloudflare/native-session';
+import type { NativeAuthDatabase } from '@server/cloudflare/native-auth';
 import { serverEnv } from '@shared/config/env';
-import { updateSession } from '@shared/utils/supabase/middleware';
 
-/**
- * Validate JWT format using edge-compatible base64url validation
- * Note: Uses atob() instead of Buffer.from() for Cloudflare Workers compatibility
- */
-function isValidJwtFormat(token: string): boolean {
-  // JWT should have 3 parts separated by dots
-  const parts = token.split('.');
-  if (parts.length !== 3) {
-    return false;
-  }
+async function getRequestNativeUser(req: NextRequest) {
+  const secret = serverEnv.BETTER_AUTH_SECRET;
+  if (!secret || !req.cookies.has(nativeSessionCookieName(serverEnv.BASE_URL))) return null;
 
-  // Each part should be non-empty and valid base64url encoding
-  for (const part of parts) {
-    if (!part || part.length === 0) {
-      return false;
-    }
-    // Check if it's valid base64url (edge-compatible)
-    try {
-      // Convert base64url to base64 (replace URL-safe chars)
-      const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
-      // Add padding if needed for base64 validation
-      const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-      // atob() is available in all modern runtimes including Cloudflare Workers
-      atob(padded);
-    } catch {
-      return false;
-    }
-  }
+  const { APP_DB: database } = getCloudflareContext().env as { APP_DB?: NativeAuthDatabase };
+  if (!database || secret.length < 32)
+    throw new Error('Native session configuration is unavailable');
 
-  return true;
+  return readNativeSessionUser(database, req.headers, serverEnv.BASE_URL, secret);
 }
 
 /**
- * Verify JWT token for API routes
+ * Verify the native session (or the test token in ENV=test) for API routes
  * Returns the user if authenticated, or an error response
  */
 export async function verifyApiAuth(
   req: NextRequest
 ): Promise<{ user: { id: string; email?: string } } | { error: NextResponse }> {
-  if (!serverEnv.SUPABASE_URL || !serverEnv.SUPABASE_ANON_KEY) {
-    console.error('Missing Supabase environment variables');
-    return {
-      error: NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: 'Server configuration error',
-          },
-        },
-        { status: 500 }
-      ),
-    };
+  const authHeader = req.headers.get('Authorization');
+  const pathname = req.nextUrl.pathname;
+  const nativeRead =
+    req.method === 'GET' &&
+    ([
+      '/api/me',
+      '/api/protected/example',
+      '/api/upscale',
+      '/api/credits/history',
+      '/api/auto-top-up/settings',
+      '/api/email/preferences',
+      '/api/gallery',
+      '/api/models',
+      '/api/admin/stats',
+      '/api/admin/users',
+      '/api/admin/subscription',
+    ].includes(pathname) ||
+      /^\/api\/admin\/users\/[a-f0-9-]{36}$/i.test(pathname));
+  const nativeMutation =
+    (req.method === 'POST' &&
+      [
+        '/api/upscale',
+        '/api/email/send',
+        '/api/protected/example',
+        '/api/upscale/output',
+        '/api/upscale/upload',
+        '/api/upscale/failure-observation',
+        '/api/gallery',
+        '/api/credit-estimate',
+        '/api/engagement-discount/eligibility',
+        '/api/users/setup',
+        '/api/account/delete',
+        '/api/bg-removal/deduct',
+        '/api/admin/credits/adjust',
+        '/api/admin/subscription',
+        '/api/admin/recovery-cohorts/import',
+        '/api/portal',
+        '/api/checkout',
+        '/api/checkout/offer',
+        '/api/subscription/preview-change',
+        '/api/subscription/change',
+        '/api/subscription/cancel-scheduled',
+        '/api/subscriptions/cancel',
+        '/api/subscriptions/retention-offer',
+        '/api/analyze-image',
+        '/api/analytics/event',
+      ].includes(pathname)) ||
+    (req.method === 'DELETE' && /^\/api\/gallery\/[a-f0-9-]{36}$/i.test(pathname)) ||
+    (['PATCH', 'DELETE'].includes(req.method) &&
+      /^\/api\/admin\/users\/[a-f0-9-]{36}$/i.test(pathname)) ||
+    (req.method === 'PATCH' && pathname === '/api/email/preferences') ||
+    (req.method === 'PUT' &&
+      ['/api/auto-top-up/settings', '/api/subscriptions/retention-offer'].includes(pathname)) ||
+    (['PATCH', 'DELETE'].includes(req.method) && pathname === '/api/protected/example');
+  if (nativeRead || nativeMutation) {
+    try {
+      const user = await getRequestNativeUser(req);
+      if (user) {
+        if (nativeMutation && req.headers.get('Origin') !== new URL(serverEnv.BASE_URL).origin) {
+          return {
+            error: NextResponse.json({ error: 'Invalid request origin' }, { status: 403 }),
+          };
+        }
+        return { user };
+      }
+    } catch {
+      if (!authHeader) {
+        return {
+          error: NextResponse.json({ error: 'Authentication unavailable' }, { status: 503 }),
+        };
+      }
+    }
   }
 
   // Extract and validate Authorization header
-  const authHeader = req.headers.get('Authorization');
   if (!authHeader) {
     return {
       error: NextResponse.json(
@@ -152,58 +189,18 @@ export async function verifyApiAuth(
     }
   }
 
-  // Validate JWT format for real tokens
-  if (!isValidJwtFormat(token)) {
-    return {
-      error: NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Valid authentication token required',
-          },
+  return {
+    error: NextResponse.json(
+      {
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Valid authentication token required',
         },
-        { status: 401 }
-      ),
-    };
-  }
-
-  // Create Supabase client for API auth (uses Authorization header)
-  // Using @supabase/ssr for Edge Runtime compatibility
-  const supabase = createServerClient(serverEnv.SUPABASE_URL, serverEnv.SUPABASE_ANON_KEY, {
-    global: {
-      headers: {
-        Authorization: `Bearer ${token}`,
       },
-    },
-    // No-op cookies since we're using Authorization header for API routes
-    cookies: {
-      getAll: () => [],
-      setAll: () => {},
-    },
-  });
-
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error || !user) {
-    return {
-      error: NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Valid authentication token required',
-          },
-        },
-        { status: 401 }
-      ),
-    };
-  }
-
-  return { user: { id: user.id, email: user.email } };
+      { status: 401 }
+    ),
+  };
 }
 
 /**
@@ -226,16 +223,13 @@ export function addUserContextHeaders(
 
 /**
  * Handle page route authentication
- * Refreshes session and returns user if authenticated
+ * Returns the native session user if authenticated
  */
 export async function handlePageAuth(req: NextRequest): Promise<{
   user: { id: string; email?: string } | null;
   response: NextResponse;
 }> {
-  const { user, supabaseResponse } = await updateSession(req);
-
-  return {
-    user: user ? { id: user.id, email: user.email } : null,
-    response: supabaseResponse,
-  };
+  const response = NextResponse.next({ request: req });
+  const user = await getRequestNativeUser(req).catch(() => null);
+  return { user, response };
 }

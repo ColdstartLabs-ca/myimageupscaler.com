@@ -15,18 +15,16 @@ All testing-related files including unit tests, integration tests, E2E tests, an
 - Component unit tests with React Testing Library
 - Utility function tests
 
-### Integration Tests (`tests/integration/`)
+### Integration Tests
 
-- API endpoint testing with new TestContext and ApiClient patterns
-- Database integration tests
-- Service layer testing
-- Multi-component integration
+- The Supabase-backed integration suite (`tests/integration/`) was removed with Supabase (AC-10).
+- Cloudflare behavior is covered by Miniflare tests in `scripts/cloudflare-exit/qualification/` and by the in-memory D1 helper `tests/helpers/d1-sqlite.ts` (built from `d1/migrations`).
 
 ### E2E Tests (`tests/e2e/`)
 
 - **✅ Refactored** - End-to-end user journey tests using enhanced Page Objects
 - Browser automation with Playwright
-- Critical path testing with TestContext for user management
+- Critical path testing with mocked account APIs (`tests/helpers/api-mocks.ts`)
 - Cross-browser compatibility with accessibility checks
 
 ### API Tests (`tests/api/`)
@@ -55,11 +53,11 @@ All testing-related files including unit tests, integration tests, E2E tests, an
 
 #### Core Abstractions
 
-- **`TestContext`** - Centralized test resource management with automatic cleanup
 - **`ApiClient`** - Fluent API client with typed responses and assertion chaining
 - **`AuthenticatedApiClient`** - Pre-configured API client for authenticated requests
 - **`WebhookClient`** - Dedicated client for webhook testing with signature handling
-- **`UserFactory`** & **`UserBuilder`** - Builder pattern for test user creation
+- **`setupAuthenticatedStateWithMocks`** (`auth-helpers.ts`) - Browser tests: seeds the user cache and mocks `/api/me`, credit history and checkout
+- The Supabase-backed `TestContext`, `TestDataManager`, `UserFactory` and real-database API tests were removed.
 
 #### Enhanced Page Objects
 
@@ -73,41 +71,9 @@ All testing-related files including unit tests, integration tests, E2E tests, an
   - Loading state management (`waitForLoadingComplete`, `waitForNetworkIdle`)
   - Screenshot and debugging helpers
 
-#### Legacy Helpers (Maintained for Compatibility)
-
-- `TestDataManager` - Direct database operations (use TestContext when possible)
-- `IntegrationTestHelpers` - Legacy integration test patterns
 - `StripeWebhookMockFactory` - Webhook event generation (use WebhookClient)
-- Various legacy helpers - Maintained for backward compatibility
 
 ## New Testing Infrastructure Usage
-
-### TestContext Pattern
-
-```typescript
-import { TestContext } from '../helpers';
-
-let ctx: TestContext;
-
-test.beforeAll(async () => {
-  ctx = new TestContext();
-});
-
-test.afterAll(async () => {
-  await ctx.cleanup();
-});
-
-test('creates user with subscription', async () => {
-  const user = await ctx.createUser({
-    subscription: 'active',
-    tier: 'pro',
-    credits: 500,
-  });
-
-  // Test with user...
-  // Cleanup handled automatically
-});
-```
 
 ### ApiClient with Fluent Assertions
 
@@ -148,7 +114,6 @@ test('login flow with enhanced page object', async ({ page }) => {
 - **Unit Tests**: Vitest + React Testing Library
 - **E2E Tests**: Playwright with enhanced Page Objects
 - **API Tests**: Playwright API testing with ApiClient
-- **Integration Tests**: Playwright with TestContext
 - **Mocking**: Vitest built-in mocking + WebhookClient
 - **Coverage**: Vitest coverage reports
 
@@ -158,74 +123,20 @@ test('login flow with enhanced page object', async ({ page }) => {
 - `playwright.config.ts` - E2E test configuration
 - `tests/setup.ts` - Global test setup
 - `tests/helpers/index.ts` - Barrel exports for all testing utilities
-- `tests/helpers/test-context.ts` - Centralized test resource management
 - `tests/pages/BasePage.ts` - Enhanced base page with common UI patterns
 
 ## Updated Testing Standards
 
-- ✅ **Use TestContext** for all user lifecycle management and cleanup
 - ✅ **Use ApiClient** for API testing with fluent assertions
 - ✅ **Extend BasePage** for all page objects to get common UI patterns
 - ✅ **Prefer semantic waits** over fixed timeouts (`waitForModal` vs `waitForTimeout`)
 - ✅ **Include accessibility checks** in E2E tests (`checkBasicAccessibility`)
 - ✅ **Test both happy path and error scenarios** with structured assertions
-- ✅ **Use UserFactory builder pattern** for complex user setup
-- ✅ **Handle cleanup automatically** through TestContext
 - ⚠️ **Avoid mid-file dynamic imports** in tests - prefer top-level imports or `beforeAll` setup
 - Aim for high code coverage (80%+)
 - Use descriptive test names that explain the behavior
 - Mock external dependencies in unit tests
 - Use fixtures for consistent test data
-
-## Migration Patterns
-
-### Before (Old Pattern)
-
-```typescript
-let dataManager: TestDataManager;
-let testUser: { id: string; email: string; token: string };
-
-test.beforeAll(async () => {
-  dataManager = new TestDataManager();
-  testUser = await dataManager.createTestUser();
-});
-
-test.afterAll(async () => {
-  await dataManager.cleanupAllUsers();
-});
-
-test('should reject unauthenticated requests', async ({ request }) => {
-  const response = await request.post('/api/checkout', {
-    data: { priceId: 'price_test_123' },
-  });
-
-  expect(response.status()).toBe(401);
-  const data = await response.json();
-  expect(data.error.code).toBe('UNAUTHORIZED');
-});
-```
-
-### After (New Pattern)
-
-```typescript
-let ctx: TestContext;
-
-test.beforeAll(async () => {
-  ctx = new TestContext();
-});
-
-test.afterAll(async () => {
-  await ctx.cleanup();
-});
-
-test('should reject unauthenticated requests', async ({ request }) => {
-  const api = new ApiClient(request);
-  const response = await api.post('/api/checkout', { priceId: 'price_test_123' });
-
-  response.expectStatus(401);
-  await response.expectErrorCode('UNAUTHORIZED');
-});
-```
 
 ## Commands
 

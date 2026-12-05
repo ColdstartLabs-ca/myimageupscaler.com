@@ -166,13 +166,9 @@ Webhooks are processed in `app/api/webhooks/stripe/route.ts`:
 // - customer.subscription.trial_will_end → Send trial ending notification
 
 // Subscription tier is stored as plan KEY (e.g., 'pro'), not name ('Professional')
-await supabaseAdmin
-  .from('profiles')
-  .update({
-    subscription_status: subscription.status,
-    subscription_tier: planMetadata.key, // 'pro', not 'Professional'
-  })
-  .eq('id', userId);
+// D1 `profiles` row (see subscription-webhook-state.ts)
+subscription_status = subscription.status;
+subscription_tier = planMetadata.key; // 'pro', not 'Professional'
 ```
 
 ## Key Types
@@ -251,27 +247,10 @@ const batchLimit = plan?.batchLimit ?? 1;
 ### Credit Operations
 
 ```typescript
-// Check sufficient credits (RPC)
-const { data } = await supabase.rpc('has_sufficient_credits', {
-  target_user_id: userId,
-  required_amount: 5,
-});
-
-// Deduct credits (RPC - handles dual pools)
-const { data: newBalance } = await supabase.rpc('deduct_credits', {
-  target_user_id: userId,
-  amount: 5,
-  ref_id: jobId,
-  description: 'Image upscale',
-});
-
-// Add subscription credits (RPC)
-await supabaseAdmin.rpc('add_subscription_credits', {
-  target_user_id: userId,
-  amount: 100,
-  ref_id: subscriptionId,
-  description: 'Monthly subscription credits',
-});
+// All credit writes go through the CreditAuthority Durable Object.
+const { authority } = configuredCreditAuthority<ICreditAuthority>();
+await authority.consumeCredits(userId, 5, jobId, 'Image upscale'); // dual pools, subscription first
+await authority.addSubscriptionCredits(userId, 100, subscriptionId, 'Monthly subscription credits');
 ```
 
 ### Proration Preview

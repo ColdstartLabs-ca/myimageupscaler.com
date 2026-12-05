@@ -1,5 +1,4 @@
 import { InputField } from '@client/components/form/InputField';
-import { useUserStore } from '@client/store/userStore';
 import { useToastStore } from '@client/store/toastStore';
 import { useTranslations } from 'next-intl';
 import React from 'react';
@@ -12,16 +11,16 @@ interface ISetNewPasswordForm {
 
 interface IProps {
   onClose: () => void;
+  onSetPassword: (password: string) => Promise<void>;
 }
 
-export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose }) => {
+export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose, onSetPassword }) => {
   const {
     register,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, isSubmitting },
     watch,
   } = useForm<ISetNewPasswordForm>();
-  const { updatePassword } = useUserStore();
   const { showToast } = useToastStore();
   const t = useTranslations('auth.setNewPassword');
 
@@ -31,7 +30,7 @@ export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose }) 
         showToast({ message: t('passwordsDoNotMatch'), type: 'error' });
         return;
       }
-      await updatePassword(data.newPassword);
+      await onSetPassword(data.newPassword);
       showToast({ message: t('passwordUpdatedSuccess'), type: 'success' });
       onClose();
     } catch (error) {
@@ -71,6 +70,7 @@ export const ForgotPasswordSetNewPasswordForm: React.FC<IProps> = ({ onClose }) 
       />
       <button
         type="submit"
+        disabled={isSubmitting}
         className="w-full px-4 py-3 bg-accent hover:bg-accent-hover text-white font-semibold rounded-lg transition-all duration-200 shadow-lg shadow-accent/25 hover:shadow-xl hover:shadow-accent/30 active:scale-[0.98] mt-2 glow-blue"
       >
         {t('setNewPasswordButton')}

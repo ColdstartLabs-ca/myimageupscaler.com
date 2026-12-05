@@ -41,7 +41,13 @@ Options:
   --exclude-subreddits=a,b,c       Optional subreddit denylist
   --min-relevance=24               Minimum topical relevance score
   --delay-ms=1500                  Delay between Reddit requests
-  --max-retries=2                  Retries for 429/5xx responses
+  --max-retries=2                  Retries for 429/5xx responses (0 disables)
+  --request-timeout-ms=20000       Abort a stalled Reddit request after this many ms
+  --max-retry-wait-ms=30000        Longest server-requested wait (Retry-After) honored before a retry;
+                                   a longer wait fails the request as rate-limited without retrying
+
+Exit codes: 0 ok (meta.discoveryStatus ok|candidates), 1 error,
+  2 source_unavailable (no valid Reddit Listing received), 3 no_queries.
   --dry-run                        Output targets + generated queries only
   --help                           Show this help
 `);
@@ -64,6 +70,8 @@ function parseArgs() {
     minRelevance: 24,
     delayMs: 1500,
     maxRetries: 2,
+    requestTimeoutMs: 20000,
+    maxRetryWaitMs: 30000,
     dryRun: false,
   };
 
@@ -84,8 +92,10 @@ function parseArgs() {
     else if (arg.startsWith("--subreddits=")) out.subreddits = value(arg).split(",").map(s => s.trim()).filter(Boolean);
     else if (arg.startsWith("--exclude-subreddits=")) out.excludeSubreddits = value(arg).split(",").map(s => s.trim()).filter(Boolean);
     else if (arg.startsWith("--min-relevance=")) out.minRelevance = Number(value(arg)) || out.minRelevance;
-    else if (arg.startsWith("--delay-ms=")) out.delayMs = Number(value(arg)) || out.delayMs;
-    else if (arg.startsWith("--max-retries=")) out.maxRetries = Number(value(arg)) || out.maxRetries;
+    else if (arg.startsWith("--delay-ms=")) out.delayMs = nonNegative(value(arg), out.delayMs);
+    else if (arg.startsWith("--max-retries=")) out.maxRetries = nonNegative(value(arg), out.maxRetries);
+    else if (arg.startsWith("--request-timeout-ms=")) out.requestTimeoutMs = nonNegative(value(arg), out.requestTimeoutMs) || out.requestTimeoutMs;
+    else if (arg.startsWith("--max-retry-wait-ms=")) out.maxRetryWaitMs = nonNegative(value(arg), out.maxRetryWaitMs);
     else if (arg === "--dry-run") out.dryRun = true;
   }
 
@@ -99,6 +109,20 @@ function parseArgs() {
 
 function value(arg) {
   return arg.split("=").slice(1).join("=");
+}
+
+// Retry-After is delta-seconds or an HTTP-date; returns ms, or null when absent/unparseable.
+function retryAfterMs(header) {
+  if (header == null || String(header).trim() === "") return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+
+function nonNegative(raw, fallback) {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 function readJson(filePath) {
@@ -334,90 +358,12 @@ function buildQueries(target, limit) {
   return uniq(queries).slice(0, limit);
 }
 
-function decodeXml(text) {
-  return String(text || "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'");
-}
-
-function stripHtml(text) {
-  return decodeXml(String(text || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
-}
-
-function extractTag(entry, tag) {
-  const match = entry.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
-  return match ? decodeXml(match[1].trim()) : "";
-}
-
-function extractLink(entry) {
-  const hrefMatch = entry.match(/<link[^>]+href=["']([^"']+)["'][^>]*>/i);
-  return hrefMatch ? decodeXml(hrefMatch[1]) : "";
-}
-
-function subredditFromUrl(url) {
-  const match = String(url || "").match(/reddit\.com\/r\/([^/]+)/i);
-  return match ? `r/${match[1]}` : null;
-}
-
-function createdUtcFromAtom(updated) {
-  const ms = Date.parse(updated || "");
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-}
-
-async function fetchRedditSearchRss(query, path, args) {
-  const params = new URLSearchParams({
-    q: query,
-    sort: "relevance",
-    t: "year",
-    restrict_sr: path.startsWith("/r/") ? "1" : "0",
-  });
-  const rssPath = path.replace(/\.json$/, ".rss");
-  const url = `https://www.reddit.com${rssPath}?${params.toString()}`;
-  if (args.delayMs > 0) await sleep(args.delayMs);
-
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent": process.env.REDDIT_USER_AGENT || DEFAULT_USER_AGENT,
-      "Accept": "application/atom+xml, application/xml, text/xml",
-    },
-  });
-  if (!res.ok) {
-    console.error(`[reddit] RSS fallback ${res.status} for ${url}`);
-    return [];
-  }
-
-  const xml = await res.text();
-  return [...xml.matchAll(/<entry[\s\S]*?<\/entry>/gi)]
-    .slice(0, Math.max(args.threadsPerQuery, 10))
-    .map(match => {
-      const entry = match[0];
-      const link = extractLink(entry);
-      const title = stripHtml(extractTag(entry, "title"));
-      const content = stripHtml(extractTag(entry, "content"));
-      const updated = extractTag(entry, "updated");
-      return {
-        query,
-        subreddit: subredditFromUrl(link),
-        title,
-        url: link,
-        score: 0,
-        comments: 0,
-        createdUtc: createdUtcFromAtom(updated),
-        over18: false,
-        locked: false,
-        archived: false,
-        selftextPreview: content.slice(0, 500),
-        source: "reddit_rss",
-      };
-    })
-    .filter(row => row.url && row.title);
-}
+// Live-source provenance: zero opportunities with ok === 0 means "Reddit unavailable", not "no demand".
+// failures = terminal outcome per URL; retried = non-terminal attempts that were retried.
+const sourceStatus = { requests: 0, ok: 0, failures: [], retried: [] };
 
 async function fetchRedditSearch(query, args) {
-  const { subreddits, threadsPerQuery, delayMs, maxRetries } = args;
+  const { subreddits, threadsPerQuery, delayMs, maxRetries, requestTimeoutMs, maxRetryWaitMs } = args;
   const targets = subreddits.length ? subreddits.map(s => `/r/${s}/search.json`) : ["/search.json"];
   const rows = [];
 
@@ -431,44 +377,66 @@ async function fetchRedditSearch(query, args) {
       type: "link",
     });
     const url = `https://www.reddit.com${path}?${params.toString()}`;
-    let shouldTryRss = false;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      let res;
+      let json;
+      let status;
       try {
         if (delayMs > 0) await sleep(delayMs);
-        res = await fetch(url, {
+        sourceStatus.requests += 1;
+        const res = await fetch(url, {
           headers: {
             "User-Agent": process.env.REDDIT_USER_AGENT || DEFAULT_USER_AGENT,
             "Accept": "application/json",
           },
+          signal: AbortSignal.timeout(requestTimeoutMs),
         });
+        status = res.status;
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          if ((status === 429 || status >= 500) && attempt < maxRetries) {
+            // The server's Retry-After is honored in full, never shortened; too long fails closed.
+            const serverWaitMs = retryAfterMs(res.headers.get("retry-after"));
+            const waitMs = serverWaitMs ?? delayMs * (attempt + 3);
+            if (waitMs > maxRetryWaitMs) {
+              const tooLong = new Error(`HTTP ${status}; Retry-After ${waitMs}ms exceeds --max-retry-wait-ms=${maxRetryWaitMs}; not retried`);
+              tooLong.detail = "retry_after_exceeds_budget";
+              tooLong.retryAfterMs = waitMs;
+              throw tooLong;
+            }
+            console.error(`[reddit] ${status}; retrying in ${waitMs}ms for ${url}`);
+            sourceStatus.retried.push({ url, attempt, status, waitMs, at: new Date().toISOString() });
+            await sleep(waitMs);
+            continue;
+          }
+          throw new Error(`HTTP ${status}`);
+        }
+        try {
+          json = await res.json();
+        } catch (parseErr) {
+          if (parseErr.name === "SyntaxError") parseErr.code = "malformed_json";
+          throw parseErr;
+        }
+        // An HTTP 200 error envelope or {} is not a measured empty Listing.
+        if (json?.kind !== "Listing" || !Array.isArray(json?.data?.children)) {
+          const shapeErr = new Error(`malformed Listing (HTTP ${status})`);
+          shapeErr.code = "malformed_listing";
+          throw shapeErr;
+        }
       } catch (err) {
-        if (attempt < maxRetries) {
-          const waitMs = delayMs * (attempt + 2);
-          console.error(`[reddit] fetch failed; retrying in ${waitMs}ms for "${query}": ${err.message}`);
-          await sleep(waitMs);
+        const failure = err.name === "TimeoutError" ? "timeout" : err.code || status || "network";
+        if (!status && attempt < maxRetries) {
+          console.error(`[reddit] fetch failed; retrying for "${query}": ${err.message}`);
+          sourceStatus.retried.push({ url, attempt, status: failure, at: new Date().toISOString() });
           continue;
         }
-        console.error(`[reddit] fetch failed for "${query}": ${err.message}`);
-        shouldTryRss = true;
+        const why = err.detail ? { detail: err.detail, retryAfterMs: err.retryAfterMs } : {};
+        sourceStatus.failures.push({ url, status: failure, ...why, at: new Date().toISOString() });
+        console.error(`[reddit] ${failure} for ${url}${err.detail ? ` (${err.message})` : ""}`);
         break;
       }
-
-      if (!res.ok) {
-        if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
-          const retryAfter = Number(res.headers.get("retry-after") || 0);
-          const waitMs = retryAfter ? retryAfter * 1000 : delayMs * (attempt + 3);
-          console.error(`[reddit] ${res.status}; retrying in ${waitMs}ms for ${url}`);
-          await sleep(waitMs);
-          continue;
-        }
-        console.error(`[reddit] ${res.status} for ${url}`);
-        shouldTryRss = true;
-        break;
-      }
-      const json = await res.json();
-      for (const child of json.data?.children || []) {
+      sourceStatus.ok += 1;
+      for (const child of json.data.children) {
         const d = child.data || {};
         if (!d.permalink || d.stickied) continue;
         rows.push({
@@ -487,11 +455,6 @@ async function fetchRedditSearch(query, args) {
         });
       }
       break;
-    }
-
-    if (shouldTryRss) {
-      const rssRows = await fetchRedditSearchRss(query, path, args);
-      rows.push(...rssRows);
     }
   }
 
@@ -552,6 +515,7 @@ async function main() {
   ]).slice(0, args.maxPages);
   const seen = new Set();
   const opportunities = [];
+  let queriesSearched = 0;
 
   if (args.dryRun) {
     const result = {
@@ -590,6 +554,7 @@ async function main() {
   } else {
     for (const target of targets) {
       for (const query of buildQueries(target, args.queriesPerTarget)) {
+        queriesSearched += 1;
         const threads = await fetchRedditSearch(query, args);
         for (const thread of threads) {
           const key = thread.url;
@@ -602,6 +567,12 @@ async function main() {
     }
   }
 
+  // Search mode: zero queries is an input problem; queries with no successful Reddit response is
+  // an unavailable source. Neither is "no demand".
+  const searchMode = !candidateThreads.length;
+  const noQueries = searchMode && queriesSearched === 0;
+  const noLiveEvidence = searchMode && !noQueries && sourceStatus.ok === 0;
+  const discoveryStatus = !searchMode ? "candidates" : noQueries ? "no_queries" : noLiveEvidence ? "source_unavailable" : "ok";
   const rankedOpportunities = dedupeOpportunities(opportunities)
     .sort((a, b) => b.opportunityScore - a.opportunityScore);
 
@@ -619,6 +590,10 @@ async function main() {
       excludeSubreddits: args.excludeSubreddits,
       minRelevance: args.minRelevance,
       delayMs: args.delayMs,
+      queriesSearched,
+      sourceStatus,
+      discoveryStatus,
+      sourceUnavailable: noLiveEvidence,
     },
     targets,
     opportunities: rankedOpportunities.slice(0, args.maxPages * args.threadsPerQuery),
@@ -627,6 +602,13 @@ async function main() {
   const json = JSON.stringify(result, null, 2);
   if (args.output) fs.writeFileSync(args.output, `${json}\n`);
   else process.stdout.write(`${json}\n`);
+  if (noLiveEvidence) {
+    console.error(`[reddit] SOURCE UNAVAILABLE: 0 successful responses (${queriesSearched} queries, ${sourceStatus.failures.length} failures); empty opportunities are not demand evidence`);
+    process.exitCode = 2;
+  } else if (noQueries) {
+    console.error("[reddit] NO QUERIES: no target supplied a search query; fix targets[].queries before trusting this export");
+    process.exitCode = 3;
+  }
 }
 
 main().catch(err => {

@@ -18,7 +18,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   try {
     const { redirectUrl } = await lifecycleService.recordClick({ queueId, destination });
-    return NextResponse.redirect(new URL(redirectUrl, request.url), 302);
+    const redirect = new URL(redirectUrl, url);
+    if (redirect.origin !== url.origin) {
+      return NextResponse.json({ error: 'Unsafe lifecycle email redirect' }, { status: 400 });
+    }
+    return NextResponse.redirect(redirect, 302);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Invalid lifecycle email click';
     return NextResponse.json({ error: message }, { status: 400 });

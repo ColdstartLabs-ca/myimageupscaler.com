@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/server/supabase/supabaseAdmin';
+import {
+  configuredAccountDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import { verifyApiAuth } from '@/lib/middleware/auth';
 
 export interface IAdminCheckResult {
@@ -13,12 +16,12 @@ export interface IAdminCheckResult {
  * @param req - Next.js request object
  * @returns Admin check result with error response if not authorized
  *
- * SECURITY: Always verifies JWT token directly. Does NOT trust X-User-Id header
- * as it could be forged by attackers bypassing middleware.
+ * Verifies the request's session or bearer token independently of forwarded headers.
  */
-export async function requireAdmin(req: NextRequest): Promise<IAdminCheckResult> {
-  // SECURITY FIX: Always verify JWT token directly
-  // Never trust X-User-Id header alone as it could be forged
+export async function requireAdmin(
+  req: NextRequest,
+  authorizedDatabase?: IAccountDatabase
+): Promise<IAdminCheckResult> {
   const authResult = await verifyApiAuth(req);
   if ('error' in authResult) {
     return {
@@ -37,13 +40,22 @@ export async function requireAdmin(req: NextRequest): Promise<IAdminCheckResult>
     };
   }
 
-  const { data: profile, error } = await supabaseAdmin
-    .from('profiles')
-    .select('role')
-    .eq('id', userId)
-    .single();
+  let profile: { role: string } | null = null;
+  try {
+    const database = authorizedDatabase ?? configuredAccountDatabase();
+    const [profiles] = await database.batch([
+      database.prepare('SELECT role FROM profiles WHERE id = ?').bind(userId),
+    ]);
+    profile = (profiles.results[0] as { role: string } | undefined) ?? null;
+  } catch {
+    return {
+      isAdmin: false,
+      userId,
+      error: NextResponse.json({ error: 'Account verification unavailable' }, { status: 503 }),
+    };
+  }
 
-  if (error || !profile) {
+  if (!profile) {
     return {
       isAdmin: false,
       userId,

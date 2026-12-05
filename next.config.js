@@ -7,9 +7,11 @@ const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const { LEGACY_REDIRECTS } = require('./lib/seo/legacy-redirects.ts');
 const { getCdnCgiDevRewrites } = require('./lib/dev/cdn-cgi-rewrite.ts');
-const {
-  redirects: BLOG_CONSOLIDATION_REDIRECTS,
-} = require('./shared/constants/blog-consolidation.json');
+const BLOG_CONSOLIDATION_REDIRECTS = {
+  ...require('./shared/constants/blog-consolidation.json').redirects,
+  // 2026-12 marketing turnaround prune waves (docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md)
+  ...require('./shared/constants/blog-turnaround-waves.json').redirects,
+};
 
 const LOCALE_PREFIX = '/:locale(en|fr|de|es|it|ja|pt)';
 
@@ -62,11 +64,6 @@ const nextConfig = {
       },
       {
         protocol: 'https',
-        hostname: '*.supabase.co',
-        pathname: '/storage/v1/object/public/**',
-      },
-      {
-        protocol: 'https',
         hostname: 'assets.myimageupscaler.com',
         pathname: '/**',
       },
@@ -85,7 +82,6 @@ const nextConfig = {
       'lucide-react',
       'react-icons',
       'date-fns',
-      '@supabase/supabase-js',
       'framer-motion',
       'stripe',
       'marked',
@@ -195,7 +191,8 @@ const nextConfig = {
 if (process.env.NODE_ENV === 'development') {
   import('@opennextjs/cloudflare')
     .then(({ initOpenNextCloudflareForDev }) => {
-      initOpenNextCloudflareForDev();
+      // The production bindings (cutover inbox, Durable Objects) cannot run under next dev.
+      initOpenNextCloudflareForDev({ environment: 'development' });
     })
     .catch(() => {
       // Ignore if not installed yet

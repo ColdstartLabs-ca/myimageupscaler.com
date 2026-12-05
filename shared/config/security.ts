@@ -29,8 +29,6 @@ export const CSP_POLICY = {
   'connect-src': [
     "'self'",
     'blob:',
-    'https://*.supabase.co',
-    'wss://*.supabase.co',
     'https://*.amplitude.com',
     'https://*.google-analytics.com',
     'https://*.googletagmanager.com',
@@ -121,6 +119,21 @@ export const SECURITY_HEADERS = {
  */
 export const PUBLIC_API_ROUTES = [
   '/api/health',
+  '/api/email/click', // Links authenticate through a signed destination.
+  '/api/auth/sign-in/email',
+  '/api/auth/sign-in/social',
+  '/api/auth/callback/google',
+  '/api/auth/callback/facebook',
+  '/api/auth/callback/microsoft',
+  '/api/auth/get-session',
+  '/api/auth/sign-out',
+  '/api/auth/request-password-reset',
+  '/api/auth/reset-password',
+  '/api/auth/password/change',
+  '/api/auth/email/change',
+  '/api/auth/email/confirm-change',
+  '/api/auth/sign-up/email',
+  '/api/auth/verify-email',
   '/api/webhooks/*', // All webhook routes are public (they use their own auth mechanisms)
   '/api/analytics/*', // Analytics events support both anonymous and authenticated tracking
   '/api/experiments/*', // Experiment assignments are server-mediated and safe for anonymous sessions
@@ -128,7 +141,6 @@ export const PUBLIC_API_ROUTES = [
   '/api/proxy-image', // Download proxy for CORS bypass (validates allowed domains internally)
   '/api/support/*', // Support contact form (public, uses validation and rate limiting)
   '/api/blog/*', // Blog API routes use x-api-key header auth, not JWT
-  '/api/migrate-blog', // Temporary migration endpoint (uses x-migration-token header auth)
   '/api/seo/*', // SEO routes use x-cron-secret header auth, not JWT
   '/api/geo', // Geo-location endpoint for region classification (anti-freeloader)
 ] as const;

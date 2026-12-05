@@ -13,28 +13,25 @@ Your process:
 2. **Reference Standards**: Always check `CLAUDE.md` for coding standards and conventions. Review `docs/technical/systems/` for related system documentation.
 
 3. **Architecture Design**: Define the technical architecture using Mermaid diagrams to visualize:
-
    - System components and their relationships
    - Data flow diagrams
    - API endpoint structures
-   - Database schema relationships (Supabase/PostgreSQL)
+   - Database schema relationships (Cloudflare D1/SQLite)
    - User interaction flows
 
 4. **Implementation Strategy**: Break down the feature into logical phases with:
-
    - Clear milestones and deliverables
    - Dependencies between components
    - Risk assessment and mitigation strategies
    - Testing approach for each phase
 
 5. **Documentation Structure**: Create a plan.md with these sections:
-
    - Executive Summary
    - Requirements & User Stories
    - Technical Architecture (with Mermaid diagrams)
    - Implementation Phases
    - API Specifications
-   - Database Design (Supabase tables, RLS policies)
+   - Database Design (D1 tables and migrations in `d1/migrations`)
    - Testing Strategy
    - Risk Assessment
    - Success Criteria
@@ -56,9 +53,9 @@ You MUST:
   - Prefix interfaces with `I` (e.g., `IFeatureConfig`)
   - Use functional patterns; avoid classes unless necessary
   - Use strict TypeScript; no `any`
-- Consider Supabase schema design and Next.js App Router patterns
+- Consider D1 schema design and Next.js App Router patterns
 - Include specific technical details relevant to the SaaS context:
-  - Supabase RLS policies for data security
+  - Server-side ownership checks for data security
   - Stripe integration for payment features
   - Rate limiting considerations
   - Edge runtime compatibility

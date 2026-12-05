@@ -1,13 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { completeAccountSetup } from '@client/utils/account-setup';
 
-vi.mock('@shared/utils/supabase/client', () => ({
-  createClient: () => ({
-    auth: {
-      getSession: async () => ({ data: { session: { user: { id: 'user-a' } } }, error: null }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
-    },
-  }),
+vi.mock('@client/utils/current-user', () => ({
+  fetchCurrentUser: async () => ({ userId: 'user-a' }),
 }));
 
 const PENDING_KEY = 'miu_pending_signup_conversion';
@@ -31,7 +26,7 @@ describe('completeAccountSetup sign_up conversion marker', () => {
       })
     );
 
-    await expect(completeAccountSetup('token', fetchImpl)).resolves.toEqual({
+    await expect(completeAccountSetup(fetchImpl)).resolves.toEqual({
       success: true,
       setupStatus: 'complete',
     });
@@ -48,14 +43,14 @@ describe('completeAccountSetup sign_up conversion marker', () => {
         setupResponse({ success: true, setupStatus: 'complete', alreadySetup: true })
       );
 
-    await completeAccountSetup('token', fetchImpl);
+    await completeAccountSetup(fetchImpl);
     expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull();
   });
 
   it('does not mark a failed setup', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(setupResponse({ error: 'Failed' }, 500));
 
-    await expect(completeAccountSetup('token', fetchImpl, async () => {})).rejects.toThrow();
+    await expect(completeAccountSetup(fetchImpl, async () => {})).rejects.toThrow();
     expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull();
   });
 
@@ -64,7 +59,7 @@ describe('completeAccountSetup sign_up conversion marker', () => {
       .fn()
       .mockResolvedValue(setupResponse({ success: false, setupStatus: 'pending' }, 202));
 
-    await completeAccountSetup('token', fetchImpl, async () => {});
+    await completeAccountSetup(fetchImpl, async () => {});
     expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull();
   });
 });
@@ -75,7 +70,7 @@ describe('completeAccountSetup', () => {
       .fn()
       .mockResolvedValue(new Response(JSON.stringify({ error: 'Failed' }), { status: 500 }));
 
-    await expect(completeAccountSetup('token', fetchImpl, async () => {})).rejects.toThrow(
+    await expect(completeAccountSetup(fetchImpl, async () => {})).rejects.toThrow(
       'Account setup returned HTTP 500'
     );
     expect(fetchImpl).toHaveBeenCalledTimes(3);
@@ -88,7 +83,7 @@ describe('completeAccountSetup', () => {
         new Response(JSON.stringify({ success: true, setupStatus: 'complete' }), { status: 200 })
       );
 
-    await expect(completeAccountSetup('token', fetchImpl)).resolves.toEqual({
+    await expect(completeAccountSetup(fetchImpl)).resolves.toEqual({
       success: true,
       setupStatus: 'complete',
     });
@@ -102,7 +97,7 @@ describe('completeAccountSetup', () => {
         async () => new Response(JSON.stringify({ success: true }), { status: 200 })
       );
 
-    await expect(completeAccountSetup('token', fetchImpl, async () => {})).rejects.toThrow(
+    await expect(completeAccountSetup(fetchImpl, async () => {})).rejects.toThrow(
       'Account setup did not return a terminal decision'
     );
   });
@@ -117,7 +112,7 @@ describe('completeAccountSetup', () => {
       })
     );
 
-    await expect(completeAccountSetup('token', fetchImpl, async () => {})).resolves.toEqual({
+    await expect(completeAccountSetup(fetchImpl, async () => {})).resolves.toEqual({
       success: false,
       setupStatus: 'pending',
     });
@@ -134,7 +129,7 @@ describe('completeAccountSetup', () => {
         new Response(JSON.stringify({ success: true, setupStatus: 'complete' }), { status: 200 })
       );
 
-    await expect(completeAccountSetup('token', fetchImpl, async () => {})).resolves.toEqual({
+    await expect(completeAccountSetup(fetchImpl, async () => {})).resolves.toEqual({
       success: true,
       setupStatus: 'complete',
     });
@@ -149,7 +144,7 @@ describe('completeAccountSetup', () => {
         new Response(JSON.stringify({ success: false, setupStatus: 'pending' }), { status: 202 })
       );
 
-    await completeAccountSetup('token', fetchImpl, sleep);
+    await completeAccountSetup(fetchImpl, sleep);
 
     expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([150, 400]);
   });
@@ -157,8 +152,6 @@ describe('completeAccountSetup', () => {
   it('should still throw when every attempt is a hard failure', async () => {
     const fetchImpl = vi.fn().mockRejectedValue(new Error('network down'));
 
-    await expect(completeAccountSetup('token', fetchImpl, async () => {})).rejects.toThrow(
-      'network down'
-    );
+    await expect(completeAccountSetup(fetchImpl, async () => {})).rejects.toThrow('network down');
   });
 });

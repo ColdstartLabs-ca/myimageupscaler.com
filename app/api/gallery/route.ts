@@ -5,6 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { CutoverWriteFencedError } from '@server/cloudflare/cutover-write';
 import { createLogger } from '@server/monitoring/logger';
 import { ErrorCodes, createErrorResponse, serializeError } from '@shared/utils/errors';
 import {
@@ -68,10 +69,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       pageSize: url.searchParams.get('page_size')
         ? parseInt(url.searchParams.get('page_size')!, 10)
         : undefined,
-      sortOrder: url.searchParams.get('sort_order') as
-        | 'created_at_desc'
-        | 'created_at_asc'
-        | undefined,
+      sortOrder: url.searchParams.get('sort_order') ?? undefined,
     };
 
     const validatedQuery = galleryListQuerySchema.parse(queryParams);
@@ -95,7 +93,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       usage,
     };
 
-    return NextResponse.json(response);
+    return NextResponse.json(response, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     // Handle validation errors
     if (error instanceof ZodError) {
@@ -210,6 +208,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json(response, { status: 201 });
   } catch (error) {
+    if (error instanceof CutoverWriteFencedError) {
+      const { body, status } = createErrorResponse(ErrorCodes.INTERNAL_ERROR, error.message, 503);
+      return NextResponse.json(body, { status, headers: { 'retry-after': '3' } });
+    }
+
     // Handle validation errors
     if (error instanceof ZodError) {
       logger.warn('Validation error', { errors: error.errors });

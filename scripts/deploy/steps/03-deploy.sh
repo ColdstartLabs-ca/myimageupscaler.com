@@ -35,17 +35,19 @@ step_deploy() {
     fi
     log_success "Main worker deployed"
 
+    # Prune old build caches only after the new Worker is live, keeping the current build
+    # plus one previous build for rollback.
+    log_info "Pruning stale incremental cache builds..."
+    if npx tsx scripts/deploy/prune-r2-cache.ts; then
+        log_success "Stale incremental cache builds pruned"
+    else
+        log_warn "Incremental cache prune failed (non-blocking)"
+    fi
+
     # Cron worker
     if [[ -d "workers/cron" ]]; then
         log_info "Deploying cron worker..."
         npx wrangler deploy --config workers/cron/wrangler.toml
         log_success "Cron worker deployed"
-    fi
-
-    # Outrank webhook proxy (bypasses Bot Fight Mode via workers.dev)
-    if [[ -d "workers/outrank-proxy" ]]; then
-        log_info "Deploying outrank proxy worker..."
-        npx wrangler deploy --config workers/outrank-proxy/wrangler.toml
-        log_success "Outrank proxy worker deployed"
     fi
 }

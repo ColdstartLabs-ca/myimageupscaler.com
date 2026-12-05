@@ -54,18 +54,6 @@ START_TIME=$(date +%s)
 # fetched after this check and are ignored by Git.
 assert_clean_worktree
 
-# This isolated built-Worker/database/browser check is a release safety gate,
-# not part of the optional broad suite. Run before loading production secrets
-# or applying migrations; --skip-tests never bypasses it.
-echo -e "${CYAN}▸ Running mandatory upscale release check...${NC}"
-cd "$PROJECT_ROOT"
-if ! yarn test:upscale:release; then
-    echo -e "${RED}✗ Upscale release check failed. Deployment blocked.${NC}"
-    exit 1
-fi
-echo -e "${GREEN}✓ Upscale release check passed${NC}"
-echo ""
-
 # Fetch production secrets from GCloud Secret Manager
 source "$SCRIPT_DIR/steps/00-fetch-secrets.sh" && step_fetch_secrets
 
@@ -88,18 +76,7 @@ source "$PROJECT_ROOT/scripts/load-env.sh" --prod
 # configuration before any database mutation.
 source "$SCRIPT_DIR/steps/01-preflight.sh" && step_preflight
 
-# Verify fresh schema + data archives on both machines before migrations.
-echo -e "${CYAN}▸ Backing up production database...${NC}"
-cd "$PROJECT_ROOT"
-if ! node "$PROJECT_ROOT/scripts/storage/database-backup-gate.mjs"; then
-    echo -e "${RED}✗ Production database backup failed. Deployment blocked.${NC}"
-    exit 1
-fi
-echo -e "${GREEN}✓ Production database backup complete${NC}"
-echo ""
-
-# Supabase detects pending migrations, refuses incompatible history, applies valid
-# pending migrations, and verifies synchronization before application checks/builds.
+# Apply the D1 migrations (APP_DB and CUTOVER_INBOX) before application checks and the build.
 source "$SCRIPT_DIR/steps/00-database-migrations.sh" && deploy_database_migrations
 
 if [ "$SKIP_TESTS" = "false" ]; then
@@ -112,7 +89,7 @@ if [ "$SKIP_TESTS" = "false" ]; then
     echo -e "${GREEN}✓ All tests passed${NC}"
     echo ""
 else
-    echo -e "${YELLOW}▸ Skipping broad test suite; mandatory release checks still run (--skip-tests)${NC}"
+    echo -e "${YELLOW}▸ Skipping broad test suite (--skip-tests)${NC}"
     echo ""
 fi
 

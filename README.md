@@ -1,13 +1,13 @@
 # myimageupscaler.com
 
-AI-powered image processing SaaS application built with Next.js, Supabase, and Stripe.
+AI-powered image processing SaaS application built with Next.js on Cloudflare Workers (D1, Durable Objects, R2) and Stripe.
 
 ## Tech Stack
 
 - **Frontend**: Next.js 15 (App Router), React 18, Tailwind CSS, DaisyUI
 - **Backend**: Next.js API Routes (Cloudflare Workers)
-- **Database**: Supabase (PostgreSQL)
-- **Authentication**: Supabase Auth (Email, Google, GitHub OAuth)
+- **Database**: Cloudflare D1 (SQLite) and Durable Objects (credit authority)
+- **Authentication**: Better Auth (Email, Google, Facebook, Microsoft OAuth)
 - **Payments**: Stripe (Subscriptions & One-time Credits)
 - **Deployment**: Cloudflare Pages
 - **Monitoring**: Baselime
@@ -22,8 +22,8 @@ yarn install
 cp .env.example .env
 cp .env.prod.example .env.prod
 
-# Run database migrations
-./scripts/setup-supabase.sh --manual
+# Apply local D1 migrations
+npx wrangler d1 migrations apply APP_DB --local
 
 # Start development server
 yarn dev
@@ -33,7 +33,6 @@ yarn dev
 
 | Guide                                                         | Description                              |
 | ------------------------------------------------------------- | ---------------------------------------- |
-| [Supabase Setup](docs/guides/supabase-setup.md)               | Database, Auth, and RLS configuration    |
 | [Google OAuth Setup](docs/guides/google-oauth-setup.md)       | Google Cloud Console OAuth configuration |
 | [GitHub OAuth Setup](docs/guides/github-oauth-setup.md)       | GitHub OAuth App configuration           |
 | [Stripe Setup](docs/guides/stripe-setup.md)                   | Payments, subscriptions, and webhooks    |
@@ -45,12 +44,10 @@ yarn dev
 
 This project uses a split environment variable structure:
 
-| File        | Purpose          | Contains                                               |
-| ----------- | ---------------- | ------------------------------------------------------ |
-| `.env`      | Public variables | `NEXT_PUBLIC_*` prefixed variables                     |
-| `.env.prod` | Server secrets   | `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, etc. |
-
-See [Supabase Setup Guide](docs/guides/supabase-setup.md) for details.
+| File        | Purpose          | Contains                                        |
+| ----------- | ---------------- | ----------------------------------------------- |
+| `.env`      | Public variables | `NEXT_PUBLIC_*` prefixed variables              |
+| `.env.prod` | Server secrets   | `BETTER_AUTH_SECRET`, `STRIPE_SECRET_KEY`, etc. |
 
 ## Available Scripts
 
@@ -80,8 +77,8 @@ See [Supabase Setup Guide](docs/guides/supabase-setup.md) for details.
 │   ├── lib/                # Utility libraries
 │   ├── store/              # Zustand stores
 │   └── types/              # TypeScript types
-├── supabase/
-│   └── migrations/         # Database migrations
+├── d1/
+│   └── migrations/         # D1 database migrations
 ├── tests/
 │   ├── e2e/                # E2E browser tests
 │   ├── api/                # API tests

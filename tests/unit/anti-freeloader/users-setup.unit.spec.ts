@@ -1,16 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const { mockClaimFreeCreditGrant, mockTrackServerEvent, mockWaitUntil, mockGetUserById } =
-  vi.hoisted(() => ({
-    mockClaimFreeCreditGrant: vi.fn(),
-    mockTrackServerEvent: vi.fn(),
-    mockWaitUntil: vi.fn(),
-    mockGetUserById: vi.fn(),
-  }));
+const {
+  mockClaimFreeCreditGrant,
+  mockTrackServerEvent,
+  mockWaitUntil,
+  mockCreationLookup,
+  mockCloudflareEnv,
+} = vi.hoisted(() => ({
+  mockClaimFreeCreditGrant: vi.fn(),
+  mockTrackServerEvent: vi.fn(),
+  mockWaitUntil: vi.fn(),
+  mockCreationLookup: vi.fn(),
+  mockCloudflareEnv: vi.fn(),
+}));
 
 vi.mock('@opennextjs/cloudflare', () => ({
-  getCloudflareContext: () => ({ ctx: { waitUntil: mockWaitUntil } }),
+  getCloudflareContext: () => ({ ctx: { waitUntil: mockWaitUntil }, env: mockCloudflareEnv() }),
 }));
 
 vi.mock('@server/services/free-credit-grant.service', () => ({
@@ -19,13 +25,6 @@ vi.mock('@server/services/free-credit-grant.service', () => ({
 
 vi.mock('@server/analytics', () => ({
   trackServerEvent: mockTrackServerEvent,
-}));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(),
-    auth: { admin: { getUserById: mockGetUserById } },
-  },
 }));
 
 vi.mock('@shared/config/env', () => ({
@@ -42,7 +41,6 @@ vi.mock('@server/monitoring/logger', () => ({
 }));
 
 import { POST } from '../../../app/api/users/setup/route';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 function makeRequest(
   options: {
@@ -84,18 +82,36 @@ function makeProfile(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+let currentProfile: Record<string, unknown> | null = null;
+
+/** Fake D1 binding: answers the setup route's three queries by SQL text. */
+const fakeDatabase = {
+  prepare: (sql: string) => ({
+    bind: (...values: unknown[]) => ({ sql, values }),
+  }),
+  batch: async (statements: { sql: string; values: unknown[] }[]) => {
+    const [{ sql, values }] = statements;
+    if (sql.includes('FROM profiles p JOIN credit_balance_projection')) {
+      return [{ results: currentProfile ? [{ has_google: 0, ...currentProfile }] : [] }];
+    }
+    if (sql.includes('UPDATE profiles')) {
+      return [{ results: [{ signup_country: values[0], region_tier: values[1] }] }];
+    }
+    if (sql.includes('FROM "user"')) {
+      const result = await mockCreationLookup(values[0]);
+      const user = result?.data?.user;
+      return [{ results: user ? [{ createdAt: user.created_at }] : [] }];
+    }
+    throw new Error(`unexpected query: ${sql}`);
+  },
+};
+
 function mockProfile(profile = makeProfile()): void {
-  const from = supabaseAdmin.from as ReturnType<typeof vi.fn>;
-  from.mockReturnValue({
-    select: vi.fn(() => ({
-      eq: vi.fn(() => ({ single: vi.fn().mockResolvedValue({ data: profile }) })),
-    })),
-    update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
-  });
+  currentProfile = profile;
 }
 
 function mockAuthUserCreatedAt(createdAt: string | null): void {
-  mockGetUserById.mockResolvedValue({
+  mockCreationLookup.mockResolvedValue({
     data: { user: createdAt === null ? null : { created_at: createdAt } },
     error: null,
   });
@@ -114,6 +130,7 @@ function mockSingleWinnerGrant(): void {
 describe('POST /api/users/setup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCloudflareEnv.mockReturnValue({ APP_DB: fakeDatabase });
     mockProfile();
     mockClaimFreeCreditGrant.mockResolvedValue({
       grantedCredits: 5,
@@ -128,6 +145,21 @@ describe('POST /api/users/setup', () => {
   it('returns 401 without an authenticated user', async () => {
     const res = await POST(makeRequest({ userId: null }));
     expect(res.status).toBe(401);
+  });
+
+  it('classifies the profile and checks auth age through D1', async () => {
+    const prepare = vi.spyOn(fakeDatabase, 'prepare');
+    const res = await POST(makeRequest({ userId: 'owner', country: 'US' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ success: true, accountCreated: true });
+    expect(mockClaimFreeCreditGrant).toHaveBeenCalledWith(
+      expect.any(NextRequest),
+      'owner',
+      'standard'
+    );
+    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('UPDATE profiles'));
+    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('FROM "user"'));
+    expect(mockCreationLookup).toHaveBeenCalledWith('owner');
   });
 
   it('grants a first free account exactly once through the server-side grant service', async () => {
@@ -392,8 +424,27 @@ describe('POST /api/users/setup', () => {
         expect(accountCreatedMethod()).toBe('email');
       });
 
-      it('labels an unreadable token unknown instead of guessing email', async () => {
+      it('labels a header-less native session by its linked account provider', async () => {
+        mockProfile(makeProfile({ has_google: 1 }));
         const { body } = await setup(null);
+
+        expect(body.signupMethod).toBe('google');
+        expect(accountCreatedMethod()).toBe('google');
+      });
+
+      it('labels an unreadable bearer token unknown instead of guessing email', async () => {
+        const res = await POST(
+          new NextRequest('http://localhost/api/users/setup', {
+            method: 'POST',
+            headers: {
+              Authorization: 'Bearer garbage',
+              'X-User-Id': userId,
+              'x-test-country': 'US',
+            },
+            body: '{}',
+          })
+        );
+        const body = await res.json();
 
         expect(body.signupMethod).toBe('unknown');
         expect(accountCreatedMethod()).toBe('unknown');
@@ -402,7 +453,7 @@ describe('POST /api/users/setup', () => {
       it('reads creation from the auth user of this request', async () => {
         await setup();
 
-        expect(mockGetUserById).toHaveBeenCalledWith(userId);
+        expect(mockCreationLookup).toHaveBeenCalledWith(userId);
       });
     });
 
@@ -451,7 +502,7 @@ describe('POST /api/users/setup', () => {
         const { body } = await setup();
 
         expect(body.accountCreated).toBeUndefined();
-        expect(mockGetUserById).not.toHaveBeenCalled();
+        expect(mockCreationLookup).not.toHaveBeenCalled();
       });
 
       it('does not report an account past the first-session window', async () => {
@@ -474,7 +525,7 @@ describe('POST /api/users/setup', () => {
           { data: { user: { created_at: '2099-01-01T00:00:00.000Z' } }, error: null },
         ],
       ])('%s', async (_label, result) => {
-        mockGetUserById.mockResolvedValue(result);
+        mockCreationLookup.mockResolvedValue(result);
 
         const { status, body } = await setup();
 
@@ -484,7 +535,7 @@ describe('POST /api/users/setup', () => {
       });
 
       it('a lookup that hangs does not stall setup', async () => {
-        mockGetUserById.mockReturnValue(new Promise(() => {}));
+        mockCreationLookup.mockReturnValue(new Promise(() => {}));
         const startedAt = Date.now();
 
         const { status, body } = await setup();
@@ -496,7 +547,7 @@ describe('POST /api/users/setup', () => {
       }, 4_000);
 
       it('a lookup that throws before returning a promise', async () => {
-        mockGetUserById.mockImplementation(() => {
+        mockCreationLookup.mockImplementation(() => {
           throw new Error('client error');
         });
 
@@ -508,7 +559,7 @@ describe('POST /api/users/setup', () => {
       });
 
       it('a lookup that throws', async () => {
-        mockGetUserById.mockRejectedValue(new Error('network'));
+        mockCreationLookup.mockRejectedValue(new Error('network'));
 
         const { status, body } = await setup();
 

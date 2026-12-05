@@ -1,13 +1,8 @@
 /**
  * Test environment boundary. Every Playwright run, the `yarn dev:test` server and every
- * helper that can build a Supabase client goes through here first, so no test can reach
- * production no matter what the invoking shell (e.g. deploy.sh after `load-env.sh --prod`)
- * or `.env.test` contains. There is deliberately no "allow production" switch.
- *
- * Real-database tests are BLOCKED: no independently provisioned and verified MIU test
- * database exists, and a URL/flag in the environment cannot prove ownership. Only the
- * mock-only target is accepted; every helper that needs a real database refuses before
- * any network request. Opening that path needs a separately reviewed provisioning change.
+ * helper goes through here first, so no test can reach production no matter what the invoking
+ * shell (e.g. deploy.sh after `load-env.sh --prod`) or `.env.test` contains. There is
+ * deliberately no "allow production" switch.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,16 +10,6 @@ import path from 'node:path';
 import { parse } from 'dotenv';
 
 type IEnv = Record<string, string | undefined>;
-
-// Public project id of the production Supabase project (not a secret).
-const PRODUCTION_SUPABASE_REF = 'xqysaylskffsfwunczbd';
-
-// Hyphenated ref: real Supabase refs are 20 lowercase letters, so this is never a project and
-// does not resolve (NXDOMAIN). It must sit under https://*.supabase.co or the app CSP (connect-src)
-// blocks browser requests before Playwright route mocks see them.
-export const MOCK_SUPABASE_URL = 'https://miu-test-mock.supabase.co';
-
-const SUPABASE_KEY_VARS = ['SUPABASE_SERVICE_ROLE_KEY', 'NEXT_PUBLIC_SUPABASE_ANON_KEY'];
 
 // Exact names only (no prefixes): shell basics plus the Playwright runner/worker keys.
 const INHERITED_NAMES = new Set([
@@ -61,10 +46,8 @@ const INHERITED_NAMES = new Set([
   'TEST_WRANGLER_PORT',
 ]);
 
-// Non-secret `.env.test` keys. Supabase values are kept only to be validated (mock only).
+// Non-secret `.env.test` keys.
 const ENV_TEST_FILE_NAMES = new Set([
-  'NEXT_PUBLIC_SUPABASE_URL',
-  ...SUPABASE_KEY_VARS,
   'NEXT_PUBLIC_GOOGLE_CLIENT_ID',
   'NEXT_PUBLIC_FACEBOOK_CLIENT_ID',
   'NEXT_PUBLIC_AZURE_CLIENT_ID',
@@ -88,12 +71,6 @@ const FORCED = {
   NEXT_PUBLIC_BASE_URL: 'https://myimageupscaler.com',
 };
 
-const MOCK_DEFAULTS = {
-  NEXT_PUBLIC_SUPABASE_URL: MOCK_SUPABASE_URL,
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'miu-test-mock-anon-key',
-  SUPABASE_SERVICE_ROLE_KEY: 'miu-test-mock-service-role-key',
-};
-
 // Every file `@next/env` loadEnvConfig can pick up for any NODE_ENV, except `.env.test`,
 // which only NODE_ENV=test selects (NODE_ENV is forced to development).
 const NEXT_AUTO_ENV_FILES = [
@@ -107,68 +84,12 @@ const NEXT_AUTO_ENV_FILES = [
 ];
 
 function unsafe(reason: string): Error {
-  return new Error(
-    `Unsafe test environment: ${reason}. Refusing before any database client exists.`
-  );
+  return new Error(`Unsafe test environment: ${reason}.`);
 }
 
 function productionClaim(value: string): string | null {
-  if (value.includes(PRODUCTION_SUPABASE_REF)) return 'references the production Supabase project';
-  if (/^(sb_secret_|sb_publishable_|sk_live_|rk_live_)/.test(value))
-    return 'is a hosted/live credential';
-  if (/^eyJ[\w-]*\.[\w-]+\.[\w-]*$/.test(value)) {
-    try {
-      const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString('utf8'));
-      if (claims && typeof claims === 'object' && 'ref' in claims) {
-        return 'is a key for a hosted Supabase project';
-      }
-    } catch {
-      // Not a JWT payload; nothing to inspect.
-    }
-  }
+  if (/^(sk_live_|rk_live_)/.test(value)) return 'is a hosted/live credential';
   return null;
-}
-
-export const REAL_TEST_DATABASE_BLOCKED =
-  'Real-database test helpers are disabled: no independently provisioned and verified ' +
-  'MIU test database exists. Only mock-only suites (e.g. yarn test:seo-guard) can run.';
-
-/** Throws unless the Supabase target is the mock-only sentinel (the only accepted target). */
-export function assertSafeTestDatabaseTarget(env: IEnv = process.env): void {
-  for (const name of ['NEXT_PUBLIC_SUPABASE_URL', ...SUPABASE_KEY_VARS]) {
-    const claim = env[name] ? productionClaim(env[name]!) : null;
-    if (claim) throw unsafe(`${name} ${claim}`);
-  }
-
-  const raw = env.NEXT_PUBLIC_SUPABASE_URL;
-  if (!raw) throw unsafe('NEXT_PUBLIC_SUPABASE_URL is missing');
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw unsafe('NEXT_PUBLIC_SUPABASE_URL is malformed');
-  }
-  if (url.origin !== MOCK_SUPABASE_URL) {
-    throw unsafe(
-      `Supabase target ${url.host} is not the mock-only sentinel; real-database tests are blocked`
-    );
-  }
-}
-
-/**
- * Call with the EXACT url and keys about to be passed to createClient (not a re-read of
- * process.env, which can differ from cached config). Always throws while no verified
- * MIU test database exists; production-looking values are reported as unsafe first.
- */
-export function assertRealTestDatabase(
-  url: string | undefined,
-  keys: Array<string | undefined>
-): void {
-  for (const value of [url, ...keys]) {
-    const claim = value ? productionClaim(value) : null;
-    if (claim) throw unsafe(`a Supabase client value ${claim}`);
-  }
-  throw new Error(REAL_TEST_DATABASE_BLOCKED);
 }
 
 /**
@@ -181,7 +102,6 @@ export function buildIsolatedTestEnv(inherited: IEnv, envTestFile: IEnv | undefi
       Object.entries(source).filter(([name, value]) => value !== undefined && names.has(name))
     );
   const env: IEnv = {
-    ...MOCK_DEFAULTS,
     ...pick(inherited, INHERITED_NAMES),
     ...pick(envTestFile ?? {}, ENV_TEST_FILE_NAMES),
     ...FORCED,
@@ -192,7 +112,6 @@ export function buildIsolatedTestEnv(inherited: IEnv, envTestFile: IEnv | undefi
     const claim = value ? productionClaim(value) : null;
     if (claim) throw unsafe(`${name} ${claim}`);
   }
-  assertSafeTestDatabaseTarget(env);
   return env;
 }
 
@@ -209,7 +128,6 @@ export function assertIsolatedRuntimeEnv(env: IEnv = process.env, cwd = process.
     const claim = value ? productionClaim(value) : null;
     if (claim) throw unsafe(`${name} ${claim}`);
   }
-  assertSafeTestDatabaseTarget(env);
 }
 
 /** Replaces `target` (process.env by default) in place with the isolated environment. */

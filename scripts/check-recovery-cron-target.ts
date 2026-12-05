@@ -112,7 +112,7 @@ function getArgValue(name: string): string | undefined {
 }
 
 // Mirrors the hourly production cron parameters (workers/cron/index.ts). The eligibility
-// scan issues several sequential Supabase round-trips per profile, so a larger scan pushes
+// scan issues several sequential database round-trips per profile, so a larger scan pushes
 // the Worker past its resource limits and Cloudflare answers 503 (error code 1102).
 const DRY_RUN_SCAN_LIMIT = '25';
 

@@ -18,12 +18,22 @@ vi.mock('../../../app/api/webhooks/stripe/services/webhook-verification.service'
   },
 }));
 
-vi.mock('../../../app/api/webhooks/stripe/services/idempotency.service', () => ({
-  IdempotencyService: {
-    checkAndClaimEvent: vi.fn(),
-    markEventCompleted: vi.fn(),
-    markEventFailed: vi.fn(),
-    markEventUnrecoverable: vi.fn(),
+const MockedWebhookReceipts = vi.hoisted(() => ({
+  checkAndClaimEvent: vi.fn(),
+  markEventCompleted: vi.fn(),
+  markEventFailed: vi.fn(),
+  markEventUnrecoverable: vi.fn(),
+}));
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({}),
+}));
+vi.mock('@server/cloudflare/webhook-events.mjs', () => ({
+  D1WebhookEvents: class {
+    checkAndClaimEvent = MockedWebhookReceipts.checkAndClaimEvent;
+    markEventCompleted = MockedWebhookReceipts.markEventCompleted;
+    markEventFailed = MockedWebhookReceipts.markEventFailed;
+    markEventUnrecoverable = MockedWebhookReceipts.markEventUnrecoverable;
   },
 }));
 
@@ -33,7 +43,6 @@ vi.mock('@server/services/stripe-webhook-event-processor', () => ({
 }));
 
 import { WebhookVerificationService } from '../../../app/api/webhooks/stripe/services/webhook-verification.service';
-import { IdempotencyService } from '../../../app/api/webhooks/stripe/services/idempotency.service';
 import {
   extractPreviousPriceId,
   processStripeWebhookEvent,
@@ -42,12 +51,6 @@ import {
 // Cast mocks to proper types
 const MockedWebhookVerificationService = WebhookVerificationService as {
   verifyWebhook: ReturnType<typeof vi.fn>;
-};
-const MockedIdempotencyService = IdempotencyService as {
-  checkAndClaimEvent: ReturnType<typeof vi.fn>;
-  markEventCompleted: ReturnType<typeof vi.fn>;
-  markEventFailed: ReturnType<typeof vi.fn>;
-  markEventUnrecoverable: ReturnType<typeof vi.fn>;
 };
 const MockedProcessStripeWebhookEvent = processStripeWebhookEvent as ReturnType<typeof vi.fn>;
 const MockedExtractPreviousPriceId = extractPreviousPriceId as ReturnType<typeof vi.fn>;
@@ -85,7 +88,7 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
       event: mockStripeEvent,
     });
 
-    MockedIdempotencyService.checkAndClaimEvent.mockResolvedValue({
+    MockedWebhookReceipts.checkAndClaimEvent.mockResolvedValue({
       isNew: true,
       existingStatus: undefined,
     });
@@ -117,7 +120,7 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
       const responseData = await response.json();
 
       // Assert - Event marked as unrecoverable
-      expect(MockedIdempotencyService.markEventUnrecoverable).toHaveBeenCalledWith(
+      expect(MockedWebhookReceipts.markEventUnrecoverable).toHaveBeenCalledWith(
         mockEventId,
         mockUnhandledEventType
       );
@@ -147,7 +150,7 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
       await POST(mockRequest);
 
       // Assert - markEventCompleted was NOT called
-      expect(MockedIdempotencyService.markEventCompleted).not.toHaveBeenCalled();
+      expect(MockedWebhookReceipts.markEventCompleted).not.toHaveBeenCalled();
     });
 
     test('should return 200 success for unhandled events (prevent Stripe retry)', async () => {
@@ -206,8 +209,8 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
       await POST(mockRequest);
 
       // Assert - Handled event marked as completed
-      expect(MockedIdempotencyService.markEventCompleted).toHaveBeenCalledWith(mockEventId);
-      expect(MockedIdempotencyService.markEventUnrecoverable).not.toHaveBeenCalled();
+      expect(MockedWebhookReceipts.markEventCompleted).toHaveBeenCalledWith(mockEventId);
+      expect(MockedWebhookReceipts.markEventUnrecoverable).not.toHaveBeenCalled();
     });
 
     test('should return success response for handled events', async () => {
@@ -231,16 +234,12 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
     });
   });
 
-  describe('Idempotency disabled scenarios', () => {
+  describe('Durable receipt unavailable', () => {
     beforeEach(() => {
-      // Idempotency check throws - service unavailable
-      MockedIdempotencyService.checkAndClaimEvent.mockRejectedValue(
-        new Error('Database unavailable')
-      );
+      MockedWebhookReceipts.checkAndClaimEvent.mockRejectedValue(new Error('Database unavailable'));
     });
 
-    test('should skip marking unrecoverable when idempotency is disabled', async () => {
-      // Arrange
+    test('should fail the delivery so Stripe retries, without processing the event', async () => {
       const mockRequest = new NextRequest('https://example.com/api/webhooks/stripe', {
         method: 'POST',
         headers: {
@@ -248,31 +247,18 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
         },
       });
 
-      // Act
       const response = await POST(mockRequest);
-      const responseData = await response.json();
 
-      // Assert - Should not call markEventUnrecoverable
-      expect(MockedIdempotencyService.markEventUnrecoverable).not.toHaveBeenCalled();
-
-      // Assert - Should log warning about skipping
-      expect(consoleSpy.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Skipping webhook_events logging because idempotency is disabled')
-      );
-
-      // Assert - Still returns success
-      expect(response.status).toBe(200);
-      expect(responseData.received).toBe(true);
-      expect(responseData.warning).toContain('Unhandled event type');
+      expect(response.status).toBe(500);
+      expect(MockedProcessStripeWebhookEvent).not.toHaveBeenCalled();
+      expect(MockedWebhookReceipts.markEventUnrecoverable).not.toHaveBeenCalled();
     });
   });
 
   describe('Failed event processing', () => {
     beforeEach(() => {
       // Handler throws error
-      MockedProcessStripeWebhookEvent.mockRejectedValue(
-        new Error('Temporary processing error')
-      );
+      MockedProcessStripeWebhookEvent.mockRejectedValue(new Error('Temporary processing error'));
     });
 
     test('should mark event as failed when handler throws', async () => {
@@ -288,11 +274,11 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
       await POST(mockRequest);
 
       // Assert - Event marked as failed, not unrecoverable
-      expect(MockedIdempotencyService.markEventFailed).toHaveBeenCalledWith(
+      expect(MockedWebhookReceipts.markEventFailed).toHaveBeenCalledWith(
         mockEventId,
         'Temporary processing error'
       );
-      expect(MockedIdempotencyService.markEventUnrecoverable).not.toHaveBeenCalled();
+      expect(MockedWebhookReceipts.markEventUnrecoverable).not.toHaveBeenCalled();
     });
 
     test('should re-throw error after marking as failed', async () => {
@@ -317,7 +303,7 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
   describe('Duplicate event handling', () => {
     beforeEach(() => {
       // Event already completed
-      MockedIdempotencyService.checkAndClaimEvent.mockResolvedValue({
+      MockedWebhookReceipts.checkAndClaimEvent.mockResolvedValue({
         isNew: false,
         existingStatus: 'completed',
       });
@@ -388,26 +374,6 @@ describe('Webhook Route - MEDIUM-2 Fix: Unhandled Event Marking', () => {
   });
 
   describe('Edge cases', () => {
-    test('should handle unhandled event with idempotency unavailable', async () => {
-      // Arrange - Idempotency check fails
-      MockedIdempotencyService.checkAndClaimEvent.mockRejectedValue(
-        new Error('Idempotency DB unavailable')
-      );
-      const mockRequest = new NextRequest('https://example.com/api/webhooks/stripe', {
-        method: 'POST',
-        headers: {
-          'stripe-signature': 'sig_test',
-        },
-      });
-
-      // Act
-      const response = await POST(mockRequest);
-
-      // Assert - Returns success even without idempotency
-      expect(response.status).toBe(200);
-      expect(MockedIdempotencyService.markEventUnrecoverable).not.toHaveBeenCalled();
-    });
-
     test('should handle verification errors', async () => {
       // Arrange - Verification fails with signature error
       MockedWebhookVerificationService.verifyWebhook.mockRejectedValue(

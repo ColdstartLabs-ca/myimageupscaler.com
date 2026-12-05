@@ -7,6 +7,7 @@ vi.unmock('dayjs/plugin/utc');
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
+  getCloudflareContext: vi.fn(),
   fetch: vi.fn(),
   track: vi.fn(),
   processImage: vi.fn(),
@@ -35,8 +36,33 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
+vi.mock('@opennextjs/cloudflare', () => ({
+  getCloudflareContext: mocks.getCloudflareContext,
+}));
+vi.mock('@server/cloudflare/async-upscale-store', async importOriginal => {
+  const actual = await importOriginal<typeof import('@server/cloudflare/async-upscale-store')>();
+  return {
+    cloudflareUpscaleStore: () =>
+      mocks.getCloudflareContext()?.env?.CREDIT_AUTHORITY
+        ? actual.cloudflareUpscaleStore()
+        : async (name: string, args: Record<string, unknown>) => {
+            const { data, error } = await mocks.rpc(name, args);
+            if (error) throw new Error(error.message);
+            return data;
+          },
+  };
+});
+vi.mock('@server/cloudflare/upscale-account', () => ({
+  readConfiguredUpscaleAccount: async (userId: string) => ({
+    grant: await mocks
+      .from('free_credit_grants')
+      .select('user_id')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    profile: await mocks.from('profiles').select('*').eq('id', userId).single(),
+  }),
+  readModelEntitlementProfile: async (userId: string) =>
+    mocks.from('profiles').select('*').eq('id', userId).single(),
 }));
 vi.mock('@server/analytics', () => ({ trackServerEvent: mocks.track }));
 vi.mock('@server/monitoring/logger', () => ({
@@ -45,13 +71,6 @@ vi.mock('@server/monitoring/logger', () => ({
 vi.mock('@server/rateLimit', () => ({ upscaleRateLimit: { limit: mocks.rateLimit } }));
 vi.mock('@server/services/anti-freeloader.service', () => ({
   ensureAntiFreeloaderProfile: (_request: unknown, _owner: string, profile: unknown) => profile,
-}));
-vi.mock('@server/services/batch-limit.service', () => ({
-  batchLimitCheck: {
-    checkAndIncrement: mocks.batchCheck,
-    release: mocks.batchRelease,
-    getUsage: () => ({ current: 1, limit: 50, resetAt: new Date(Date.now() + 3600000) }),
-  },
 }));
 vi.mock('@server/services/provider-health.service', () => ({
   providerHealthService: {
@@ -366,6 +385,7 @@ async function startAndSucceed(overrides: Record<string, unknown> = {}) {
 describe('authenticated async upscale contract', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.getCloudflareContext.mockReturnValue({ env: {} });
     vi.useFakeTimers();
     vi.setSystemTime(CLOCK);
     reservation = undefined;
@@ -450,6 +470,128 @@ describe('authenticated async upscale contract', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('uses the configured authority for admission, observation and replay', async () => {
+    const readAsyncJob = vi.fn((_user, _job, fingerprint) =>
+      databaseRpc('read_async_upscale_job', {
+        p_user_id: OWNER,
+        p_job_id: JOB_ID,
+        p_request_fingerprint: fingerprint,
+      })
+    );
+    const admitAsyncJob = vi.fn(input =>
+      databaseRpc('admit_async_upscale_job', {
+        p_user_id: input.userId,
+        p_job_id: input.jobId,
+        p_request_fingerprint: input.fingerprint,
+        p_input_storage_path: input.storagePath,
+        p_resolved_model: input.model,
+        p_quality_tier: input.tier,
+        p_result_context: input.resultContext,
+        p_amount: input.amount,
+        p_batch_limit: input.batchLimit,
+        p_delivery_token: input.deliveryToken,
+        p_delivery_token_hash: input.deliveryHash,
+      })
+    );
+    const recordAsyncPrediction = vi.fn((_user, _job, attempt, prediction) =>
+      databaseRpc('record_async_upscale_prediction', {
+        p_user_id: OWNER,
+        p_job_id: JOB_ID,
+        p_attempt_id: attempt,
+        p_prediction_id: prediction,
+      })
+    );
+    const claimAsyncObservation = vi.fn(() =>
+      databaseRpc('claim_async_upscale_observation', { p_user_id: OWNER, p_job_id: JOB_ID })
+    );
+    const applyAsyncObservation = vi.fn((_user, _job, attempt, token, observation) =>
+      databaseRpc('apply_async_upscale_observation', {
+        p_user_id: OWNER,
+        p_job_id: JOB_ID,
+        p_attempt_id: attempt,
+        p_observation_token: token,
+        p_provider_status: observation.status,
+        p_output_url: observation.outputUrl,
+        p_output_mime_type: observation.outputMimeType,
+        p_provider_expires_at: observation.providerExpiresAt,
+        p_provider_completed_at: observation.providerCompletedAt,
+      })
+    );
+    const claimAsyncTerminalEffects = vi.fn().mockResolvedValue(false);
+    const listBindings = vi.fn().mockReturnValue({ all: async () => ({ results: [] }) });
+    const prepare = vi.fn().mockReturnValue({ bind: listBindings });
+    let fenced = true;
+    const acquireWrite = vi.fn();
+    const finishWrite = vi.fn();
+    mocks.getCloudflareContext.mockReturnValue({
+      env: {
+        CREDIT_AUTHORITY_NAME: 'preview-billing',
+        CREDIT_AUTHORITY: {
+          getByName: () => ({
+            readAsyncJob,
+            admitAsyncJob,
+            recordAsyncPrediction,
+            claimAsyncObservation,
+            applyAsyncObservation,
+            claimAsyncTerminalEffects,
+          }),
+        },
+        APP_DB: { prepare },
+        CUTOVER_WRITE_LEASES: '1',
+        CUTOVER_CONTROL: {
+          getByName: () => ({
+            status: async () => ({ fenced, authority: 'cloudflare', epoch: 2 }),
+            acquireWrite,
+            finishWrite,
+          }),
+        },
+      },
+    });
+
+    const blocked = await route.POST(request());
+    expect(blocked.status).toBe(503);
+    expect(blocked.headers.get('retry-after')).toBe('3');
+    expect(acquireWrite).not.toHaveBeenCalled();
+    expect(admitAsyncJob).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    fenced = false;
+    expect((await route.POST(request())).status).toBe(202);
+    expect(admitAsyncJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: OWNER,
+        jobId: JOB_ID,
+        amount: 1,
+        storagePath: payload().storagePath,
+      })
+    );
+    expect(finishWrite).toHaveBeenCalledWith(
+      expect.stringContaining(JOB_ID),
+      'committed',
+      'Upscale admission ' + JOB_ID
+    );
+    expect(finishWrite.mock.invocationCallOrder[0]).toBeLessThan(
+      recordAsyncPrediction.mock.invocationCallOrder[0]
+    );
+    fenced = true;
+    expect(recordAsyncPrediction).toHaveBeenCalledWith(OWNER, JOB_ID, ATTEMPT_ID, PREDICTION_ID);
+    expect((await route.POST(request())).status).toBe(202);
+    expect(admitAsyncJob).toHaveBeenCalledOnce();
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5_000);
+    mocks.fetch.mockResolvedValueOnce(providerResponse(succeeded()));
+    expect((await route.GET(statusRequest())).status).toBe(200);
+    expect(applyAsyncObservation).toHaveBeenLastCalledWith(
+      OWNER,
+      JOB_ID,
+      ATTEMPT_ID,
+      OBSERVATION_ID,
+      expect.objectContaining({ status: 'succeeded' })
+    );
+    expect((await route.GET(activeRequest())).status).toBe(200);
+    expect(listBindings).toHaveBeenCalledWith(OWNER, expect.any(String), 20);
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
   it('records server started telemetry once for the admitted winner before completion', async () => {
@@ -1507,47 +1649,17 @@ describe('authenticated async upscale contract', () => {
     expect(mocks.refund).not.toHaveBeenCalled();
   });
 
-  it('retains the synchronous Gemini call lane and existing success payload', async () => {
+  it('fails closed for a model with no async provider path', async () => {
     const registry = ModelRegistry.getInstance();
-    // Current registry entries all use Replicate; this fixture selects the
-    // retained Gemini branch without replacing pricing or processing logic.
     const originalModel = registry.getModel.bind(registry);
     vi.spyOn(registry, 'getModel').mockImplementation(modelId => {
       const model = originalModel(modelId);
       return modelId === 'real-esrgan' && model ? { ...model, provider: 'gemini' } : model;
     });
-    mocks.createProcessor.mockReturnValue({
-      providerName: 'Gemini',
-      processImage: mocks.processImage,
-    });
-    mocks.processImage.mockImplementation(async (_owner, _input, options) => {
-      options.onCreditsDeducted({
-        jobId: JOB_ID,
-        amount: 1,
-        newBalance: 99,
-        subscriptionAmount: 1,
-        purchasedAmount: 0,
-      });
-      return {
-        imageUrl: 'https://replicate.delivery/gemini.png',
-        mimeType: 'image/png',
-        creditsRemaining: 99,
-      };
-    });
     const response = await route.POST(request());
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      success: true,
-      processing: {
-        reservationJobId: JOB_ID,
-        creditsUsed: 1,
-        creditsRemaining: 99,
-        deliveryToken: expect.any(String),
-      },
-    });
-    expect(mocks.processImage).toHaveBeenCalledOnce();
+    expect(response.status).toBe(503);
+    expect(mocks.processImage).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(rpcCalls('admit_async_upscale_job')).toEqual([]);
-    expect(mocks.recordOutput).toHaveBeenCalledOnce();
   });
 });

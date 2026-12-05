@@ -51,13 +51,12 @@ When the user says `use reddit-seo-response`, `run reddit-seo-response`, or asks
    - Position 21-40 only if Reddit relevance is very strong.
    - Position 1-3 only if CTR is weak.
 7. Run Reddit discovery/scoring for those targets.
-8. If Reddit native JSON search is blocked, rate-limited, or slow, immediately switch to RSS + old Reddit fallback before giving up:
+8. If Reddit native JSON search is blocked, rate-limited, or slow, record it and switch to permitted fallbacks. Reddit retired native RSS on November 13, 2026, and old Reddit now requires login, so do not retry Atom feeds or `old.reddit.com`:
    - Keep any candidates already found by the Reddit script.
-   - Use Reddit Atom feeds for discovery: `https://www.reddit.com/r/<subreddit>/search.rss?q=<query>&restrict_sr=1&sort=relevance&t=year`, `https://www.reddit.com/search.rss?q=<query>&sort=relevance&t=year`, and subreddit `.rss` feeds when fresh community posts matter.
-   - Use `old.reddit.com` thread HTML and thread `.rss` feeds for context inspection when `.json` endpoints return 403.
-   - Run web searches such as `site:reddit.com/r/ "[target query]" reddit`, `site:reddit.com/r/ "[pain point]"`, and `site:reddit.com/r/ "[tool category]"`.
+   - Read `meta.discoveryStatus`. Exit `2` / `source_unavailable` means no valid Reddit Listing arrived (HTTP error, `timeout`, `malformed_listing` or `malformed_json`). `meta.sourceStatus.failures` holds the terminal outcome per URL and `meta.sourceStatus.retried` holds retried attempts. Report it as "source unavailable", never as zero demand. Exit `3` / `no_queries` means the targets supplied no query. Only `ok` with zero opportunities is measured zero demand.
+   - Run web searches such as `site:reddit.com/r/ "[target query]" reddit`, `site:reddit.com/r/ "[pain point]"`, and `site:reddit.com/r/ "[tool category]"`. Search results and embeds seed candidates; they do not prove current comments, unresolved intent, or complete rules.
    - Prefer exact problem threads over generic keyword matches.
-   - Feed manually found/RSS candidates into scoring when practical, or manually score the top 5-10 threads.
+   - Feed manually found candidates into scoring with `--candidates=...` when practical, or manually score the top 5-10 threads.
 9. Inspect the top candidate threads for relevance and obvious rule/link risk.
 10. Draft custom replies for the best opportunities.
 11. Apply the `humanizer` skill to the final reply text.
@@ -230,12 +229,11 @@ Before writing a reply, inspect the thread and subreddit:
 
 If direct Reddit JSON search returns 403s or rate limits, do not abandon the task. Use these fallback paths in order:
 
-- Run the bundled `reddit-discover.cjs` script first; it falls back from blocked JSON search to Reddit RSS automatically.
-- If manually discovering, use Reddit Atom feeds: subreddit search RSS, global `search.rss`, and subreddit `.rss` feeds.
-- Use `old.reddit.com` thread HTML and thread `.rss` feeds to inspect candidate context when `*.json` thread endpoints are blocked.
+- Run the bundled `reddit-discover.cjs` script first under an external bound. Exit `2` means no valid Reddit Listing arrived; exit `3` means no query was searched. Inspect `meta.discoveryStatus`, `meta.sourceStatus` and `meta.queriesSearched`.
+- Do not use Reddit RSS/Atom or `old.reddit.com`; both were retired or login-walled in November 2026.
 - Score any existing candidate export with `--candidates=...`.
 - Use web search to find Reddit threads for the selected queries, then feed them as candidates.
-- Return the selected target posts and exact Reddit search queries as a blocked discovery report only if JSON, RSS, old Reddit HTML, and web-search candidate sources are all inaccessible or inadequate.
+- Return a blocked discovery report with the selected target posts, exact queries and recorded source statuses when no permitted source can establish current thread comments and community rules.
 
 Reject the thread if:
 

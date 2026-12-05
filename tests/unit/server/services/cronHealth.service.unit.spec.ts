@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  from: vi.fn(),
+  database: vi.fn(),
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.from },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: mocks.database,
 }));
 
 import {
@@ -13,11 +13,18 @@ import {
   CRON_JOB_STALENESS_MINUTES,
   PAUSED_CRON_JOB_KEYS,
   getCronJobHealth,
+  recordCronJobSuccess,
 } from '@server/services/cronHealth.service';
 import { PAUSED_CLEANUP_ENDPOINTS } from '../../../../workers/cron/index';
 
+/** A D1 binding whose cron_job_health table holds `rows` (counts stored as JSON text). */
 function healthRows(rows: Array<Record<string, unknown>>) {
-  return { select: () => Promise.resolve({ data: rows, error: null }) };
+  return {
+    prepare: (sql: string) => ({ sql }),
+    batch: async () => [
+      { results: rows.map(row => ({ ...row, counts: JSON.stringify(row.counts ?? {}) })) },
+    ],
+  };
 }
 
 const NOW = new Date('2026-10-10T12:00:00.000Z');
@@ -26,7 +33,7 @@ const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_00
 describe('cron job health expected jobs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.from.mockReturnValue(healthRows([]));
+    mocks.database.mockReturnValue(healthRows([]));
   });
 
   it('does not expect the obsolete upscale input cleanup job', async () => {
@@ -52,7 +59,7 @@ describe('cron job health expected jobs', () => {
   });
 
   it('ignores a stale row for a job that is no longer expected', async () => {
-    mocks.from.mockReturnValue(
+    mocks.database.mockReturnValue(
       healthRows([
         {
           job_key: 'upscale-input-cleanup',
@@ -74,7 +81,7 @@ describe('cron job health staleness thresholds', () => {
   });
 
   it('keeps a gallery row fresh at 25 hours and stale only past 26 hours', async () => {
-    mocks.from.mockReturnValue(
+    mocks.database.mockReturnValue(
       healthRows([
         {
           job_key: CRON_JOB_KEYS.galleryCleanup,
@@ -87,7 +94,7 @@ describe('cron job health staleness thresholds', () => {
     const fresh = await getCronJobHealth(NOW, [CRON_JOB_KEYS.galleryCleanup]);
     expect(fresh.find(job => job.jobKey === CRON_JOB_KEYS.galleryCleanup)?.stale).toBe(false);
 
-    mocks.from.mockReturnValue(
+    mocks.database.mockReturnValue(
       healthRows([
         {
           job_key: CRON_JOB_KEYS.galleryCleanup,
@@ -104,7 +111,7 @@ describe('cron job health staleness thresholds', () => {
   it('keeps the database retention threshold at two hours', async () => {
     expect(CRON_JOB_STALENESS_MINUTES['database-retention']).toBe(120);
 
-    mocks.from.mockReturnValue(
+    mocks.database.mockReturnValue(
       healthRows([
         {
           job_key: CRON_JOB_KEYS.databaseRetention,
@@ -116,7 +123,7 @@ describe('cron job health staleness thresholds', () => {
     const fresh = await getCronJobHealth(NOW);
     expect(fresh.find(job => job.jobKey === CRON_JOB_KEYS.databaseRetention)?.stale).toBe(false);
 
-    mocks.from.mockReturnValue(
+    mocks.database.mockReturnValue(
       healthRows([
         {
           job_key: CRON_JOB_KEYS.databaseRetention,
@@ -130,11 +137,28 @@ describe('cron job health staleness thresholds', () => {
   });
 
   it('treats a missing row as stale', async () => {
-    mocks.from.mockReturnValue(healthRows([]));
+    mocks.database.mockReturnValue(healthRows([]));
 
     const jobs = await getCronJobHealth(NOW);
 
     expect(jobs).toHaveLength(1);
     expect(jobs.every(job => job.stale)).toBe(true);
+  });
+});
+
+describe('recordCronJobSuccess', () => {
+  it('upserts the success marker and returns the stored timestamp', async () => {
+    const bind = vi.fn((...values: unknown[]) => ({ values }));
+    const prepare = vi.fn(() => ({ bind }));
+    const batch = vi
+      .fn()
+      .mockResolvedValue([{ results: [{ last_success_at: '2026-10-10T12:00:00.000Z' }] }]);
+    mocks.database.mockReturnValue({ prepare, batch });
+
+    await expect(
+      recordCronJobSuccess(CRON_JOB_KEYS.databaseRetention, { deleted: 3 })
+    ).resolves.toBe('2026-10-10T12:00:00.000Z');
+    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO cron_job_health'));
+    expect(bind).toHaveBeenCalledWith('database-retention', JSON.stringify({ deleted: 3 }));
   });
 });

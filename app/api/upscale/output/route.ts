@@ -3,7 +3,6 @@ import {
   creditManager,
 } from '@server/services/replicate/utils/credit-manager';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
-import { serverEnv } from '@shared/config/env';
 import { ErrorCodes, createErrorResponse, type ErrorCode } from '@shared/utils/errors';
 import { UUID_V4_PATTERN } from '@shared/validation/uuid';
 import { NextRequest, NextResponse } from 'next/server';
@@ -29,31 +28,6 @@ function isAllowedReplicateDeliveryUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
-}
-
-function isAllowedSupabaseOutputSignedUrl(rawUrl: string): boolean {
-  try {
-    const url = new URL(rawUrl);
-    const configured = new URL(serverEnv.SUPABASE_URL);
-    return (
-      url.protocol === 'https:' &&
-      configured.protocol === 'https:' &&
-      url.hostname === configured.hostname &&
-      !url.username &&
-      !url.password &&
-      !url.port &&
-      url.pathname.startsWith('/storage/v1/object/sign/upscale-inputs/') &&
-      /^\/storage\/v1\/object\/sign\/upscale-inputs\/[^/]+\/outputs\/[^/]+\.(?:png|jpe?g|webp|heic)$/i.test(
-        url.pathname
-      )
-    );
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedDeliverableUrl(rawUrl: string): boolean {
-  return isAllowedReplicateDeliveryUrl(rawUrl) || isAllowedSupabaseOutputSignedUrl(rawUrl);
 }
 
 function isAllowedImageMimeType(mimeType: string | null | undefined): boolean {
@@ -158,7 +132,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
   };
   if (
-    !isAllowedDeliverableUrl(deliverable.imageUrl) ||
+    !isAllowedReplicateDeliveryUrl(deliverable.imageUrl) ||
     !isAllowedImageMimeType(deliverable.mimeType)
   ) {
     await releaseDeliveryLease();

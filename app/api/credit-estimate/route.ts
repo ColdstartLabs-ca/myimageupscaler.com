@@ -6,7 +6,7 @@ import {
   resolveAutoModel,
 } from '@server/services/auto-model-selection';
 import { ModelRegistry } from '@server/services/model-registry';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { readModelEntitlementProfile } from '@server/cloudflare/upscale-account';
 import { serverEnv } from '@shared/config/env';
 import {
   FACE_ENHANCEMENT_MODEL_ID,
@@ -150,16 +150,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const validatedInput = creditEstimateSchema.parse(body);
 
     // Get the same subscription and dual credit pools used by /api/upscale.
-    let profile: {
-      subscription_status: string | null;
-      subscription_tier: string | null;
-      subscription_credits_balance: number | null;
-      purchased_credits_balance: number | null;
-    } | null;
-    let profileError: {
-      message: string;
-      details?: unknown;
-    } | null;
+    let profile: Awaited<ReturnType<typeof readModelEntitlementProfile>>['data'];
+    let profileError: unknown;
 
     // Handle mock users in test environment
     if (serverEnv.ENV === 'test' && userId.startsWith('mock_user_')) {
@@ -172,17 +164,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         tier: profile.subscription_tier,
       });
     } else {
-      // Fetch real user profile from database
-      const result = await supabaseAdmin
-        .from('profiles')
-        .select(
-          'subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance'
-        )
-        .eq('id', userId)
-        .single();
-
-      profile = result.data;
-      profileError = result.error;
+      ({ data: profile, error: profileError } = await readModelEntitlementProfile(userId));
     }
 
     if (profileError || !profile) {

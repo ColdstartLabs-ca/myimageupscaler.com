@@ -1,10 +1,10 @@
 import { isAccountSetupPending, isFreeleaderBlocked } from '@/lib/anti-freeloader/check-freeloader';
+import { readConfiguredUpscaleAccount } from '@server/cloudflare/upscale-account';
 import { createLogger } from '@server/monitoring/logger';
 import { upscaleRateLimit } from '@server/rateLimit';
 import { ensureAntiFreeloaderProfile } from '@server/services/anti-freeloader.service';
 import { creditManager } from '@server/services/replicate/utils/credit-manager';
 import { InsufficientCreditsError } from '@server/services/image-generation.service';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { isProduction } from '@shared/config/env';
 import { getCreditLimitErrorCode } from '@shared/utils/credit-limit';
 import { ErrorCodes, createErrorResponse } from '@shared/utils/errors';
@@ -37,11 +37,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Read the durable grant decision first so a concurrent setup commit cannot
     // pair a stale zero-credit profile with a newly-created decision.
-    const { data: grantDecision, error: grantDecisionError } = await supabaseAdmin
-      .from('free_credit_grants')
-      .select('user_id')
-      .eq('user_id', userId)
-      .maybeSingle();
+    const cloudflareAccount = await readConfiguredUpscaleAccount(userId);
+    const { data: grantDecision, error: grantDecisionError } = cloudflareAccount.grant;
 
     if (grantDecisionError) {
       const { body, status } = createErrorResponse(
@@ -53,13 +50,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     // Block flagged freeloaders before any credit-consuming work.
-    const { data: rawProfile, error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .select(
-        'is_flagged_freeloader, subscription_status, subscription_tier, subscription_credits_balance, purchased_credits_balance, region_tier, signup_country, created_at'
-      )
-      .eq('id', userId)
-      .single();
+    const { data: rawProfile, error: profileError } = cloudflareAccount.profile;
 
     if (profileError) {
       const { body, status } = createErrorResponse(
@@ -70,9 +61,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json(body, { status });
     }
 
-    const profile = await ensureAntiFreeloaderProfile(req, userId, rawProfile, {
-      persist: false,
-    });
+    const profile = await ensureAntiFreeloaderProfile(req, userId, rawProfile);
 
     if (isAccountSetupPending(profile, Boolean(grantDecision))) {
       const { body, status } = createErrorResponse(

@@ -11,26 +11,41 @@ const mockFetch = vi.fn(() => Promise.resolve({ ok: true } as Response));
 vi.stubGlobal('fetch', mockFetch);
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://test.supabase.co',
-  },
+  clientEnv: {},
   serverEnv: {
     ENV: 'production', // Use production to test real API calls
     AMPLITUDE_API_KEY: 'real_api_key',
   },
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(),
-  },
-}));
+/** In-memory billing_analytics_events table behind the D1 claim statements. */
+const claimed = new Set<string>();
+const claimStatements = vi.hoisted(() => ({ insert: vi.fn(), remove: vi.fn() }));
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: (sql: string) => ({
+      bind: (...values: unknown[]) => ({ sql, values }),
+    }),
+    batch: async (statements: Array<{ sql: string; values: string[] }>) =>
+      statements.map(({ sql, values }) => {
+        if (sql.startsWith('INSERT')) {
+          claimStatements.insert(...values);
+          if (claimed.has(values[0])) return { results: [] };
+          claimed.add(values[0]);
+          return { results: [{ event_key: values[0] }] };
+        }
+        claimStatements.remove(...values);
+        claimed.delete(values[0]);
+        return { results: [] };
+      }),
+  }),
+}));
 
 describe('trackRevenue', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    claimed.clear();
   });
 
   test('should send revenue event with correct Amplitude fields', async () => {
@@ -91,16 +106,6 @@ describe('trackRevenue', () => {
 
   test('should claim a replayed billing revenue event only once', async () => {
     const { trackRevenue } = await import('@server/analytics/analyticsService');
-    const claimedKeys = new Set<string>();
-    const insert = vi.fn((payload: { event_key: string }) => {
-      if (claimedKeys.has(payload.event_key)) {
-        return Promise.resolve({ error: { code: '23505', message: 'duplicate key' } });
-      }
-      claimedKeys.add(payload.event_key);
-      return Promise.resolve({ error: null });
-    });
-    vi.mocked(supabaseAdmin.from).mockReturnValue({ insert } as never);
-
     const params = {
       userId: 'user_123',
       amountCents: 2900,
@@ -121,24 +126,13 @@ describe('trackRevenue', () => {
     await expect(trackRevenue(params, options)).resolves.toBe(true);
     await expect(trackRevenue(params, options)).resolves.toBe(true);
 
-    expect(insert).toHaveBeenCalledTimes(2);
-    expect(insert.mock.calls[0][0].event_key).toBe(insert.mock.calls[1][0].event_key);
+    expect(claimStatements.insert).toHaveBeenCalledTimes(2);
+    expect(claimStatements.insert.mock.calls[0][0]).toBe(claimStatements.insert.mock.calls[1][0]);
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   test('should release a claim when the analytics provider rejects the event', async () => {
     const { trackRevenue } = await import('@server/analytics/analyticsService');
-    const claimedKeys = new Set<string>();
-    const insert = vi.fn((payload: { event_key: string }) => {
-      claimedKeys.add(payload.event_key);
-      return Promise.resolve({ error: null });
-    });
-    const deleteEq = vi.fn((_column: string, value: string) => {
-      claimedKeys.delete(value);
-      return Promise.resolve({ error: null });
-    });
-    const deleteClaim = vi.fn(() => ({ eq: deleteEq }));
-    vi.mocked(supabaseAdmin.from).mockReturnValue({ insert, delete: deleteClaim } as never);
     mockFetch
       .mockResolvedValueOnce({ ok: false, text: vi.fn(() => Promise.resolve('rejected')) } as never)
       .mockResolvedValueOnce({ ok: true } as never);
@@ -162,7 +156,7 @@ describe('trackRevenue', () => {
     await expect(trackRevenue(params, options)).resolves.toBe(false);
     await expect(trackRevenue(params, options)).resolves.toBe(true);
 
-    expect(deleteClaim).toHaveBeenCalledTimes(1);
+    expect(claimStatements.remove).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('Regional Pricing & Bandit', () => {
-  // ponytail: banditArmId comes from the DB (null under the mock-only Supabase target);
+  // ponytail: banditArmId comes from the DB (null under the mock-only target);
   // re-assert it once a verified MIU test database exists.
   test('Brazil (BR) gets LATAM pricing with discount - API level', async ({ request }) => {
     const geoResponse = await request.get('/api/geo', {
@@ -17,7 +17,9 @@ test.describe('Regional Pricing & Bandit', () => {
     expect(geoData.discountPercent).toBeGreaterThan(0);
   });
 
-  test('India (IN) gets South Asia pricing with higher discount - API level', async ({ request }) => {
+  test('India (IN) gets South Asia pricing with higher discount - API level', async ({
+    request,
+  }) => {
     const geoResponse = await request.get('/api/geo', {
       headers: { 'x-test-country': 'IN' },
     });
@@ -60,7 +62,9 @@ test.describe('Regional Pricing & Bandit', () => {
     const expectedDiscount = geoData.discountPercent;
     const expectedRegion = geoData.pricingRegion;
 
-    console.log(`Brazil: region=${expectedRegion}, discount=${expectedDiscount}%, banditArm=${geoData.banditArmId}`);
+    console.log(
+      `Brazil: region=${expectedRegion}, discount=${expectedDiscount}%, banditArm=${geoData.banditArmId}`
+    );
 
     // Set the pricing_geo_v1 cookie directly (bypassing client fetch)
     const cookieValue = JSON.stringify({

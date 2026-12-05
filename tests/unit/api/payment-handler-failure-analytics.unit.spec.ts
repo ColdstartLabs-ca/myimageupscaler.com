@@ -12,17 +12,16 @@ vi.mock('@shared/config/env', async importOriginal => {
   };
 });
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(() => {
-      const query: Record<string, ReturnType<typeof vi.fn>> = {};
-      query.eq = vi.fn(() => query);
-      query.then = (resolve: (value: unknown) => unknown) =>
-        Promise.resolve({ data: null, error: null }).then(resolve);
-      return { delete: vi.fn(() => query) };
-    }),
-    rpc: vi.fn(),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: vi.fn(() => ({ bind: vi.fn() })),
+    batch: vi.fn().mockResolvedValue([{ results: [] }]),
+  }),
+}));
+
+vi.mock('@server/cloudflare/auto-top-up-settings', () => ({
+  activateD1AutoTopUpConsent: vi.fn(),
+  expireD1AutoTopUpConsent: vi.fn(),
 }));
 
 vi.mock('@server/stripe', () => ({

@@ -1,12 +1,7 @@
 import { create } from 'zustand';
 
 // Auth modal view types
-export type AuthModalView =
-  | 'login'
-  | 'register'
-  | 'changePassword'
-  | 'forgotPassword'
-  | 'setNewPassword';
+export type AuthModalView = 'login' | 'register' | 'changePassword' | 'forgotPassword';
 
 interface IModalStore {
   isOpen: boolean;

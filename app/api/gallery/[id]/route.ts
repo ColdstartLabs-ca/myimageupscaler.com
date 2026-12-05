@@ -4,6 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { CutoverWriteFencedError } from '@server/cloudflare/cutover-write';
 import { createLogger } from '@server/monitoring/logger';
 import { ErrorCodes, createErrorResponse, serializeError } from '@shared/utils/errors';
 import { deleteImage, getUsage } from '@server/services/galleryStorage.service';
@@ -64,6 +65,11 @@ export async function DELETE(
       usage,
     });
   } catch (error) {
+    if (error instanceof CutoverWriteFencedError) {
+      const { body, status } = createErrorResponse(ErrorCodes.INTERNAL_ERROR, error.message, 503);
+      return NextResponse.json(body, { status, headers: { 'retry-after': '3' } });
+    }
+
     // Await params again for error handling
     const { id: imageId } = await params;
 

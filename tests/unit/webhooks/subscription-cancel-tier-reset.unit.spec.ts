@@ -2,7 +2,7 @@
  * Unit Tests: Subscription Cancellation — Tier Reset
  *
  * Verifies that handleSubscriptionDeleted resets subscription_tier to null
- * in the profiles table when a subscription is canceled.
+ * in the D1 profiles table when a subscription is canceled.
  *
  * Bug: After canceling, the sidebar showed "Starter Plan" instead of "Free Plan"
  * because subscription_tier was not cleared on cancellation.
@@ -12,12 +12,18 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SubscriptionHandler } from '../../../app/api/webhooks/stripe/handlers/subscription.handler';
 import Stripe from 'stripe';
 
-// Mock supabaseAdmin before importing the handler
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(),
-    rpc: vi.fn(),
-  },
+const database = vi.hoisted(() => ({ prepare: vi.fn(), batch: vi.fn() }));
+const state = vi.hoisted(() => ({ read: vi.fn() }));
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => database,
+}));
+vi.mock('@server/cloudflare/auto-top-up-settlement', () => ({
+  readD1BillingEmail: vi.fn().mockResolvedValue(null),
+}));
+vi.mock('@server/cloudflare/subscription-webhook-state', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  readD1SubscriptionDeletion: state.read,
 }));
 
 vi.mock('@server/stripe', () => ({
@@ -71,7 +77,7 @@ vi.mock('@server/services/email.service', () => ({
   })),
 }));
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { trackServerEvent } from '@server/analytics';
 
 describe('SubscriptionHandler.handleSubscriptionDeleted', () => {
   const mockCustomerId = 'cus_test_cancel_123';
@@ -109,8 +115,20 @@ describe('SubscriptionHandler.handleSubscriptionDeleted', () => {
     } as Stripe.Subscription;
   }
 
+  /** SQL text of the statements prepared for the cancellation batch, in order. */
+  const preparedSql = () => database.prepare.mock.calls.map(([sql]) => String(sql));
+
   beforeEach(() => {
     vi.clearAllMocks();
+    database.prepare.mockImplementation((sql: string) => ({
+      bind: (...values: unknown[]) => ({ sql, values }),
+    }));
+    database.batch.mockResolvedValue([
+      { results: [{ id: mockSubscriptionId }] },
+      { results: [{ id: mockUserId }] },
+      { results: [{ status: 'canceled' }] },
+    ]);
+    state.read.mockResolvedValue({ userId: mockUserId, subscription: null });
     consoleSpy = {
       log: vi.spyOn(console, 'log').mockImplementation(() => {}),
       error: vi.spyOn(console, 'error').mockImplementation(() => {}),
@@ -123,105 +141,44 @@ describe('SubscriptionHandler.handleSubscriptionDeleted', () => {
   });
 
   test('should reset subscription_tier to null when subscription is deleted', async () => {
-    // Arrange
-    const profileUpdateMock = vi.fn().mockReturnValue({
-      eq: vi.fn().mockResolvedValue({ error: null }),
-    });
-    const subscriptionUpdateMock = vi.fn().mockReturnValue({
-      eq: vi.fn().mockResolvedValue({ error: null }),
-    });
-
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
-      if (table === 'profiles') {
-        return {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              maybeSingle: vi.fn().mockResolvedValue({
-                data: { id: mockUserId },
-                error: null,
-              }),
-            }),
-          }),
-          update: profileUpdateMock,
-          single: vi.fn().mockResolvedValue({ data: null }),
-        } as never;
-      }
-      if (table === 'subscriptions') {
-        return {
-          update: subscriptionUpdateMock,
-        } as never;
-      }
-      return {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: null }),
-          }),
-        }),
-        update: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ error: null }),
-        }),
-      } as never;
-    });
-
-    // Act
     await SubscriptionHandler.handleSubscriptionDeleted(makeDeletedSubscription());
 
-    // Assert — the profile update must include subscription_tier: null
-    expect(profileUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        subscription_tier: null,
-      })
-    );
+    const profileUpdate = preparedSql().find(sql => sql.startsWith('UPDATE profiles'));
+    expect(profileUpdate).toContain('subscription_tier = NULL');
   });
 
   test('should set subscription_status to canceled when subscription is deleted', async () => {
-    // Arrange
-    const profileUpdateMock = vi.fn().mockReturnValue({
-      eq: vi.fn().mockResolvedValue({ error: null }),
-    });
-
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
-      if (table === 'profiles') {
-        return {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              maybeSingle: vi.fn().mockResolvedValue({
-                data: { id: mockUserId },
-                error: null,
-              }),
-            }),
-          }),
-          update: profileUpdateMock,
-          single: vi.fn().mockResolvedValue({ data: null }),
-        } as never;
-      }
-      if (table === 'subscriptions') {
-        return {
-          update: vi.fn().mockReturnValue({
-            eq: vi.fn().mockResolvedValue({ error: null }),
-          }),
-        } as never;
-      }
-      return {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data: null }),
-          }),
-        }),
-        update: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ error: null }),
-        }),
-      } as never;
-    });
-
-    // Act
     await SubscriptionHandler.handleSubscriptionDeleted(makeDeletedSubscription());
 
-    // Assert — the profile update must include subscription_status: 'canceled'
-    expect(profileUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        subscription_status: 'canceled',
-      })
+    const profileUpdate = preparedSql().find(sql => sql.startsWith('UPDATE profiles'));
+    expect(profileUpdate).toContain("subscription_status = 'canceled'");
+    const subscriptionUpdate = preparedSql().find(sql => sql.startsWith('UPDATE subscriptions'));
+    expect(subscriptionUpdate).toContain("status = 'canceled'");
+  });
+
+  test('should report the free plan to analytics once the profile was reset', async () => {
+    await SubscriptionHandler.handleSubscriptionDeleted(makeDeletedSubscription());
+
+    expect(trackServerEvent).toHaveBeenCalledWith(
+      '$identify',
+      expect.objectContaining({ $set: expect.objectContaining({ plan: 'free' }) }),
+      expect.objectContaining({ userId: mockUserId })
+    );
+  });
+
+  test('should keep the plan when another subscription is still active', async () => {
+    database.batch.mockResolvedValue([
+      { results: [{ id: mockSubscriptionId }] },
+      { results: [] },
+      { results: [{ status: 'canceled' }] },
+    ]);
+
+    await SubscriptionHandler.handleSubscriptionDeleted(makeDeletedSubscription());
+
+    expect(trackServerEvent).not.toHaveBeenCalledWith(
+      '$identify',
+      expect.anything(),
+      expect.anything()
     );
   });
 });

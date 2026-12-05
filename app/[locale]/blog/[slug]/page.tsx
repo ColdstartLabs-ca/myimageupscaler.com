@@ -23,12 +23,17 @@ import { BlogSpecialistSection } from '@client/components/blog/BlogSpecialistSec
 import { BlogPostFooter } from '../_components/BlogPostFooter';
 import { BlogCTA, parseCTAMarker } from '@client/components/blog/BlogCTA';
 import { buildBlogAboutEntities, buildBlogBreadcrumbJsonLd } from '@lib/seo/blog-template-signals';
+import {
+  getPostModifiedDate,
+  getPostPublishedDate,
+  getQuickVerdict,
+} from '@lib/blog/blog-post-meta';
 import { BLOG_SPECIALIST_PROFILE } from '@lib/blog/specialist-profile';
 import { getRelatedPostsForSlug } from '@lib/seo/seo-equity';
 import { getBlogContextualToolLinks } from '@lib/seo/blog-tool-links';
 import { getPageIntent } from '@lib/seo/page-intent';
 import { BlogFaqSection } from '@client/components/blog/BlogFaqSection';
-import { buildFallbackBlogFaq, buildFaqJsonLd } from '@lib/blog/blog-faq';
+import { buildBlogFaqTemplate } from '@lib/blog/blog-faq';
 
 // Blog content is public and cacheable; keep database-backed pages off the request path.
 export const dynamic = 'force-static';
@@ -49,94 +54,16 @@ function preprocessContent(content: string): string {
   );
 }
 
-/**
- * Extract FAQ Q&A pairs from markdown content.
- * Looks for H3 headings under any H2 section containing "faq", "fragen", "questions", or "häufig".
- * Returns null if no FAQ section is found.
- */
-function extractFaqSchema(
-  content: string
-): { '@context': string; '@type': string; mainEntity: object[] } | null {
-  const lines = content.split('\n');
-  const faqs: { question: string; answer: string }[] = [];
-
-  let inFaqSection = false;
-  let currentQuestion: string | null = null;
-  let currentAnswerLines: string[] = [];
-
-  const FAQ_SECTION_RE = /^##\s+.*(faq|fragen|questions|häufig|frequently)/i;
-  const H2_RE = /^##\s+/;
-  const H3_RE = /^###\s+(.+)/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (H2_RE.test(line)) {
-      // Flush pending Q&A when entering a new H2 section
-      if (inFaqSection && currentQuestion && currentAnswerLines.length > 0) {
-        faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
-        currentQuestion = null;
-        currentAnswerLines = [];
-      }
-      inFaqSection = FAQ_SECTION_RE.test(line);
-      continue;
-    }
-
-    if (!inFaqSection) continue;
-
-    const h3Match = line.match(H3_RE);
-    if (h3Match) {
-      // Save previous Q&A
-      if (currentQuestion && currentAnswerLines.length > 0) {
-        faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
-      }
-      currentQuestion = h3Match[1].trim();
-      currentAnswerLines = [];
-      continue;
-    }
-
-    if (currentQuestion && line.trim()) {
-      // Strip markdown links and formatting for clean answer text
-      const cleanLine = line
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/\*\*/g, '')
-        .replace(/\*/g, '')
-        .trim();
-      if (cleanLine) currentAnswerLines.push(cleanLine);
-    }
-  }
-
-  // Flush last Q&A
-  if (inFaqSection && currentQuestion && currentAnswerLines.length > 0) {
-    faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
-  }
-
-  if (faqs.length === 0) return null;
-
-  return {
-    '@context': 'https://schema.org',
-    '@type': 'FAQPage',
-    mainEntity: faqs.map(faq => ({
-      '@type': 'Question',
-      name: faq.question,
-      acceptedAnswer: {
-        '@type': 'Answer',
-        text: faq.answer,
-      },
-    })),
-  };
-}
-
 interface IPageProps {
   params: Promise<{ slug: string; locale: string }>;
 }
 
-function getPostPublishedDate(post: {
-  published_at?: string;
-  created_at?: string;
-  date?: string;
-}): string {
-  return post.published_at || post.created_at || post.date || '1970-01-01T00:00:00.000Z';
+function formatPostDate(value: string): string {
+  return new Date(value).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 }
 
 function slugifyHeading(text: string): string {
@@ -167,17 +94,6 @@ function extractTableOfContents(content: string): { id: string; title: string }[
     .filter(heading => !/^faq$/i.test(heading))
     .slice(0, 8)
     .map(title => ({ title, id: slugifyHeading(title) }));
-}
-
-function getQuickVerdict(post: { title: string; description: string; category: string }): string {
-  const trimmedDescription = post.description.trim();
-  const firstSentence = trimmedDescription.match(/^(.+?[.!?])(?:\s|$)/)?.[1];
-
-  if (firstSentence && firstSentence.length >= 70) {
-    return firstSentence;
-  }
-
-  return `${trimmedDescription} Use the guide below to choose the right workflow, then test the result with your own image.`;
 }
 
 const INFORMATIONAL_CTA_DESTINATIONS: Record<
@@ -248,6 +164,7 @@ export async function generateMetadata({ params }: IPageProps): Promise<Metadata
   const defaultOgImage = '/og-image.png';
 
   const postDate = getPostPublishedDate(post);
+  const modifiedDate = getPostModifiedDate(post);
 
   return {
     title: post.seo_title || post.title,
@@ -266,6 +183,8 @@ export async function generateMetadata({ params }: IPageProps): Promise<Metadata
       type: 'article',
       url: canonicalUrl,
       publishedTime: postDate,
+      // Only a real, newer body edit is advertised as a modification.
+      modifiedTime: modifiedDate !== postDate ? modifiedDate : undefined,
       authors: [post.author],
       images: post.image
         ? [{ url: post.image, width: 1200, height: 630, alt: post.title }]
@@ -300,6 +219,7 @@ export default async function BlogPostPage({ params }: IPageProps) {
   const relatedPosts = snapshotRelated.length > 0 ? snapshotRelated : fallbackRelated;
 
   const postDate = getPostPublishedDate(post);
+  const modifiedDate = getPostModifiedDate(post);
   const pageUrl = `/blog/${slug}`;
   const pageIntent = getPageIntent(pageUrl);
   const aboveFoldCta =
@@ -309,10 +229,11 @@ export default async function BlogPostPage({ params }: IPageProps) {
   const schemaOrg = { appName: clientEnv.APP_NAME, baseUrl: clientEnv.BASE_URL };
   const quickVerdict = getQuickVerdict(post);
 
-  // FAQ JSON-LD (auto-extracted from content if FAQ section exists)
-  const extractedFaqJsonLd = extractFaqSchema(post.content);
-  const fallbackFaqItems = extractedFaqJsonLd ? [] : buildFallbackBlogFaq(post);
-  const faqJsonLd = extractedFaqJsonLd || buildFaqJsonLd(fallbackFaqItems);
+  // FAQ: a FAQ section in the markdown renders its own Q&A, so the template only
+  // generates a fallback section (and its JSON-LD) when the body has none.
+  const faqTemplate = buildBlogFaqTemplate(post);
+  const faqJsonLd = faqTemplate.jsonLd;
+  const fallbackFaqItems = faqTemplate.fallbackItems;
   const tableOfContents = [
     ...extractTableOfContents(post.content),
     ...(fallbackFaqItems.length > 0
@@ -334,7 +255,7 @@ export default async function BlogPostPage({ params }: IPageProps) {
       url: `${clientEnv.BASE_URL}/about`,
     },
     datePublished: postDate,
-    dateModified: postDate,
+    dateModified: modifiedDate,
     reviewedBy: {
       '@type': 'Person',
       name: BLOG_SPECIALIST_PROFILE.name,
@@ -415,11 +336,8 @@ export default async function BlogPostPage({ params }: IPageProps) {
               description={post.description}
               category={post.category}
               readingTime={readingTime}
-              publishedDate={new Date(postDate).toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              })}
+              publishedDate={formatPostDate(postDate)}
+              updatedDate={formatPostDate(modifiedDate)}
               tryLabel={ctaT('try.button')}
               pricingLabel={ctaT('secondaryButton')}
               image={post.image}
@@ -593,7 +511,7 @@ export default async function BlogPostPage({ params }: IPageProps) {
                     {preprocessContent(post.content)}
                   </Markdown>
                 </div>
-                <BlogFaqSection items={fallbackFaqItems} />
+                {faqTemplate.renderFallbackSection && <BlogFaqSection items={fallbackFaqItems} />}
                 <BlogSpecialistSection specialist={BLOG_SPECIALIST_PROFILE} />
                 {toolLinks.length > 0 && (
                   <section

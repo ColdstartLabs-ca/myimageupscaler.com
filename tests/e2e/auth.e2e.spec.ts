@@ -11,7 +11,7 @@ import { LoginPage } from '../pages/LoginPage';
  * 4. Form validation and error handling
  * 5. Navigation state management
  *
- * Note: Actual login with Supabase requires test user setup.
+ * Note: Actual login requires test user setup.
  * For now, these tests focus on UI behavior and enhanced page object patterns.
  */
 
@@ -275,14 +275,15 @@ test.describe('Authentication', () => {
       // Ensure Google button is visible before clicking
       await expect(loginPage.googleSignInButton).toBeVisible();
 
-      // Stop the redirect at Supabase's authorize endpoint so no real network call is made
-      await page.route('**/auth/v1/authorize**', route => route.fulfill({ status: 200, body: '' }));
-      const authorizeRequest = page.waitForRequest('**/auth/v1/authorize**');
+      // Answer the native social sign-in request so no real provider call is made
+      await page.route('**/api/auth/sign-in/social', route =>
+        route.fulfill({ status: 200, json: { url: '/?oauth-probe=1' } })
+      );
+      const socialRequest = page.waitForRequest('**/api/auth/sign-in/social');
 
       await loginPage.googleSignInButton.click();
 
-      const url = new URL((await authorizeRequest).url());
-      expect(url.searchParams.get('provider')).toBe('google');
+      expect((await socialRequest).postDataJSON().provider).toBe('google');
     });
 
     test('handles OAuth error hash gracefully', async ({ page }) => {

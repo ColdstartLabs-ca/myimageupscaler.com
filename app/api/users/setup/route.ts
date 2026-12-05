@@ -1,6 +1,9 @@
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { createLogger } from '@server/monitoring/logger';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
+import {
+  configuredApplicationDatabase,
+  type IAccountDatabase,
+} from '@server/cloudflare/account-database';
 import {
   ensureAntiFreeloaderProfile,
   type IAntiFreeloaderProfile,
@@ -67,11 +70,15 @@ const FIRST_SESSION_WINDOW_MS = 300_000;
 const NEW_USER_LOOKUP_TIMEOUT_MS = 1_500;
 
 /** Fails closed: an unknown or slow creation lookup is not evidence and never stalls setup. */
-async function isNewAuthUser(userId: string): Promise<boolean> {
+async function isNewAuthUser(userId: string, database: IAccountDatabase): Promise<boolean> {
   const lookup = (async (): Promise<boolean> => {
     try {
-      const { data } = await supabaseAdmin.auth.admin.getUserById(userId);
-      const ageMs = Date.now() - Date.parse(data.user?.created_at ?? '');
+      const [users] = await database.batch([
+        database.prepare('SELECT createdAt FROM "user" WHERE id = ?').bind(userId),
+      ]);
+      const createdAt = (users.results[0] as { createdAt: string | number } | undefined)?.createdAt;
+      const ageMs =
+        Date.now() - (typeof createdAt === 'number' ? createdAt : Date.parse(createdAt ?? ''));
       return Math.abs(ageMs) <= FIRST_SESSION_WINDOW_MS;
     } catch {
       return false;
@@ -95,14 +102,31 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const attribution = await readAccountSetupAttribution(req);
 
-  // Load current regional classification and credit state before granting.
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select(
-      'region_tier, subscription_tier, subscription_status, subscription_credits_balance, purchased_credits_balance, signup_country'
-    )
-    .eq('id', userId)
-    .single();
+  let database: IAccountDatabase;
+  let profile: IAntiFreeloaderProfile | null;
+  let nativeProvider: 'google' | 'email' = 'email';
+  try {
+    database = configuredApplicationDatabase();
+    const [profiles] = await database.batch([
+      database
+        .prepare(
+          `SELECT p.region_tier, p.subscription_tier, p.subscription_status, p.signup_country,
+                b.subscription AS subscription_credits_balance, b.purchased AS purchased_credits_balance,
+                EXISTS(SELECT 1 FROM account a WHERE a.userId=p.id AND a.providerId='google') AS has_google
+         FROM profiles p JOIN credit_balance_projection b ON b.user_id = p.id WHERE p.id = ?`
+        )
+        .bind(userId),
+    ]);
+    const found = profiles.results[0] as
+      | (IAntiFreeloaderProfile & { has_google: number })
+      | undefined;
+    profile = found ?? null;
+    if (found?.has_google) nativeProvider = 'google';
+  } catch (error) {
+    logger.error('Failed to read setup profile', { userId, error: String(error) });
+    await logger.flush();
+    return NextResponse.json({ error: 'Failed to read profile' }, { status: 503 });
+  }
 
   // Setup must never block authentication. A missing profile row means the auth
   // record has outrun its trigger; the next setup call (sign-in, auth state
@@ -123,6 +147,32 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   try {
     resolvedProfile = await ensureAntiFreeloaderProfile(req, userId, profile);
+    if (
+      resolvedProfile &&
+      (profile.signup_country !== resolvedProfile.signup_country ||
+        profile.region_tier !== resolvedProfile.region_tier)
+    ) {
+      const [profiles] = await database.batch([
+        database
+          .prepare(
+            `UPDATE profiles
+           SET signup_country = COALESCE(NULLIF(signup_country, ''), ?),
+               region_tier = COALESCE(region_tier, ?), updated_at = ?
+           WHERE id = ? RETURNING signup_country, region_tier`
+          )
+          .bind(
+            resolvedProfile.signup_country ?? null,
+            resolvedProfile.region_tier ?? null,
+            new Date().toISOString(),
+            userId
+          ),
+      ]);
+      const saved = profiles.results[0] as
+        | Pick<IAntiFreeloaderProfile, 'signup_country' | 'region_tier'>
+        | undefined;
+      if (!saved) throw new Error('Setup profile is unavailable');
+      resolvedProfile = { ...resolvedProfile, ...saved };
+    }
   } catch (error) {
     logger.error('Failed to update profile', { userId, error: String(error) });
     return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 });
@@ -174,7 +224,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const firstSetup = !alreadySetup && !grant?.existingGrant;
   const accountCreatedProperties = normalizeCoreEventProperties('account_created', {
-    method: readAuthProvider(req),
+    method: !req.headers.has('Authorization') ? nativeProvider : readAuthProvider(req),
     pricingRegion: resolvedProfile?.region_tier,
     utmSource: attribution.utmSource,
     utmMedium: attribution.utmMedium,
@@ -197,7 +247,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // Missing region or a first grant does not prove a new account, because a legacy user
   // can return with both. Auth creation proves new. The atomic grant RPC picks one winner.
   const accountCreated =
-    grant !== undefined && !grant.existingGrant && (await isNewAuthUser(userId));
+    grant !== undefined && !grant.existingGrant && (await isNewAuthUser(userId, database));
 
   await logger.flush();
   return NextResponse.json({

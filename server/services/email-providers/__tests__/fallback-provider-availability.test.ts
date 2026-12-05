@@ -3,10 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const isProviderAvailableMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   serverEnv: {
     BREVO_API_KEY: 'brevo-test-key',
     EMAIL_FROM_ADDRESS: 'noreply@example.com',
@@ -19,8 +16,11 @@ vi.mock('@shared/config/env', () => ({
   isDevelopment: vi.fn(() => false),
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {},
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: () => ({ bind: () => ({}) }),
+    batch: vi.fn(async () => [{ results: [] }]),
+  }),
 }));
 
 vi.mock('@server/services/provider-credit-tracker.service', () => ({

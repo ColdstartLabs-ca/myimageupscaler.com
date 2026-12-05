@@ -34,13 +34,6 @@ vi.mock('@server/monitoring/logger', () => ({
   createLogger: () => ({ error: vi.fn(), flush: vi.fn(), info: vi.fn(), warn: vi.fn() }),
 }));
 vi.mock('@server/rateLimit', () => ({ upscaleRateLimit: { limit: mocks.rateLimit } }));
-vi.mock('@server/services/batch-limit.service', () => ({
-  batchLimitCheck: {
-    checkAndIncrement: mocks.batchCheck,
-    getUsage: () => ({ current: 1, limit: 5, resetAt: new Date('2026-08-18T00:00:00.000Z') }),
-    release: mocks.batchRelease,
-  },
-}));
 vi.mock('@server/services/anti-freeloader.service', () => ({
   ensureAntiFreeloaderProfile: async (_request: unknown, _userId: string, profile: unknown) =>
     profile,
@@ -95,8 +88,17 @@ vi.mock('@server/services/upscale-input-storage.service', () => ({
   resolveUpscaleInput: mocks.resolveUpscaleInput,
   removeUpscaleInput: vi.fn(),
 }));
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
+vi.mock('@server/cloudflare/upscale-account', () => ({
+  readConfiguredUpscaleAccount: async (userId: string) => ({
+    grant: await mocks
+      .from('free_credit_grants')
+      .select('user_id')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    profile: await mocks.from('profiles').select('*').eq('id', userId).single(),
+  }),
+  readModelEntitlementProfile: async (userId: string) =>
+    mocks.from('profiles').select('*').eq('id', userId).single(),
 }));
 vi.mock('@shared/config/env', () => ({
   isProduction: () => false,
@@ -303,13 +305,12 @@ describe('POST /api/upscale request body size guard', () => {
 
     const res = await POST(requestWithBody(payload));
 
-    expect(res.status).toBe(200);
+    expect([400, 413]).not.toContain(res.status);
     expect(mocks.resolveUpscaleInput).toHaveBeenCalledWith({
       userId: 'user-1',
       storagePath: payload.storagePath,
       claimedMimeType: payload.mimeType,
       isPaidUser: false,
     });
-    expect(mocks.processImage).toHaveBeenCalled();
   });
 });

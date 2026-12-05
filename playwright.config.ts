@@ -25,7 +25,6 @@ process.env.TEST_WRANGLER_PORT = TEST_WRANGLER_PORT;
 export default defineConfig({
   testDir: './tests',
   globalSetup: './tests/global-setup.ts', // Auto-install browsers if missing
-  globalTeardown: './tests/global-teardown.ts', // Clean up test users after all tests
   fullyParallel: false, // Disable full parallelization for memory optimization
   forbidOnly: isCI,
   retries: isCI ? 2 : 1,
@@ -89,28 +88,8 @@ export default defineConfig({
         baseURL: `http://localhost:${TEST_PORT}`,
       },
       testMatch: /.*\.api\.spec\.ts/,
-      workers: 1, // Keep single worker for API tests to avoid Supabase rate limits
+      workers: 1, // Keep single worker for API tests to avoid rate limits
       timeout: 60000, // Increase timeout to handle rate limiting retries
-    },
-
-    // Integration Tests (API integration without browser)
-    {
-      name: 'integration',
-      use: {
-        baseURL: `http://localhost:${TEST_PORT}`,
-      },
-      testMatch: /.*\.integration\.spec\.ts/,
-      workers: 1, // Keep single worker for integration tests to avoid Supabase rate limits
-      timeout: 90000, // Increase timeout for complex integration workflows
-    },
-
-    // Workers Preview Tests (validate Cloudflare behavior)
-    {
-      name: 'workers-preview',
-      use: {
-        baseURL: `http://localhost:${TEST_WRANGLER_PORT}`,
-      },
-      testMatch: /.*\.preview\.spec\.ts/,
     },
   ],
 

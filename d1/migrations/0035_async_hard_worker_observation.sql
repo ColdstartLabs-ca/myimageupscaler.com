@@ -1,0 +1,2 @@
+ALTER TABLE processing_credit_reservations ADD COLUMN hard_worker_outcome TEXT;
+ALTER TABLE processing_credit_reservations ADD COLUMN hard_worker_observed_at TEXT;

@@ -2,29 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GA4Provider } from '@shared/analytics/providers/ga4-provider';
 import { sanitizeGa4Params } from '@shared/analytics/types';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
-import {
-  flushSignupConversion,
-  markSignupConversion,
-  openSignupFence,
-} from '@client/analytics/signup-conversion';
+import { flushSignupConversion, markSignupConversion } from '@client/analytics/signup-conversion';
 
-const { mockLoadAnalytics } = vi.hoisted(() => ({ mockLoadAnalytics: vi.fn() }));
+const { mockLoadAnalytics, fetchCurrentUser } = vi.hoisted(() => ({
+  mockLoadAnalytics: vi.fn(),
+  fetchCurrentUser: vi.fn(),
+}));
+vi.mock('@client/utils/current-user', () => ({ fetchCurrentUser }));
 vi.mock('@client/utils/loadAnalytics', () => ({ loadAnalytics: mockLoadAnalytics }));
-
-const { authListeners } = vi.hoisted(() => ({
-  authListeners: [] as Array<(event: string, session: null) => void>,
-}));
-vi.mock('@shared/utils/supabase/client', () => ({
-  createClient: () => ({
-    auth: {
-      getSession: async () => ({ data: { session: { user: { id: 'user-a' } } }, error: null }),
-      onAuthStateChange: (listener: (event: string, session: null) => void) => {
-        authListeners.push(listener);
-        return { data: { subscription: { unsubscribe: vi.fn() } } };
-      },
-    },
-  }),
-}));
 
 const PENDING_KEY = 'miu_pending_signup_conversion';
 const TEN_MINUTES_MS = 10 * 60 * 1000;
@@ -123,6 +108,8 @@ describe('markSignupConversion', () => {
     vi.useFakeTimers();
     window.sessionStorage.clear();
     (window as TWindowWithGtag).gtag = vi.fn();
+    fetchCurrentUser.mockReset();
+    fetchCurrentUser.mockResolvedValue({ userId: 'user-a' });
   });
 
   afterEach(() => {
@@ -134,18 +121,39 @@ describe('markSignupConversion', () => {
     const analytics = makeAnalytics();
     mockLoadAnalytics.mockResolvedValue(analytics);
 
-    await markSignupConversion('google', 'user-a', openSignupFence());
+    await markSignupConversion('google', 'user-a');
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(analytics.track).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem(PENDING_KEY)).not.toBeNull();
   });
 
+  it('checks the cookie owner before emitting a signup conversion', async () => {
+    const analytics = makeAnalytics();
+    mockLoadAnalytics.mockResolvedValue(analytics);
+    fetchCurrentUser
+      .mockResolvedValueOnce({ userId: 'native' })
+      .mockResolvedValueOnce({ userId: 'other' });
+    await markSignupConversion('google', 'native');
+    expect(window.sessionStorage.getItem(PENDING_KEY)).not.toBeNull();
+    await flushSignupConversion(analytics);
+    expect(analytics.track).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull();
+
+    fetchCurrentUser.mockResolvedValue({ userId: 'native' });
+    await markSignupConversion('google', 'native');
+    await flushSignupConversion(analytics);
+    await flushSignupConversion(analytics);
+    expect(analytics.track).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+      method: 'google',
+    });
+  });
+
   it('sends on the same page when no redirect follows', async () => {
     const analytics = makeAnalytics();
     mockLoadAnalytics.mockResolvedValue(analytics);
 
-    await markSignupConversion('email', 'user-a', openSignupFence());
+    await markSignupConversion('email', 'user-a');
     await vi.advanceTimersByTimeAsync(3000);
 
     expect(analytics.track).toHaveBeenCalledTimes(1);
@@ -158,6 +166,8 @@ describe('flushSignupConversion', () => {
     vi.useFakeTimers();
     window.sessionStorage.clear();
     (window as TWindowWithGtag).gtag = vi.fn();
+    fetchCurrentUser.mockReset();
+    fetchCurrentUser.mockResolvedValue({ userId: 'user-a' });
   });
 
   afterEach(() => {
@@ -267,7 +277,7 @@ describe('flushSignupConversion', () => {
     it('expires a conversion that waited through its retries', async () => {
       const analytics = makeAnalytics({ enabled: false, consent: 'pending' });
       mockLoadAnalytics.mockResolvedValue(analytics);
-      await markSignupConversion('google', 'user-a', openSignupFence());
+      await markSignupConversion('google', 'user-a');
       await flushSignupConversion(analytics);
       await vi.advanceTimersByTimeAsync(TEN_MINUTES_MS + 1);
 
@@ -293,18 +303,6 @@ describe('flushSignupConversion', () => {
 
       expect(analytics.track).not.toHaveBeenCalled();
       expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull();
-    });
-
-    it('does not carry a conversion across a sign-out', async () => {
-      setPending('google');
-      const analytics = makeAnalytics({ enabled: false });
-      await flushSignupConversion(analytics);
-
-      authListeners.forEach(listener => listener('SIGNED_OUT', null));
-      analytics.isEnabled.mockReturnValue(true);
-      await flushSignupConversion(analytics);
-
-      expect(analytics.track).not.toHaveBeenCalled();
     });
   });
 });

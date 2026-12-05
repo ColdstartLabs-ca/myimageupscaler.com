@@ -25,38 +25,40 @@ const NON_PSEO_SITEMAPS = ['static', 'blog'];
  * Generate sitemap index with:
  * - One English sitemap per category that has a routed child sitemap
  * - One locale-specific sitemap per localized category × non-English locale
+ *
+ * No `<lastmod>` on the child entries: Sitemaps 0.9 makes it optional, and the
+ * only value this route could produce is the request time, which tells crawlers
+ * that every child sitemap changed on every fetch.
  */
 export async function GET() {
-  const sitemapEntries: Array<{ name: string; lastmod: string }> = [];
-  const lastmod = new Date().toISOString();
+  const sitemapNames: string[] = [];
 
   // English (canonical) sitemap for every category whose pages are indexable,
   // plus the non-pSEO sitemaps. Derived from ALL_CATEGORIES so a category with
   // no translated locale pair (scale, free, guides) still gets listed.
   for (const category of ALL_CATEGORIES) {
-    sitemapEntries.push({ name: `sitemap-${category}.xml`, lastmod });
+    sitemapNames.push(`sitemap-${category}.xml`);
   }
 
   for (const category of NON_PSEO_SITEMAPS) {
-    sitemapEntries.push({ name: `sitemap-${category}.xml`, lastmod });
+    sitemapNames.push(`sitemap-${category}.xml`);
   }
 
   // Locale-specific sitemaps for non-English locales with a measured translation
   for (const category of LOCALIZED_CATEGORIES) {
     for (const locale of SUPPORTED_LOCALES) {
       if (locale !== DEFAULT_LOCALE && isTranslatedPair(category, locale)) {
-        sitemapEntries.push({ name: `sitemap-${category}-${locale}.xml`, lastmod });
+        sitemapNames.push(`sitemap-${category}-${locale}.xml`);
       }
     }
   }
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${sitemapEntries
+${sitemapNames
   .map(
-    sitemap => `  <sitemap>
-    <loc>${BASE_URL}/${sitemap.name}</loc>
-    <lastmod>${sitemap.lastmod}</lastmod>
+    name => `  <sitemap>
+    <loc>${BASE_URL}/${name}</loc>
   </sitemap>`
   )
   .join('\n')}

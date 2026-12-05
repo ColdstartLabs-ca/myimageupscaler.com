@@ -1,20 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getEmailService, EmailError } from '@server/services/email.service';
 import { sendEmailSchema } from '@shared/validation/email.schema';
-import { getAuthenticatedUser } from '@server/middleware/getAuthenticatedUser';
 import { requireAdmin } from '@server/middleware/requireAdmin';
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     // Only admins can send arbitrary emails
-    const user = await getAuthenticatedUser(request);
-    if (!user) {
-      return NextResponse.json(
-        { success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
-        { status: 401 }
-      );
-    }
-
     const adminCheck = await requireAdmin(request);
     if ('error' in adminCheck && adminCheck.error) {
       return adminCheck.error;

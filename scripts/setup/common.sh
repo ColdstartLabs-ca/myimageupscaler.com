@@ -76,25 +76,6 @@ load_env() {
     fi
 }
 
-# Extract Supabase project ref from URL
-get_supabase_project_ref() {
-    local url="${1:-$NEXT_PUBLIC_SUPABASE_URL}"
-    echo "$url" | sed -E 's|https://([^.]+)\.supabase\.co.*|\1|'
-}
-
-# Test Supabase connection
-test_supabase_connection() {
-    local url="${1:-$NEXT_PUBLIC_SUPABASE_URL}"
-    local key="${2:-$SUPABASE_SERVICE_ROLE_KEY}"
-
-    local response=$(curl -s -o /dev/null -w "%{http_code}" \
-        "${url}/rest/v1/" \
-        -H "apikey: ${key}" \
-        -H "Authorization: Bearer ${key}" 2>/dev/null || echo "000")
-
-    echo "$response"
-}
-
 # Open URL in browser (cross-platform)
 open_url() {
     local url="$1"

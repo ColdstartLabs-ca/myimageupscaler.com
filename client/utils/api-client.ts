@@ -1,6 +1,5 @@
 import { IUpscaleConfig, ProcessingStage } from '@/shared/types/coreflow.types';
 import { TIMEOUTS } from '@shared/config/timeouts.config';
-import { createClient } from '@shared/utils/supabase/client';
 import { analytics } from '@client/analytics';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
 
@@ -262,12 +261,9 @@ async function pollAsyncUpscale(
     // Visibility and network interruptions pause observation; they never resubmit.
     await waitForAsyncPoll(Math.min(delayMs, Math.max(0, deadline - Date.now())), options);
     if (Date.now() >= deadline) break;
-    const accessToken = await getAccessToken();
-    if (!accessToken) throw new AsyncUpscalePendingError(jobId);
     let response: Response;
     try {
       response = await fetch(`/api/upscale?jobId=${encodeURIComponent(jobId)}`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
         cache: 'no-store',
         signal: requestSignal(options.signal, 10_000),
       });
@@ -484,14 +480,10 @@ export async function reportUpscaleEdgeFailure(
   metadata: Pick<IUpscaleConfig, 'qualityTier' | 'scale'>
 ): Promise<void> {
   try {
-    const accessToken = await getAccessToken();
-    if (!accessToken) return;
-
     const response = await fetch('/api/upscale/failure-observation', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({
         status: error.status,
@@ -541,17 +533,6 @@ const fileToBase64 = (file: File): Promise<string> => {
     reader.onerror = () => reject(new Error(`Failed to read image file: ${file.name}`));
   });
 };
-
-/**
- * Get the current user's access token for API requests
- */
-async function getAccessToken(): Promise<string | null> {
-  const supabase = createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  return session?.access_token ?? null;
-}
 
 export interface IAnalyzeImageResult {
   analysis: {
@@ -614,17 +595,10 @@ export const analyzeImage = async (
   options: IAnalyzeImageOptions = {}
 ): Promise<IAnalyzeImageResult> => {
   const base64Data = await fileToBase64(file);
-  const accessToken = await getAccessToken();
-
-  if (!accessToken) {
-    throw new Error('You must be logged in to use auto model selection');
-  }
-
   const response = await fetch('/api/analyze-image', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({
       imageData: base64Data,
@@ -657,14 +631,8 @@ export const processImage = async (
     // Processing runs in-browser, but we deduct 1 credit server-side
     if (config.qualityTier === 'bg-removal') {
       // Pre-deduct credit before processing
-      const accessToken = await getAccessToken();
-      if (!accessToken) {
-        throw new Error('Authentication required for background removal');
-      }
-
       const deductRes = await fetch('/api/bg-removal/deduct', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}` },
       });
 
       if (!deductRes.ok) {
@@ -738,15 +706,7 @@ export const processImage = async (
       enhancementPrompt = config.additionalOptions.customInstructions;
     }
 
-    // Get auth token for the API request
-    const accessToken = await getAccessToken();
-
-    // MEDIUM-20 FIX: Remove client-side test bypass - server enforces auth properly
-    // Client-side test bypass is a security risk as window variables can be manipulated
-    // Authentication is enforced on the server side, which is the proper security boundary
-    if (!accessToken) {
-      throw new Error('You must be logged in to process images');
-    }
+    // Authentication is enforced on the server side (native session cookie).
 
     // Stage 3: Enhancing (main API call)
     onProgress(50, ProcessingStage.ENHANCING);
@@ -754,11 +714,6 @@ export const processImage = async (
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-
-    // Add Authorization header only if we have a token
-    if (accessToken) {
-      headers.Authorization = `Bearer ${accessToken}`;
-    }
 
     const uploadGrantResponse = await fetch('/api/upscale/upload', {
       method: 'POST',
@@ -995,12 +950,8 @@ async function deliverAsyncUpscaleResult(
 export async function listActiveAsyncUpscaleJobs(
   options: IProcessImageOptions = {}
 ): Promise<IAsyncUpscaleJobListResponse> {
-  const accessToken = await getAccessToken();
-  if (!accessToken) throw new Error('Authentication required to list upscale jobs');
-
   const response = await fetch('/api/upscale?active=1', {
     method: 'GET',
-    headers: { Authorization: `Bearer ${accessToken}` },
     cache: 'no-store',
     signal: requestSignal(options.signal, 10_000),
   });
@@ -1018,10 +969,7 @@ export async function resumeAsyncUpscale(
   onProgress: ProgressCallback = () => undefined,
   options: IProcessImageOptions = {}
 ): Promise<IProcessImageResult> {
-  const accessToken = await getAccessToken();
-  if (!accessToken) throw new Error('Authentication required to resume upscale job');
-
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const headers: Record<string, string> = {};
   const statusUrl = `/api/upscale?jobId=${encodeURIComponent(jobId)}`;
   let response: Response;
   try {
