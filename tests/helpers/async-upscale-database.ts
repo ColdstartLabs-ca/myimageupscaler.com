@@ -71,6 +71,7 @@ const BASELINE: Array<string | IMigrationSource> = [
   '20250202000000_add_admin_role.sql',
   '20250203000000_fix_admin_policy_recursion.sql',
   '20250221000000_secure_credits.sql',
+  '20251205000100_add_trial_end_to_subscriptions.sql',
   '20251205000200_separate_credit_pools.sql',
   '20251205000300_update_credit_rpcs.sql',
   '20251209000000_get_user_data_rpc.sql',
