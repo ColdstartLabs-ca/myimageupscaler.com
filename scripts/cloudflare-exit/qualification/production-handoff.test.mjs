@@ -6,7 +6,11 @@ import {
   ConflictError,
   createSink,
   destinationAggregates,
+  compareTable,
   firstPendingPage,
+  headObjects,
+  payerTables,
+  r2Heads,
   wranglerD1,
 } from '../production-handoff.mjs';
 
@@ -129,4 +133,80 @@ test('wranglerD1 runs a remote read-only command and returns the rows', async ()
     run: async () => ({ stdout: JSON.stringify([{ success: false }]) }),
   });
   await assert.rejects(failing('SELECT 1'), /wrangler d1 execute failed/);
+});
+
+test('compareTable matches instants, booleans and numeric strings, and counts missing, extra and differing', () => {
+  const spec = payerTables.subscriptions;
+  const row = (id, extra = {}) => ({
+    id,
+    user_id: 'u',
+    status: 'active',
+    price_id: 'p',
+    cancel_at_period_end: false,
+    scheduled_price_id: null,
+    current_period_start: new Date('2026-01-01T00:00:00Z'),
+    current_period_end: new Date('2026-02-01T00:00:00Z'),
+    ...extra,
+  });
+  const d1 = (id, extra = {}) =>
+    row(id, {
+      cancel_at_period_end: 0,
+      current_period_start: '2026-01-01T00:00:00.000Z',
+      current_period_end: '2026-02-01T00:00:00.000Z',
+      ...extra,
+    });
+  assert.deepEqual(
+    compareTable(
+      spec,
+      [row('a'), row('b'), row('c')],
+      [d1('a'), d1('b', { price_id: 'x' }), d1('z')]
+    ),
+    {
+      source: 3,
+      destination: 3,
+      missing: 1,
+      extra: 1,
+      differing: 1,
+      mismatches: 3,
+    }
+  );
+  const sums = payerTables.credit_transactions;
+  assert.equal(
+    compareTable(sums, [{ user_id: 'u', n: '3', s: '40' }], [{ user_id: 'u', n: 3, s: 40 }])
+      .mismatches,
+    0
+  );
+});
+
+test('headObjects counts present, missing and failing objects with at most 8 in flight', async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const keys = Array.from({ length: 40 }, (_, i) => `k${i}`);
+  const report = await headObjects(keys, {
+    urlFor: key => key,
+    fetchImpl: async key => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      inFlight--;
+      if (key === 'k3') return { status: 404 };
+      if (key === 'k4') return { status: 403 };
+      if (key === 'k5') throw new TypeError('fetch failed');
+      return { status: 200 };
+    },
+  });
+  assert.deepEqual(report, { checked: 40, missingObjects: 1, headErrors: 2 });
+  assert(peak <= 8 && peak > 1, 'concurrency ' + peak);
+});
+
+test('r2Heads signs a HEAD for the private bucket saved/ prefix and needs credentials', async () => {
+  assert.throws(() => r2Heads({}), /R2_ACCESS_KEY_ID/);
+  const heads = r2Heads({
+    R2_ACCESS_KEY_ID: 'id',
+    R2_SECRET_ACCESS_KEY: 'secret',
+    CLOUDFLARE_ACCOUNT_ID: 'acct',
+  });
+  assert.equal(
+    heads.urlFor('u1/a b.png'),
+    'https://acct.r2.cloudflarestorage.com/miu-private/saved/u1/a%20b.png'
+  );
 });

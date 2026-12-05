@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import { createServer } from 'node:http';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +18,13 @@ import { createGunzip } from 'node:zlib';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import pg from 'pg';
-import { createSink, reconcile } from '../production-handoff.mjs';
+import {
+  createSink,
+  payerTables,
+  r2Heads,
+  reconcile,
+  verifyPaying,
+} from '../production-handoff.mjs';
 
 const run = promisify(execFile);
 const root = new URL('../../../', import.meta.url).pathname;
@@ -559,6 +566,65 @@ try {
   assert.equal(poolMismatches, 0, 'CreditAuthority pools match PostgreSQL');
   assert(!/@/.test(JSON.stringify(reconciled.json)), 'the report holds no email address');
 
+  // 9. verify-paying: every paying account, PostgreSQL against D1. R2 is a local stand-in server (the HEAD
+  // requests are really signed by aws4fetch, but no real bucket is involved).
+  const verification = await phase('verifyPaying', async () => {
+    let missingSuffix = null;
+    const r2 = createServer((request, response) => {
+      const missing = missingSuffix && request.url.endsWith(missingSuffix);
+      response.statusCode = request.method === 'HEAD' && !missing ? 200 : 404;
+      response.end();
+    });
+    await new Promise(resolve => r2.listen(0, '127.0.0.1', resolve));
+    const heads = r2Heads(
+      { R2_ACCESS_KEY_ID: 'rehearsal', R2_SECRET_ACCESS_KEY: 'rehearsal' },
+      `http://127.0.0.1:${r2.address().port}`
+    );
+    const readD1 = async sql => (await d1.prepare(sql).all()).results;
+    const db = new pg.Client({ connectionString: pgEnv.MIU_REHEARSAL_PG });
+    await db.connect();
+    try {
+      const clean = await verifyPaying({ db, readD1, heads });
+      assert.equal(clean.mismatches, 0, 'verify-paying: ' + JSON.stringify(clean));
+      assert(clean.payingAccounts > 0, 'there are paying accounts');
+      assert.equal(clean.r2.checked, clean.savedImages.r2Objects);
+      assert.equal(clean.r2.missingObjects + clean.r2.headErrors, 0);
+
+      // Negative proofs: the check must see a missing R2 object and tampered D1 rows.
+      const [image] = await readD1(
+        payerTables.saved_images.sql + " AND storage_backend = 'r2' LIMIT 1"
+      );
+      const [payer] = await readD1(payerTables.profiles.sql + ' LIMIT 1');
+      missingSuffix = '/saved/' + image.storage_path.split('/').map(encodeURIComponent).join('/');
+      const lost = await verifyPaying({ db, readD1, heads });
+      assert.equal(lost.r2.missingObjects, 1, 'one missing R2 object is reported');
+      await d1.batch([
+        d1
+          .prepare(
+            'UPDATE credit_balance_projection SET purchased = purchased + 1 WHERE seq = 0 AND user_id = ?'
+          )
+          .bind(payer.id),
+        d1
+          .prepare("UPDATE profiles SET subscription_tier = 'tampered' WHERE id = ?")
+          .bind(payer.id),
+      ]);
+      const tampered = await verifyPaying({ db, readD1 });
+      assert.equal(tampered.balanceMismatches, 1, 'a tampered balance is reported');
+      assert.equal(tampered.tables.profiles.differing, 1, 'a tampered profile is reported');
+      return {
+        clean,
+        negativeProofs: {
+          missingObjects: lost.r2.missingObjects,
+          balanceMismatches: tampered.balanceMismatches,
+          profileMismatches: tampered.tables.profiles.differing,
+        },
+      };
+    } finally {
+      await db.end();
+      r2.close();
+    }
+  });
+
   const report = {
     outcome: 'rehearsal passed',
     consistentPoint: slot.consistentPoint,
@@ -576,6 +642,7 @@ try {
       pendingTransactions: reconciled.json.pendingTransactions,
       mismatches: reconciled.json.mismatches,
     },
+    verifyPaying: verification,
     creditAuthorityPoolMismatches: poolMismatches,
     phaseSeconds: phases,
     totalSeconds: seconds(started),

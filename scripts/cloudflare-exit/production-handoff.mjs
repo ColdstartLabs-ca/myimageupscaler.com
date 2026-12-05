@@ -13,6 +13,8 @@
 //        --consistent-point <lsn> [--until-lsn <fence lsn>]
 //   node production-handoff.mjs reconcile --pg MIU_PG_URL --origin ... --token-file ... [--until-lsn <lsn>]   # destination = wrangler d1 --remote (run with CLOUDFLARE_API_TOKEN unset)
 //   node production-handoff.mjs adopt-jobs --pg MIU_PG_URL --origin ... --token-file ...   # after the final drain
+//   node production-handoff.mjs verify-paying --pg MIU_PG_URL [--skip-r2] [--r2-endpoint <url>]   # every paying account, source vs D1 (wrangler --remote) and R2 HEAD
+//        (R2 HEAD needs R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and CLOUDFLARE_ACCOUNT_ID in the environment; exit 0 clean, 1 mismatch, missing object or error)
 //   node production-handoff.mjs drop-slot --pg MIU_PG_URL --yes                # explicit only
 //
 // PostgreSQL URL: logical replication needs a DIRECT connection (db.<ref>.supabase.co:5432, or the session
@@ -29,6 +31,7 @@ import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { AwsClient } from 'aws4fetch';
 import pg from 'pg';
 import { readInFlightAsyncJobs } from './async-job-adoption.mjs';
 import { decodeAccountTransaction, readAccountSnapshotPage } from './account-snapshot.mjs';
@@ -658,6 +661,166 @@ export async function adoptJobs({ db, sink, slot, until = null }) {
   return { jobsAdopted: jobs.length };
 }
 
+// --- verify-paying ---------------------------------------------------------------------------------
+// Same payer definition as qualification/paying-user-preservation.mjs: subscribers, Stripe customers and
+// users with a positive purchase or subscription grant. The SQL runs unchanged on PostgreSQL and on D1,
+// one query per table, so production needs a handful of wrangler calls (no IN lists).
+const payerIds = `SELECT id FROM profiles WHERE stripe_customer_id IS NOT NULL
+  OR id IN (SELECT user_id FROM subscriptions)
+  OR id IN (SELECT user_id FROM credit_transactions
+            WHERE amount > 0 AND reference_id IS NOT NULL AND type IN ('purchase', 'subscription'))`;
+export const payerTables = {
+  profiles: {
+    key: 'id',
+    fields: ['stripe_customer_id', 'subscription_status', 'subscription_tier'],
+    times: ['created_at'],
+    sql: `SELECT id, stripe_customer_id, subscription_status, subscription_tier, created_at
+          FROM profiles WHERE id IN (${payerIds})`,
+  },
+  subscriptions: {
+    key: 'id',
+    fields: ['user_id', 'status', 'price_id', 'cancel_at_period_end', 'scheduled_price_id'],
+    times: ['current_period_start', 'current_period_end'],
+    sql: `SELECT id, user_id, status, price_id, current_period_start, current_period_end,
+          cancel_at_period_end, scheduled_price_id FROM subscriptions WHERE user_id IN (${payerIds})`,
+  },
+  saved_images: {
+    key: 'id',
+    fields: ['user_id', 'storage_path', 'storage_backend'],
+    sql: `SELECT id, user_id, storage_path, storage_backend FROM saved_images
+          WHERE user_id IN (${payerIds})`,
+  },
+  credit_transactions: {
+    key: 'user_id',
+    fields: ['n', 's'],
+    numbers: ['n', 's'],
+    sql: `SELECT user_id, count(*) AS n, sum(amount) AS s FROM credit_transactions
+          WHERE user_id IN (${payerIds}) GROUP BY user_id`,
+  },
+  balances: {
+    key: 'user_id',
+    fields: ['subscription', 'purchased'],
+    sql: `SELECT id AS user_id, subscription_credits_balance AS subscription,
+          purchased_credits_balance AS purchased FROM profiles WHERE id IN (${payerIds})`,
+    destinationSql: `SELECT user_id, subscription, purchased FROM credit_balance_projection
+          WHERE seq = 0 AND user_id IN (${payerIds})`,
+  },
+};
+
+/** Per-key comparison of two row sets. Timestamps compare as instants, booleans as 0/1. */
+export function compareTable(spec, sourceRows, destinationRows) {
+  const read = row =>
+    JSON.stringify([
+      ...spec.fields.map(field => {
+        const value = row[field];
+        return spec.numbers?.includes(field) || typeof value === 'boolean'
+          ? Number(value)
+          : (value ?? null);
+      }),
+      ...(spec.times ?? []).map(field =>
+        row[field] == null ? null : new Date(row[field]).getTime()
+      ),
+    ]);
+  const destination = new Map(destinationRows.map(row => [String(row[spec.key]), read(row)]));
+  const keys = new Set(sourceRows.map(row => String(row[spec.key])));
+  let missing = 0;
+  let differing = 0;
+  for (const row of sourceRows) {
+    const other = destination.get(String(row[spec.key]));
+    if (other === undefined) missing++;
+    else if (other !== read(row)) differing++;
+  }
+  const extra = destinationRows.filter(row => !keys.has(String(row[spec.key]))).length;
+  return {
+    source: sourceRows.length,
+    destination: destinationRows.length,
+    missing,
+    extra,
+    differing,
+    mismatches: missing + extra + differing,
+  };
+}
+
+/** HEAD every key, `concurrency` at a time. 200 = present, 404 = missing, anything else = an error. */
+export async function headObjects(keys, { fetchImpl, urlFor, concurrency = 8 }) {
+  const report = { checked: 0, missingObjects: 0, headErrors: 0 };
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (next < keys.length) {
+        const key = keys[next++];
+        try {
+          const { status } = await fetchImpl(urlFor(key), { method: 'HEAD' });
+          if (status === 404) report.missingObjects++;
+          else if (status !== 200) report.headErrors++;
+        } catch {
+          report.headErrors++;
+        }
+        report.checked++;
+      }
+    })
+  );
+  return report;
+}
+
+/** R2 HEAD client for the private bucket. Credentials come from the environment only. */
+export function r2Heads(env, endpointOverride) {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID;
+  const { R2_ACCESS_KEY_ID: accessKeyId, R2_SECRET_ACCESS_KEY: secretAccessKey } = env;
+  if (!accessKeyId || !secretAccessKey || !(accountId || endpointOverride))
+    throw new Error(
+      'R2 HEAD needs R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and CLOUDFLARE_ACCOUNT_ID (or --skip-r2)'
+    );
+  const endpoint = endpointOverride ?? `https://${accountId}.r2.cloudflarestorage.com`;
+  const client = new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' });
+  return {
+    fetchImpl: client.fetch.bind(client),
+    // Gallery objects live under `saved/` in the private bucket (server/services/r2-storage.service.ts).
+    urlFor: key =>
+      `${endpoint}/miu-private/${`saved/${key}`.split('/').map(encodeURIComponent).join('/')}`,
+  };
+}
+
+/** Compare every paying account between PostgreSQL and D1. `heads` is null when R2 HEAD is skipped. */
+export async function verifyPaying({ db, readD1, heads = null }) {
+  const source = {};
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  try {
+    for (const [name, spec] of Object.entries(payerTables))
+      source[name] = (await db.query(spec.sql)).rows;
+  } finally {
+    await db.query('COMMIT');
+  }
+  const destination = {};
+  for (const [name, spec] of Object.entries(payerTables))
+    destination[name] = await readD1(spec.destinationSql ?? spec.sql);
+  const tables = Object.fromEntries(
+    Object.entries(payerTables).map(([name, spec]) => [
+      name,
+      compareTable(spec, source[name], destination[name]),
+    ])
+  );
+  const r2Rows = destination.saved_images.filter(row => row.storage_backend === 'r2');
+  const r2 = heads
+    ? await headObjects(
+        r2Rows.map(row => row.storage_path),
+        heads
+      )
+    : 'skipped';
+  const mismatches = Object.values(tables).reduce((total, entry) => total + entry.mismatches, 0);
+  return {
+    payingAccounts: source.profiles.length,
+    tables,
+    balanceMismatches: tables.balances.mismatches,
+    mismatches,
+    savedImages: {
+      r2Objects: r2Rows.length,
+      otherBackends: destination.saved_images.length - r2Rows.length,
+    },
+    r2,
+  };
+}
+
 // --- CLI -------------------------------------------------------------------------------------------
 const slotName = /^[a-z0-9_]{1,63}$/;
 const snapshotId = /^[0-9A-F-]+$/i;
@@ -696,6 +859,8 @@ export async function main(argv, env = process.env) {
       yes: { type: 'boolean' },
       'wrangler-config': { type: 'string' },
       'crash-after': { type: 'string' },
+      'skip-r2': { type: 'boolean' },
+      'r2-endpoint': { type: 'string' },
     },
   });
   const log = message => console.error(message);
@@ -828,6 +993,22 @@ export async function main(argv, env = process.env) {
     }
   }
 
+  if (command === 'verify-paying') {
+    const heads = v['skip-r2'] ? null : r2Heads(env, v['r2-endpoint']);
+    const db = await connect();
+    try {
+      const report = await verifyPaying({
+        db,
+        readD1: wranglerD1({ config: v['wrangler-config'] ?? undefined }),
+        heads,
+      });
+      print(report);
+      return report.mismatches || report.r2.missingObjects || report.r2.headErrors ? 1 : 0;
+    } finally {
+      await db.end().catch(() => {});
+    }
+  }
+
   if (command === 'drop-slot') {
     if (!v.yes) throw new Error('drop-slot needs --yes');
     const db = await connect();
@@ -838,7 +1019,7 @@ export async function main(argv, env = process.env) {
   }
 
   throw new Error(
-    'Usage: production-handoff.mjs slot|snapshot|drain|reconcile|adopt-jobs|drop-slot --pg <ENV>'
+    'Usage: production-handoff.mjs slot|snapshot|drain|reconcile|adopt-jobs|verify-paying|drop-slot --pg <ENV>'
   );
 }
 
