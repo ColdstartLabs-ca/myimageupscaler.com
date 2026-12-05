@@ -19,6 +19,9 @@ const withAuthority = (env, name) => {
 //   auth.snapshot: { rows: [<auth user with identities>, ...] } (1-64 rows, idempotent, no checkpoint)
 //   auth.refresh_tokens.snapshot: { rows: [{ id, token_hash, user_id, session_id }, ...] }
 //     (1-256 rows, idempotent; GET also returns the live token count for the parity check)
+//   async.jobs: { rows: [<job from readInFlightAsyncJobs>, ...] } (1-64 rows, idempotent). Each job's
+//     batch usage and lease go to the CreditAuthority, which must then own the job. Send it after the
+//     final drain, because the authority reads the job's reservation from D1.
 const appliers = {
   'public.account_state': async (env, batch) =>
     (await import('../../scripts/cloudflare-exit/account-snapshot.mjs')).applyAccountBatch(
@@ -53,6 +56,11 @@ const appliers = {
     ).applyIdentityBlockBatch(env.APP_DB, batch),
 };
 const snapshots = {
+  'async.jobs': async (env, rows, name) => {
+    const stub = withAuthority(env, name);
+    const { adoptAsyncJobs } = await import('../../scripts/cloudflare-exit/async-job-adoption.mjs');
+    await adoptAsyncJobs(rows, (method, ...args) => stub[method](...args));
+  },
   'auth.snapshot': async (env, rows) =>
     (await import('../../scripts/cloudflare-exit/auth-snapshot.mjs')).importAuthSnapshotPage(
       env.APP_DB,
@@ -78,7 +86,7 @@ export async function applyImport(
   authorityName = env.CUTOVER_IMPORT_AUTHORITY_NAME ?? env.CREDIT_AUTHORITY_NAME
 ) {
   if (snapshots[source]) {
-    await snapshots[source](env, batch.rows);
+    await snapshots[source](env, batch.rows, authorityName);
     return 'applied';
   }
   return appliers[source](env, batch, authorityName);

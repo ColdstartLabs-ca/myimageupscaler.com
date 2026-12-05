@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build } from 'esbuild';
@@ -36,7 +36,19 @@ async function migrate(db, file) {
   );
 }
 
-async function runtime({ configured = true } = {}) {
+const asyncJobMigrations = [
+  '0004_processing_credit_reservations',
+  '0005_account_reads',
+  '0006_async_reservation_context',
+  '0007_async_prediction_id',
+  '0008_async_observation_state',
+  '0009_async_delivery_completion',
+  '0010_async_recovery_discovery',
+  '0011_async_observation_lease',
+  '0035_async_hard_worker_observation',
+];
+
+async function runtime({ configured = true, asyncJobs = false } = {}) {
   const mf = new Miniflare({
     modules: true,
     script: outputFiles[0].text,
@@ -53,6 +65,7 @@ async function runtime({ configured = true } = {}) {
     '0001_webhook_events',
     '0002_migration_checkpoints',
     '0003_credit_projection',
+    ...(asyncJobs ? asyncJobMigrations : []),
     '0012_native_auth',
     '0032_gallery_auth_activity',
     '0016_account_replication_checkpoint',
@@ -248,6 +261,91 @@ test('auth.refresh_tokens.snapshot imports hashed tokens once and reports the li
       ).json(),
       { position: null, liveTokens: 2 }
     );
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('async.jobs hands an in-flight job to the CreditAuthority, replays safely, and rejects an unknown job', async () => {
+  const { mf, db, send } = await runtime({ asyncJobs: true });
+  try {
+    const authority = (await mf.getDurableObjectNamespace('CREDIT_AUTHORITY')).getByName(
+      'production-test'
+    );
+    const [userId, jobId, debitId, attemptId, deliveryToken] = Array.from(
+      { length: 5 },
+      randomUUID
+    );
+    const now = new Date().toISOString();
+    const expires = new Date(Date.now() + 600_000).toISOString();
+    const leaseExpires = new Date(Date.now() + 120_000).toISOString();
+    const batchStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    const asyncToken = randomUUID();
+    const fingerprint = 'a'.repeat(64);
+    await authority.importBalances(userId, 3, 2);
+    await authority.flush();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO credit_transactions(id,user_id,amount,type,reference_id,created_at)
+           VALUES(?,?,-3,'usage',?,?)`
+        )
+        .bind(debitId, userId, jobId, now),
+      db
+        .prepare(
+          `INSERT INTO processing_credit_reservations (
+             job_id,user_id,usage_transaction_id,amount,consumed_subscription,consumed_purchased,
+             status,created_at,updated_at,execution_mode,request_fingerprint,input_storage_path,
+             resolved_provider,resolved_model,quality_tier,result_context,attempt_id,attempt_started_at,
+             provider_phase,provider_prediction_id,next_observation_at,execution_deadline_at,batch_window_start,
+             async_delivery_token,delivery_token_hash,output_url,output_mime_type,output_expires_at,
+             delivery_deadline_at,delivery_attempted_at
+           ) VALUES (?,?,?,3,2,1,'processing',?,?,'replicate_async_v1',?,?,'replicate','real-esrgan','quick',
+                     '{}',?,?,'succeeded','legacy-prediction',?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          jobId,
+          userId,
+          debitId,
+          now,
+          now,
+          fingerprint,
+          userId + '/legacy.webp',
+          attemptId,
+          now,
+          expires,
+          expires,
+          new Date(batchStart).toISOString(),
+          asyncToken,
+          createHash('sha256').update(asyncToken).digest('hex'),
+          'https://replicate.delivery/fixture.webp',
+          'image/webp',
+          expires,
+          expires,
+          now
+        ),
+    ]);
+    const job = {
+      job_id: jobId,
+      user_id: userId,
+      request_fingerprint: fingerprint,
+      batch_window_start: batchStart,
+      batch_count: 1,
+      observationToken: null,
+      deliveryToken,
+      deliveryExpiresAt: leaseExpires,
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await send('POST', { source: 'async.jobs', batch: { rows: [job] } });
+      assert.deepEqual(await response.json(), { result: 'applied' });
+    }
+    assert.equal((await authority.readAsyncJob(userId, jobId, fingerprint)).outcome, 'found');
+    const missing = await send('POST', {
+      source: 'async.jobs',
+      batch: { rows: [{ ...job, job_id: randomUUID() }] },
+    });
+    assert.equal(missing.status, 409);
+    assert.equal((await send('POST', { source: 'async.jobs', batch: {} })).status, 400);
   } finally {
     await mf.dispose();
   }
