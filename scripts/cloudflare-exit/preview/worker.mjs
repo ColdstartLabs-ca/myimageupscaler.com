@@ -227,6 +227,9 @@ globalThis.fetch = async (input, init) => {
   if (url.hostname === fixtureHost && url.pathname.startsWith(fixturePrefix)) {
     return serveFixture(new Request(input, init), env);
   }
+  // A Stripe test-mode key reaches real Stripe; the fixture answers only the fixture key.
+  if (url.hostname === 'api.stripe.com' && env.STRIPE_SECRET_KEY?.startsWith('sk_test_'))
+    return realFetch(input, init);
   if (url.hostname === 'api.stripe.com') {
     const request = new Request(input, init);
     const deletionCustomer = 'cus_preview_account_delete';
