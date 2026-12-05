@@ -147,6 +147,51 @@ async function refillCronFixture(request, url, env, priceId) {
   });
 }
 
+// Real Replicate on the preview: Replicate cannot reach the fixture R2 host, so each fixture
+// input URL in a prediction is first uploaded to Replicate's file API.
+async function forwardReplicate(request) {
+  if (request.method !== 'POST' || !request.headers.get('content-type')?.includes('json'))
+    return realFetch(request);
+  const auth = request.headers.get('authorization');
+  const upload = async value => {
+    if (typeof value !== 'string' || !value.startsWith('https://' + fixtureR2 + '/')) return value;
+    const path = new URL(value).pathname;
+    if (!path.startsWith('/miu-private/inputs/')) throw new Error('Unexpected preview input');
+    const image = await scope
+      .getStore()
+      .PREVIEW_R2.get('inputs/' + path.slice('/miu-private/inputs/'.length));
+    if (!image) throw new Error('Preview input is unavailable');
+    const form = new FormData();
+    const type = image.httpMetadata?.contentType ?? 'application/octet-stream';
+    form.append('content', new Blob([await image.arrayBuffer()], { type }), 'input');
+    const file = await realFetch('https://api.replicate.com/v1/files', {
+      method: 'POST',
+      headers: { authorization: auth },
+      body: form,
+    });
+    if (!file.ok) throw new Error('Replicate file upload failed: ' + file.status);
+    return (await file.json()).urls.get;
+  };
+  const walk = async value =>
+    Array.isArray(value)
+      ? Promise.all(value.map(walk))
+      : value && typeof value === 'object'
+        ? Object.fromEntries(
+            await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await walk(v)]))
+          )
+        : upload(value);
+  const body = await request.json();
+  try {
+    if (body.input) body.input = await walk(body.input);
+  } catch (error) {
+    console.error('Preview Replicate input upload failed', error.message);
+    throw error;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete('content-length');
+  return realFetch(request.url, { method: 'POST', headers, body: JSON.stringify(body) });
+}
+
 function replicateFixture(request, url) {
   if (request.headers.get('authorization') !== 'Bearer preview-fixture-replicate-token') {
     return new Response(null, { status: 401 });
@@ -761,7 +806,12 @@ globalThis.fetch = async (input, init) => {
     }
     return Response.json({ data: { xValues: [end], series: [[total]] } });
   }
-  if (url.hostname === 'api.replicate.com') return replicateFixture(new Request(input, init), url);
+  if (url.hostname === 'api.replicate.com') {
+    const request = new Request(input, init);
+    if (request.headers.get('authorization') === 'Bearer preview-fixture-replicate-token')
+      return replicateFixture(request, url);
+    return forwardReplicate(request);
+  }
   if (url.hostname === 'api.brevo.com') {
     const request = new Request(input, init);
     if (

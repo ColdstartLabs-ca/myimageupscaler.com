@@ -71,7 +71,6 @@
   "vars": {
     "WRITE_AUTHORITY": "cloudflare",
     "CREDIT_AUTHORITY_NAME": "preview-billing",
-    "REPLICATE_API_TOKEN": "preview-fixture-replicate-token",
     "CLOUDFLARE_EMAIL_API_TOKEN": "preview-fixture-email-token",
     "BREVO_API_KEY": "preview-fixture-brevo-key",
     "PROVIDER_ALERT_EMAIL": "preview-alerts@example.test",

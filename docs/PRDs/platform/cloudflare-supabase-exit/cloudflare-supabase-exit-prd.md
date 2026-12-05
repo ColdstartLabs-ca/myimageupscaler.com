@@ -440,6 +440,8 @@ The release runbook provides one authenticated, idempotent operator command (`cu
 
 Real Google on the preview (2026-12-04): João added a second secret to the existing Web client. It is stored in Secret Manager as `miu-native-google-client-secret` (project `myimageupscaler-auth`) and set on the preview Worker only. The Supabase secret and callback stay enabled. Google accepts the preview's real client ID and callback (authorize page 200, no `invalid_client`). Facebook and Microsoft are not in use (João), so they need no real client. AC-7 remains open for the official Worker secrets at cutover.
 
+Real upscales on the preview (2026-12-05, João): the preview Worker now holds the production `REPLICATE_API_TOKEN` as a secret. The fixture Replicate stays active only for requests that carry the fixture token, so the fixture-token smokes no longer run against the app as configured. Because Replicate cannot reach the fixture R2 host, the preview uploads each stored input to Replicate's file API before forwarding the prediction. Proof (preview `5c17fcb7`): a synthetic user uploaded a distinctive PNG through the dashboard, the output matched the input at 2x, and 1 credit was debited.
+
 Accepted limit (2026-12-04): `CreditAuthority.importLegacyProviderState` (from `39d5eaf6`) passes its Miniflare test, but no cutover step calls it, so provider circuit state is not imported. A circuit opens for 300 s after 5 failures or one billing failure, so a circuit open at cutover starts closed and reopens after 1 to 5 failed (refunded) upscales. Add a cutover call only if that cost matters.
 
 ## Gemini gate round 1 (2026-12-04)
