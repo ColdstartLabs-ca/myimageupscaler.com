@@ -123,7 +123,7 @@ describe('first invoice before checkout on Cloudflare', () => {
     vi.mocked(resolvePlanOrPack).mockReturnValue({ type: 'plan', ...plans[1] } as never);
     vi.mocked(readD1InvoiceAccount).mockResolvedValue({
       id: 'user_1',
-      subscription_tier: 'starter',
+      subscription_tier: null,
       subscription_user_id: 'user_1',
       existing_grant: 0,
     } as never);
@@ -157,6 +157,8 @@ describe('first invoice before checkout on Cloudflare', () => {
     } as unknown as Stripe.Invoice);
 
     expect(readD1InvoiceAccount).toHaveBeenCalledWith(expect.anything(), 'cus_1', 'sub_1', 'in_3');
+    // The plan comes from line.pricing.price_details.price, not from the profile tier.
+    expect(resolvePlanOrPack).toHaveBeenCalledWith('price_starter');
     expect(applyD1SubscriptionInvoice).toHaveBeenCalledWith(
       'user_1',
       'in_3',
