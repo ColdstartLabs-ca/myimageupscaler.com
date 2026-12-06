@@ -12,7 +12,7 @@
  * signups ~40%. Changing a pinned term needs a deliberate, single-page decision with a
  * seo-changes-backlog entry and a 7-day readback — not a drive-by cleanup.
  * The flagship blog post (/blog/best-free-ai-image-upscaler-2026-tested-compared, 1,690 clicks,
- * #2 organic converter) lives in Supabase and is guarded by the Three Kings ledger instead.
+ * #2 organic converter) lives in D1 and is guarded by the Three Kings ledger instead.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

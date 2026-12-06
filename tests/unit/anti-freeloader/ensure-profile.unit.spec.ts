@@ -1,16 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-
-const { mockEq, mockUpdate, mockFrom } = vi.hoisted(() => {
-  const mockEq = vi.fn().mockResolvedValue({ error: null });
-  const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq });
-  const mockFrom = vi.fn().mockReturnValue({ update: mockUpdate });
-  return { mockEq, mockUpdate, mockFrom };
-});
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mockFrom },
-}));
 
 vi.mock('@shared/config/env', () => ({
   serverEnv: { ENV: 'test' },
@@ -40,49 +29,34 @@ function makeProfile(overrides: Partial<IAntiFreeloaderProfile> = {}): IAntiFree
   };
 }
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  mockEq.mockResolvedValue({ error: null });
-  mockUpdate.mockReturnValue({ eq: mockEq });
-  mockFrom.mockReturnValue({ update: mockUpdate });
-});
-
 describe('ensureAntiFreeloaderProfile', () => {
-  it('persists only region metadata and never a raw IP or credit balance', async () => {
-    await ensureAntiFreeloaderProfile(makeReq('US', '203.0.113.42'), 'uid-1', makeProfile());
+  it('derives region metadata from the request without a raw IP or credit balance', async () => {
+    const result = await ensureAntiFreeloaderProfile(
+      makeReq('US', '203.0.113.42'),
+      'uid-1',
+      makeProfile()
+    );
 
-    expect(mockUpdate).toHaveBeenCalledWith({ region_tier: 'standard', signup_country: 'US' });
-    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('signup_ip');
-    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('subscription_credits_balance');
+    expect(result).toMatchObject({ region_tier: 'standard', signup_country: 'US' });
+    expect(JSON.stringify(result)).not.toContain('203.0.113.42');
+    expect(result).not.toHaveProperty('signup_ip');
   });
 
-  it('derives region metadata without writes on a processing path', async () => {
+  it('derives a restricted tier for a restricted country', async () => {
     const result = await ensureAntiFreeloaderProfile(
       makeReq('BR', '203.0.113.42'),
       'uid-2',
-      makeProfile(),
-      { persist: false }
+      makeProfile()
     );
 
     expect(result).toMatchObject({ region_tier: 'restricted', signup_country: 'BR' });
-    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('does not rewrite an already classified profile', async () => {
-    await ensureAntiFreeloaderProfile(
-      makeReq('US'),
-      'uid-3',
-      makeProfile({ region_tier: 'standard', signup_country: 'US' })
-    );
-
-    expect(mockUpdate).not.toHaveBeenCalled();
-  });
-
-  it('throws when profile metadata cannot be persisted', async () => {
-    mockEq.mockResolvedValue({ error: { message: 'db error' } });
-
-    await expect(
-      ensureAntiFreeloaderProfile(makeReq('US'), 'uid-4', makeProfile())
-    ).rejects.toThrow('Failed to update anti-freeloader profile');
+  it('keeps an already classified profile unchanged', async () => {
+    const profile = makeProfile({ region_tier: 'standard', signup_country: 'US' });
+    expect(await ensureAntiFreeloaderProfile(makeReq('BR'), 'uid-3', profile)).toMatchObject({
+      region_tier: 'standard',
+      signup_country: 'US',
+    });
   });
 });

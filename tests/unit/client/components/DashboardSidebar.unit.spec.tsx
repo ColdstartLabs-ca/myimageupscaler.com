@@ -80,14 +80,10 @@ vi.mock('@shared/config/env', () => ({
   clientEnv: {
     APP_NAME: 'MyImageUpscaler',
     CACHE_USER_KEY_PREFIX: 'test',
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
   },
   loadEnv: () => ({
     APP_NAME: 'MyImageUpscaler',
     CACHE_USER_KEY_PREFIX: 'test',
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
   }),
   serverEnv: {},
 }));

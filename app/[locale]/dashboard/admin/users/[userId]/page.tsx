@@ -304,7 +304,8 @@ function CreditAdjustmentModal({
           method: 'POST',
           body: JSON.stringify({
             userId,
-            amount: parseInt(amount),
+            newBalance: currentBalance + parseInt(amount),
+            expectedBalance: currentBalance,
             reason,
           }),
         }

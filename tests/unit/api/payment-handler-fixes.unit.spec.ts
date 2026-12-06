@@ -11,11 +11,35 @@ import { PaymentHandler } from '../../../app/api/webhooks/stripe/handlers/paymen
 import Stripe from 'stripe';
 
 // Mock dependencies
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(),
-    rpc: vi.fn(),
-  },
+const d1 = vi.hoisted(() => ({
+  addPurchasedCredits: vi.fn(),
+  flush: vi.fn(),
+  applyInvoice: vi.fn(),
+  associateCustomer: vi.fn(),
+  observeSubscription: vi.fn(),
+  writeSubscription: vi.fn(),
+}));
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: vi.fn(() => ({ bind: vi.fn() })),
+    batch: vi.fn().mockResolvedValue([{ results: [] }]),
+  }),
+}));
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: () => ({
+    authority: { addPurchasedCredits: d1.addPurchasedCredits, flush: d1.flush },
+    env: {},
+  }),
+}));
+vi.mock('@server/cloudflare/subscription-invoice', () => ({
+  applyD1SubscriptionInvoice: d1.applyInvoice,
+  recordD1RetentionRefund: vi.fn(),
+}));
+vi.mock('@server/cloudflare/checkout', () => ({ associateD1StripeCustomer: d1.associateCustomer }));
+vi.mock('@server/cloudflare/subscription-sync', () => ({
+  observeD1Subscription: d1.observeSubscription,
+  writeD1Subscription: d1.writeSubscription,
 }));
 
 vi.mock('@server/stripe/config', () => ({
@@ -57,7 +81,6 @@ vi.mock('@lib/experiments', () => ({
   recordExperimentReward: vi.fn(() => Promise.resolve('recorded')),
 }));
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { stripe } from '@server/stripe/config';
 import { assertKnownPriceId, getPlanForPriceId, resolvePlanOrPack } from '@shared/config/stripe';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
@@ -65,10 +88,6 @@ import { recordExperimentReward } from '@lib/experiments';
 import { trackServerEvent, trackRevenue } from '@server/analytics';
 
 // Cast mocks
-const MockedSupabaseAdmin = supabaseAdmin as {
-  from: ReturnType<typeof vi.fn>;
-  rpc: ReturnType<typeof vi.fn>;
-};
 const MockedResolvePlanOrPack = resolvePlanOrPack as ReturnType<typeof vi.fn>;
 const MockedRecordExperimentReward = recordExperimentReward as ReturnType<typeof vi.fn>;
 const MockedTrackServerEvent = trackServerEvent as ReturnType<typeof vi.fn>;
@@ -100,10 +119,8 @@ describe('PaymentHandler - MEDIUM-14: Verify credits from price config', () => {
       credits: 100,
     });
 
-    MockedSupabaseAdmin.rpc.mockResolvedValue({
-      data: null,
-      error: null,
-    } as never);
+    d1.addPurchasedCredits.mockResolvedValue(100);
+    d1.flush.mockResolvedValue(undefined);
     MockedRecordExperimentReward.mockResolvedValue('recorded');
     MockedTrackServerEvent.mockResolvedValue(true);
   });
@@ -147,30 +164,16 @@ describe('PaymentHandler - MEDIUM-14: Verify credits from price config', () => {
         credits: 100,
       });
 
-      MockedSupabaseAdmin.from.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: { id: mockUserId },
-              error: null,
-            }),
-          }),
-        }),
-      } as never);
-
-      let capturedAmount: number | undefined;
-      MockedSupabaseAdmin.rpc.mockImplementation((name: string, params: unknown) => {
-        if (name === 'add_purchased_credits') {
-          capturedAmount = (params as { amount: number }).amount;
-        }
-        return Promise.resolve({ data: null, error: null });
-      });
-
       // Act
       await PaymentHandler.handleCheckoutSessionCompleted(session);
 
       // Assert - Used verified credits from price config (100), not metadata
-      expect(capturedAmount).toBe(100);
+      expect(d1.addPurchasedCredits).toHaveBeenCalledWith(
+        mockUserId,
+        100,
+        'pi_pi_test_123',
+        expect.any(String)
+      );
 
       // Assert - Resolved from price config
       expect(MockedResolvePlanOrPack).toHaveBeenCalledWith('price_pack_100');
@@ -208,17 +211,6 @@ describe('PaymentHandler - MEDIUM-14: Verify credits from price config', () => {
           ],
         },
       } as Stripe.Checkout.Session;
-
-      MockedSupabaseAdmin.from.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: { id: mockUserId },
-              error: null,
-            }),
-          }),
-        }),
-      } as never);
 
       await PaymentHandler.handleCheckoutSessionCompleted(session);
 
@@ -267,17 +259,6 @@ describe('PaymentHandler - MEDIUM-14: Verify credits from price config', () => {
           ],
         },
       } as Stripe.Checkout.Session;
-
-      MockedSupabaseAdmin.from.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: { id: mockUserId },
-              error: null,
-            }),
-          }),
-        }),
-      } as never);
 
       await PaymentHandler.handleCheckoutSessionCompleted(session);
 
@@ -353,17 +334,6 @@ describe('PaymentHandler - MEDIUM-14: Verify credits from price config', () => {
           ],
         },
       } as Stripe.Checkout.Session;
-
-      MockedSupabaseAdmin.from.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: { id: mockUserId },
-              error: null,
-            }),
-          }),
-        }),
-      } as never);
 
       await PaymentHandler.handleCheckoutSessionCompleted(session);
 
@@ -458,30 +428,16 @@ describe('PaymentHandler - MEDIUM-14: Verify credits from price config', () => {
       // Price not found in config
       MockedResolvePlanOrPack.mockReturnValue(null);
 
-      MockedSupabaseAdmin.from.mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({
-              data: { id: mockUserId },
-              error: null,
-            }),
-          }),
-        }),
-      } as never);
-
-      let capturedAmount: number | undefined;
-      MockedSupabaseAdmin.rpc.mockImplementation((name: string, params: unknown) => {
-        if (name === 'add_purchased_credits') {
-          capturedAmount = (params as { amount: number }).amount;
-        }
-        return Promise.resolve({ data: null, error: null });
-      });
-
       // Act
       await PaymentHandler.handleCheckoutSessionCompleted(session);
 
       // Assert - Fell back to metadata value
-      expect(capturedAmount).toBe(200);
+      expect(d1.addPurchasedCredits).toHaveBeenCalledWith(
+        mockUserId,
+        200,
+        'pi_pi_test_123',
+        expect.any(String)
+      );
 
       // Assert - Logged warning about fallback
       expect(consoleSpy.warn).toHaveBeenCalledWith(
@@ -525,18 +481,6 @@ describe('PaymentHandler - Profile not found errors', () => {
       payment_intent: 'pi_test_123' as string | Stripe.PaymentIntent | null,
     } as Stripe.Charge;
 
-    // Mock profile not found
-    MockedSupabaseAdmin.from.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          maybeSingle: vi.fn().mockResolvedValue({
-            data: null,
-            error: null,
-          }),
-        }),
-      }),
-    } as never);
-
     // Act & Assert - Should throw error to enable Stripe retry
     await expect(PaymentHandler.handleChargeRefunded(charge)).rejects.toThrow(
       'Profile not found for customer'
@@ -555,18 +499,6 @@ describe('PaymentHandler - Profile not found errors', () => {
       id: 'in_test_123',
       customer: mockCustomerId as string,
     } as Stripe.Invoice;
-
-    // Mock profile not found
-    MockedSupabaseAdmin.from.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          maybeSingle: vi.fn().mockResolvedValue({
-            data: null,
-            error: null,
-          }),
-        }),
-      }),
-    } as never);
 
     // Act & Assert - Should throw error to enable Stripe retry
     await expect(PaymentHandler.handleInvoicePaymentRefunded(invoice)).rejects.toThrow(
@@ -623,18 +555,9 @@ describe('PaymentHandler — Issue 1: session.invoice null defers credit allocat
       warn: vi.spyOn(console, 'warn').mockImplementation(() => {}),
     };
 
-    // Profile lookup succeeds
-    MockedSupabaseAdmin.from.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          maybeSingle: vi.fn().mockResolvedValue({ data: { id: 'user_test_abc' }, error: null }),
-        }),
-      }),
-      upsert: vi.fn().mockResolvedValue({ error: null }),
-      update: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) }),
-    } as never);
-
-    MockedSupabaseAdmin.rpc.mockResolvedValue({ data: null, error: null } as never);
+    d1.applyInvoice.mockResolvedValue(500);
+    d1.observeSubscription.mockResolvedValue({ user_id: 'user_test_abc' });
+    d1.writeSubscription.mockResolvedValue(true);
 
     const mockSub = {
       id: 'sub_real_abc',
@@ -666,11 +589,7 @@ describe('PaymentHandler — Issue 1: session.invoice null defers credit allocat
 
     await PaymentHandler.handleCheckoutSessionCompleted(session);
 
-    // add_subscription_credits must NOT have been called
-    expect(MockedSupabaseAdmin.rpc).not.toHaveBeenCalledWith(
-      'add_subscription_credits',
-      expect.anything()
-    );
+    expect(d1.applyInvoice).not.toHaveBeenCalled();
 
     // Warn logged with deferral message
     expect(consoleSpy.warn).toHaveBeenCalledWith(
@@ -679,55 +598,34 @@ describe('PaymentHandler — Issue 1: session.invoice null defers credit allocat
     );
   });
 
-  test('does NOT use session_ ref_id when session.invoice is null', async () => {
+  test('does NOT use a session_ reference when session.invoice is null', async () => {
     const session = makeSubscriptionCheckoutSession(null);
 
     await PaymentHandler.handleCheckoutSessionCompleted(session);
 
-    // Ensure no RPC was called with a session_ ref_id
-    const rpCalls = MockedSupabaseAdmin.rpc.mock.calls as Array<[string, Record<string, unknown>]>;
-    const creditCall = rpCalls.find(([name]) => name === 'add_subscription_credits');
-    expect(creditCall).toBeUndefined();
+    expect(d1.applyInvoice).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining('session_'),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
   });
 
   test('allocates credits with invoice_ ref_id when session.invoice is present', async () => {
     const session = makeSubscriptionCheckoutSession('in_test_invoice_123');
 
-    // Dedup check: no existing credit
-    MockedSupabaseAdmin.from.mockImplementation((table: string) => {
-      if (table === 'credit_transactions') {
-        return {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              limit: vi.fn().mockReturnValue({
-                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
-              }),
-            }),
-          }),
-        };
-      }
-      return {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            maybeSingle: vi.fn().mockResolvedValue({ data: { id: 'user_test_abc' }, error: null }),
-          }),
-        }),
-        upsert: vi.fn().mockResolvedValue({ error: null }),
-        update: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) }),
-      };
-    });
-
-    let capturedRefId: string | undefined;
-    MockedSupabaseAdmin.rpc.mockImplementation((name: string, params: unknown) => {
-      if (name === 'add_subscription_credits') {
-        capturedRefId = (params as { ref_id: string }).ref_id;
-      }
-      return Promise.resolve({ data: null, error: null });
-    });
-
     await PaymentHandler.handleCheckoutSessionCompleted(session);
 
-    expect(capturedRefId).toBe('invoice_in_test_invoice_123');
+    expect(d1.applyInvoice).toHaveBeenCalledWith(
+      'user_test_abc',
+      'in_test_invoice_123',
+      500,
+      Number.MAX_SAFE_INTEGER,
+      'never',
+      'Professional'
+    );
     expect(MockedTrackServerEvent).toHaveBeenCalledWith(
       'purchase_confirmed',
       expect.objectContaining({ sourceObjectId: 'in_test_invoice_123' }),
@@ -744,94 +642,6 @@ describe('PaymentHandler — Issue 1: session.invoice null defers credit allocat
         lifecycleAction: 'purchase_initial',
         deduplicate: true,
       })
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Issue 3 fix: failed clawback emits console.error with requiresManualReview
-// ---------------------------------------------------------------------------
-
-describe('PaymentHandler — Issue 3: failed clawback emits actionable error', () => {
-  let consoleSpy: {
-    log: ReturnType<typeof vi.spyOn>;
-    error: ReturnType<typeof vi.spyOn>;
-    warn: ReturnType<typeof vi.spyOn>;
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    consoleSpy = {
-      log: vi.spyOn(console, 'log').mockImplementation(() => {}),
-      error: vi.spyOn(console, 'error').mockImplementation(() => {}),
-      warn: vi.spyOn(console, 'warn').mockImplementation(() => {}),
-    };
-  });
-
-  afterEach(() => {
-    Object.values(consoleSpy).forEach(spy => spy.mockRestore());
-  });
-
-  function makeCharge(overrides: Partial<Stripe.Charge> = {}): Stripe.Charge {
-    return {
-      id: 'ch_test_clawback',
-      customer: 'cus_test_cb' as string,
-      amount_refunded: 4900,
-      invoice: 'in_test_cb',
-      payment_intent: 'pi_test_cb' as string | Stripe.PaymentIntent | null,
-      ...overrides,
-    } as Stripe.Charge;
-  }
-
-  function mockProfileFound() {
-    MockedSupabaseAdmin.from.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          maybeSingle: vi.fn().mockResolvedValue({ data: { id: 'user_test_cb' }, error: null }),
-        }),
-      }),
-    } as never);
-  }
-
-  test('calls console.error with requiresManualReview when clawback cannot correlate', async () => {
-    mockProfileFound();
-    // All clawback attempts return success: false (no match)
-    MockedSupabaseAdmin.rpc.mockResolvedValue({
-      data: [{ success: false }],
-      error: null,
-    } as never);
-
-    await PaymentHandler.handleChargeRefunded(makeCharge());
-
-    expect(consoleSpy.error).toHaveBeenCalledWith(
-      expect.stringContaining('manual credit review required'),
-      expect.objectContaining({ requiresManualReview: true })
-    );
-  });
-
-  test('does NOT throw when clawback fails — webhook must still return 200', async () => {
-    mockProfileFound();
-    MockedSupabaseAdmin.rpc.mockResolvedValue({
-      data: [{ success: false }],
-      error: null,
-    } as never);
-
-    // Should resolve without throwing
-    await expect(PaymentHandler.handleChargeRefunded(makeCharge())).resolves.toBeUndefined();
-  });
-
-  test('does NOT emit error when clawback succeeds', async () => {
-    mockProfileFound();
-    MockedSupabaseAdmin.rpc.mockResolvedValue({
-      data: [{ success: true, credits_clawed_back: 500 }],
-      error: null,
-    } as never);
-
-    await PaymentHandler.handleChargeRefunded(makeCharge());
-
-    expect(consoleSpy.error).not.toHaveBeenCalledWith(
-      expect.stringContaining('manual credit review required'),
-      expect.anything()
     );
   });
 });

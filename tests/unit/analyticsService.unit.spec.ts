@@ -14,6 +14,9 @@ vi.mock('@shared/config/env', async importOriginal => {
   };
 });
 
+const configuredApplicationDatabase = vi.hoisted(() => vi.fn());
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
+
 const fetchMock = vi.fn();
 
 function ga4RequestBody() {
@@ -86,6 +89,45 @@ describe('Analytics Service', () => {
   });
 
   describe('trackServerEvent', () => {
+    test('deduplicates using D1 and releases the exact claim after a failed delivery', async () => {
+      const { trackServerEvent } = await import('../../server/analytics/analyticsService');
+      const bind = vi.fn((...values: unknown[]) => values);
+      const prepare = vi.fn(() => ({ bind }));
+      const batch = vi
+        .fn()
+        .mockResolvedValueOnce([{ results: [] }])
+        .mockResolvedValueOnce([
+          { results: [{ event_key: 'purchase_confirmed:pi_test:purchased' }] },
+        ])
+        .mockResolvedValueOnce([{ results: [] }]);
+      configuredApplicationDatabase.mockReturnValue({ prepare, batch });
+      const send = () =>
+        trackServerEvent(
+          'purchase_confirmed',
+          { source: 'test' },
+          {
+            apiKey: 'amplitude-production-key',
+            userId: 'user-123',
+            sourceObjectId: 'pi_test',
+            lifecycleAction: 'purchased',
+            deduplicate: true,
+          }
+        );
+      try {
+        expect(await send()).toBe(true);
+        expect(fetchMock).not.toHaveBeenCalled();
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        expect(await send()).toBe(false);
+        expect(prepare).toHaveBeenLastCalledWith(
+          'DELETE FROM billing_analytics_events WHERE event_key = ?'
+        );
+        expect(bind).toHaveBeenLastCalledWith('purchase_confirmed:pi_test:purchased');
+        expect(batch).toHaveBeenCalledTimes(3);
+      } finally {
+        configuredApplicationDatabase.mockReset();
+      }
+    });
+
     test('should return false when API key is empty', async () => {
       // Import dynamically to avoid module caching issues
       const { trackServerEvent } = await import('../../server/analytics/analyticsService');

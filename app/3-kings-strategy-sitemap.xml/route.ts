@@ -8,8 +8,9 @@
  * content first.
  */
 
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { readThreeKingsSitemap } from '@server/cloudflare/three-kings-sitemap';
 import { NextResponse } from 'next/server';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 
 const CACHE_HEADERS = {
   'Content-Type': 'application/xml',
@@ -37,31 +38,8 @@ function emptyXml(): string {
 
 export async function GET(): Promise<NextResponse> {
   try {
-    // 1. Find the latest completed refresh batch id from sync_runs
-    const { data: syncRun } = await supabaseAdmin
-      .from('sync_runs')
-      .select('id, metadata')
-      .eq('job_type', 'three_kings_sitemap_refresh')
-      .eq('status', 'completed')
-      .order('completed_at', { ascending: false })
-      .limit(1)
-      .single();
-
-    if (!syncRun || !syncRun.metadata?.refreshRunId) {
-      // No completed refresh yet — return empty valid sitemap
-      return new NextResponse(emptyXml(), { headers: CACHE_HEADERS });
-    }
-
-    const refreshRunId = syncRun.metadata.refreshRunId as string;
-
-    // 2. Fetch entries for this batch
-    const { data: entries } = await supabaseAdmin
-      .from('three_kings_sitemap_entries')
-      .select('url, opportunity_score, last_refreshed_at')
-      .eq('refresh_run_id', refreshRunId)
-      .order('opportunity_score', { ascending: false });
-
-    if (!entries || entries.length === 0) {
+    const entries = await readThreeKingsSitemap(configuredApplicationDatabase());
+    if (entries.length === 0) {
       return new NextResponse(emptyXml(), { headers: CACHE_HEADERS });
     }
 

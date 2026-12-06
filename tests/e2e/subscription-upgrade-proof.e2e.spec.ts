@@ -1,7 +1,7 @@
 import { test, expect } from '../test-fixtures';
 import { BillingPage } from '../pages/BillingPage';
 import { BasePage } from '../pages/BasePage';
-import { setupAuthenticatedStateWithSupabase, type ITestUserData } from '../helpers/auth-helpers';
+import { setupAuthenticatedStateWithMocks, type ITestUserData } from '../helpers/auth-helpers';
 
 /**
  * Subscription Upgrade Proof E2E Tests
@@ -21,7 +21,10 @@ import { setupAuthenticatedStateWithSupabase, type ITestUserData } from '../help
 /**
  * Assertion helper: Verify the visible plan name on the page
  */
-async function assertVisiblePlan(page: import('@playwright/test').Page, expectedPlan: string): Promise<void> {
+async function assertVisiblePlan(
+  page: import('@playwright/test').Page,
+  expectedPlan: string
+): Promise<void> {
   // The billing page shows plan name in the subscription section
   // Use multiple fallback strategies for reliability
   const planPattern = new RegExp(`^${expectedPlan}( Plan)?$`);
@@ -76,7 +79,8 @@ async function assertVisibleCredits(
     .or(page.getByText(new RegExp(creditsText)))
     .or(page.getByText(`${creditsText} credits`));
 
-  await expect(creditsLocator.first()).toBeVisible({ timeout: 10000 });
+  // The layout renders hidden responsive copies of the credits display; assert a visible one.
+  await expect(creditsLocator.filter({ visible: true }).first()).toBeVisible({ timeout: 10000 });
 }
 
 /**
@@ -94,7 +98,9 @@ async function assertVisibleStatus(
   const choosePlanHeading = page.locator('h3').filter({ hasText: 'Choose Plan' });
 
   // Use a more reliable wait that checks for either condition
-  await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', { timeout: 5000 });
+  await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', {
+    timeout: 5000,
+  });
 }
 
 /**
@@ -149,7 +155,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
   test.describe('Billing Page After Upgrade', () => {
     test('Billing page reflects new tier after upgrade from Hobby to Pro', async ({ page }) => {
       // Start with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -159,7 +165,9 @@ test.describe('Subscription Upgrade Proof Tests', () => {
 
       // Wait for either "Current Plan" (h2) or "Choose Plan" (h3) heading
       // Using waitForSelector with CSS comma selector is more reliable than .or().first()
-      await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', { timeout: 10000 });
+      await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', {
+        timeout: 10000,
+      });
 
       // Assert: Initial state shows Hobby
       await assertVisiblePlan(page, 'Hobby');
@@ -188,7 +196,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
           price_id: 'price_business_monthly',
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, businessUser);
+      await setupAuthenticatedStateWithMocks(page, businessUser);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -197,7 +205,9 @@ test.describe('Subscription Upgrade Proof Tests', () => {
       await billingPage.gotoSubscriptionTab();
 
       // Wait for either "Current Plan" (h2) or "Choose Plan" (h3) heading
-      await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', { timeout: 10000 });
+      await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', {
+        timeout: 10000,
+      });
 
       // Assert: Business plan is shown
       await assertVisiblePlan(page, 'Business');
@@ -223,7 +233,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
           price_id: 'price_pro_monthly',
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, userWithCredits);
+      await setupAuthenticatedStateWithMocks(page, userWithCredits);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -243,7 +253,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
   test.describe('Dashboard After Upgrade', () => {
     test('Dashboard shows updated tier without stale cache after upgrade', async ({ page }) => {
       // Set up with Pro subscription directly (simulating post-upgrade state)
-      await setupAuthenticatedStateWithSupabase(page, createProSubscriber());
+      await setupAuthenticatedStateWithMocks(page, createProSubscriber());
 
       // Navigate to dashboard
       const dashboardPage = new BasePage(page);
@@ -259,7 +269,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
 
     test('Dashboard header reflects subscription status immediately', async ({ page }) => {
       // Set up with Pro subscription
-      await setupAuthenticatedStateWithSupabase(page, createProSubscriber());
+      await setupAuthenticatedStateWithMocks(page, createProSubscriber());
 
       // Navigate to dashboard
       const dashboardPage = new BasePage(page);
@@ -277,7 +287,7 @@ test.describe('Subscription Upgrade Proof Tests', () => {
   test.describe('Upgrade Flow Edge Cases', () => {
     test('Billing page handles concurrent upgrade requests gracefully', async ({ page }) => {
       // Set up with Hobby subscription
-      await setupAuthenticatedStateWithSupabase(page, createHobbySubscriber());
+      await setupAuthenticatedStateWithMocks(page, createHobbySubscriber());
 
       // Initialize billing page
       billingPage = new BillingPage(page);
@@ -311,14 +321,16 @@ test.describe('Subscription Upgrade Proof Tests', () => {
           scheduled_change_date: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
         },
       } as unknown as Partial<ITestUserData>;
-      await setupAuthenticatedStateWithSupabase(page, userWithScheduledDowngrade);
+      await setupAuthenticatedStateWithMocks(page, userWithScheduledDowngrade);
 
       // Initialize billing page
       billingPage = new BillingPage(page);
       await billingPage.gotoSubscriptionTab();
 
       // Wait for either "Current Plan" (h2) or "Choose Plan" (h3) heading
-      await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', { timeout: 10000 });
+      await page.waitForSelector('h2:has-text("Current Plan"), h3:has-text("Choose Plan")', {
+        timeout: 10000,
+      });
 
       // Assert: Current plan is still Professional
       await assertVisiblePlan(page, 'Professional');

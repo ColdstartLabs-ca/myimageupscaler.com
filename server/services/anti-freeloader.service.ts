@@ -1,5 +1,4 @@
 import { getRegionTier } from '@/lib/anti-freeloader/region-classifier';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 import { NextRequest } from 'next/server';
 
@@ -11,15 +10,6 @@ export interface IAntiFreeloaderProfile {
   is_flagged_freeloader?: boolean | null;
   region_tier?: string | null;
   signup_country?: string | null;
-}
-
-export interface IEnsureAntiFreeloaderProfileOptions {
-  /**
-   * When false, derive anti-freeloader fields in-memory without writing to the DB.
-   * Use this on hot request paths like uploads so quota enforcement doesn't depend
-   * on profile bookkeeping succeeding in the same request.
-   */
-  persist?: boolean;
 }
 
 export function getRequestCountry(req: NextRequest): string | null {
@@ -43,17 +33,18 @@ export function getRequestIp(req: NextRequest): string | null {
   );
 }
 
+/**
+ * Derives anti-freeloader fields in-memory. Callers persist them (account setup writes to D1).
+ */
 export async function ensureAntiFreeloaderProfile(
   req: NextRequest,
   userId: string,
-  profile: IAntiFreeloaderProfile | null,
-  options: IEnsureAntiFreeloaderProfileOptions = {}
+  profile: IAntiFreeloaderProfile | null
 ): Promise<IAntiFreeloaderProfile | null> {
   if (!profile) {
     return null;
   }
 
-  const shouldPersist = options.persist ?? true;
   const country = getRequestCountry(req);
   const updates: Partial<IAntiFreeloaderProfile> = {};
 
@@ -63,14 +54,6 @@ export async function ensureAntiFreeloaderProfile(
 
   if (!profile.region_tier && country) {
     updates.region_tier = getRegionTier(country);
-  }
-
-  if (shouldPersist && Object.keys(updates).length > 0) {
-    const { error } = await supabaseAdmin.from('profiles').update(updates).eq('id', userId);
-
-    if (error) {
-      throw new Error(`Failed to update anti-freeloader profile: ${error.message}`);
-    }
   }
 
   return { ...profile, ...updates };

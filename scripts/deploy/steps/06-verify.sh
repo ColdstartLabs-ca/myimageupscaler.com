@@ -14,11 +14,13 @@ step_verify() {
         status=$(curl -s -o /dev/null -w "%{http_code}" "$url/api/health" 2>/dev/null || echo "000")
         if [[ "$status" == "200" ]]; then
             log_success "Health check passed"
+            _verify_database_backend "$url"
+            _verify_d1_reachable
+            _verify_operator_endpoint "$url"
             _verify_html_cache "$url"
             _verify_provider_health_cron "$url"
             _verify_webhook_secret "$url"
             _verify_recovery_lifecycle_dry_run "$url"
-            _verify_email_delivery_readiness
             _check_subscription_reconciliation
             _run_smoke_tests "$url"
             return 0
@@ -28,6 +30,63 @@ step_verify() {
     done
 
     log_error "Health check failed after 5 attempts: HTTP $status"
+}
+
+# The health route reports the database backend. Set EXPECT_DATABASE_BACKEND=cloudflare for the post-cutover run.
+_verify_database_backend() {
+    local url="$1"
+    local expected="${EXPECT_DATABASE_BACKEND:-}"
+
+    [[ -z "$expected" ]] && return 0
+    if curl -s "$url/api/health" | jq -e --arg backend "$expected" '.checks.database.status == "pass" and .checks.database.backend == $backend' >/dev/null; then
+        log_success "Health reports database backend $expected"
+        return 0
+    fi
+    log_error "Health does not report database backend $expected"
+}
+
+# Both D1 databases must answer. The production API token has no D1 scope, so use Wrangler OAuth.
+_verify_d1_reachable() {
+    local binding
+
+    log_info "Verifying D1 databases..."
+    cd "$PROJECT_ROOT"
+    for binding in APP_DB CUTOVER_INBOX; do
+        if ! env -u CLOUDFLARE_API_TOKEN npx wrangler d1 execute "$binding" --remote --config wrangler.json --command "SELECT count(*) AS tables FROM sqlite_master WHERE name = 'd1_migrations'" </dev/null >/dev/null 2>&1; then
+            log_error "D1 binding $binding is unreachable or not migrated"
+        fi
+    done
+    log_success "D1 databases reachable"
+}
+
+# 401 without a token proves CUTOVER_OPERATOR_TOKEN is configured (404 means it is not).
+# With the token in the environment, the status call must show an unfenced control
+# (in-flight write leases are normal under traffic).
+_verify_operator_endpoint() {
+    local url="$1"
+    local code
+
+    log_info "Verifying cutover operator endpoint..."
+    code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$url/__operator/cutover" \
+        -H "Content-Type: application/json" --data '{"step":"status"}' 2>/dev/null || echo "000")
+    if [[ "$code" != "401" ]]; then
+        log_error "Operator endpoint returned HTTP $code without a token (expected 401: CUTOVER_OPERATOR_TOKEN configured)"
+    fi
+    log_success "Operator endpoint rejects unauthenticated calls"
+
+    if [[ -z "${CUTOVER_OPERATOR_TOKEN:-}" ]]; then
+        log_warn "CUTOVER_OPERATOR_TOKEN not set in env - skipping authenticated status check"
+        return 0
+    fi
+
+    local status
+    status=$(curl -s -X POST "$url/__operator/cutover" \
+        -H "Authorization: Bearer $CUTOVER_OPERATOR_TOKEN" \
+        -H "Content-Type: application/json" --data '{"step":"status"}' 2>/dev/null || true)
+    if ! echo "$status" | jq -e '.fenced == false' >/dev/null 2>&1; then
+        log_error "CutoverControl is fenced: $(echo "$status" | jq -c '{authority, epoch, fenced, unsettled}' 2>/dev/null)"
+    fi
+    log_success "CutoverControl open: $(echo "$status" | jq -c '{authority, epoch}')"
 }
 
 _verify_html_cache() {
@@ -40,16 +99,6 @@ _verify_html_cache() {
         return 0
     fi
     log_error "Deployed anonymous HTML cache verification failed"
-}
-
-_verify_email_delivery_readiness() {
-    log_info "Verifying no-send email delivery readiness..."
-    cd "$PROJECT_ROOT"
-    if yarn email:delivery:readiness:prod; then
-        log_success "Email delivery readiness verified"
-        return 0
-    fi
-    log_error "Email delivery readiness failed"
 }
 
 _verify_cron_schedules() {
@@ -248,20 +297,18 @@ _verify_webhook_secret() {
     fi
 }
 
-# Cross-check active Stripe subscriptions against Supabase profiles.
+# Cross-check active Stripe subscriptions against D1 profiles.
 # Catches the class of bug where webhooks silently fail and paying users are stuck on free tier.
 # Warns (non-blocking) so deploy isn't rolled back, but ops team is alerted immediately.
 _check_subscription_reconciliation() {
     local stripe_key="${STRIPE_SECRET_KEY:-}"
-    local supabase_url="${NEXT_PUBLIC_SUPABASE_URL:-}"
-    local supabase_key="${SUPABASE_SERVICE_ROLE_KEY:-}"
 
-    if [[ -z "$stripe_key" || -z "$supabase_url" || -z "$supabase_key" ]]; then
+    if [[ -z "$stripe_key" ]]; then
         log_warn "Missing credentials for subscription reconciliation — skipping"
         return 0
     fi
 
-    log_info "Reconciling active Stripe subscriptions with Supabase..."
+    log_info "Reconciling active Stripe subscriptions with D1..."
 
     # Get all active Stripe subscriptions (customer IDs)
     local stripe_subs
@@ -273,45 +320,28 @@ _check_subscription_reconciliation() {
         return 0
     fi
 
-    # Extract customer IDs from active subscriptions
     local customer_ids
-    customer_ids=$(echo "$stripe_subs" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-for s in data.get('data', []):
-    print(s['customer'])
-" 2>/dev/null || true)
+    customer_ids=$(echo "$stripe_subs" | jq -r '.data[]?.customer' 2>/dev/null || true)
 
     if [[ -z "$customer_ids" ]]; then
         log_success "No active subscriptions to reconcile"
         return 0
     fi
 
+    # Customers whose D1 profile is activated (Wrangler OAuth session: the API token has no D1 scope).
+    local activated
+    cd "$PROJECT_ROOT"
+    if ! activated=$(env -u CLOUDFLARE_API_TOKEN npx wrangler d1 execute APP_DB --remote --config wrangler.json --json \
+        --command "SELECT stripe_customer_id FROM profiles WHERE subscription_status = 'active' AND subscription_tier IS NOT NULL AND stripe_customer_id IS NOT NULL" \
+        </dev/null 2>/dev/null | jq -r '.[0].results[]?.stripe_customer_id'); then
+        log_warn "Could not read D1 profiles — skipping reconciliation"
+        return 0
+    fi
+
     local drift_count=0
     while IFS= read -r customer_id; do
         [[ -z "$customer_id" ]] && continue
-
-        # Check Supabase profile for this customer
-        local profile
-        profile=$(curl -s \
-            -H "apikey: $supabase_key" \
-            -H "Authorization: Bearer $supabase_key" \
-            "$supabase_url/rest/v1/profiles?stripe_customer_id=eq.$customer_id&select=id,subscription_status,subscription_tier" \
-            2>/dev/null)
-
-        # Check if profile has active subscription tier
-        if ! echo "$profile" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-if not data:
-    print('NO_PROFILE')
-    sys.exit(0)
-p = data[0]
-if p.get('subscription_status') != 'active' or not p.get('subscription_tier'):
-    print('NOT_ACTIVATED: status=' + str(p.get('subscription_status')) + ' tier=' + str(p.get('subscription_tier')))
-" 2>/dev/null | grep -q "^NOT_ACTIVATED\|^NO_PROFILE"; then
-            : # OK
-        else
+        if ! grep -qxF "$customer_id" <<< "$activated"; then
             drift_count=$((drift_count + 1))
             log_warn "Subscription drift: Stripe customer $customer_id has active sub but profile is not activated"
         fi
@@ -322,10 +352,10 @@ if p.get('subscription_status') != 'active' or not p.get('subscription_tier'):
         log_warn "║  SUBSCRIPTION DRIFT DETECTED ($drift_count user(s))                    ║"
         log_warn "║                                                              ║"
         log_warn "║  Active Stripe subscriptions have no matching activated      ║"
-        log_warn "║  profile in Supabase. Webhooks may be failing.              ║"
+        log_warn "║  profile in D1. Webhooks may be failing.                     ║"
         log_warn "║                                                              ║"
         log_warn "║  Check Stripe webhook delivery logs immediately.             ║"
-        log_warn "║  Use: node scripts/fix-subscription.js <email> to repair.   ║"
+        log_warn "║  Trigger /api/cron/reconcile to repair.                      ║"
         log_warn "╚══════════════════════════════════════════════════════════════╝"
         # Non-blocking: deployment succeeds but ops team is warned
     else

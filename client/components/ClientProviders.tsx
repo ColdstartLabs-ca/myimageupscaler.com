@@ -8,7 +8,7 @@ import { BaselimeProvider } from '@client/components/monitoring/BaselimeProvider
 import dynamic from 'next/dynamic';
 import { useModalStore } from '@client/store/modalStore';
 
-// Auth modals are heavy (react-hook-form, zod, supabase client, social login).
+// Auth modals are heavy (react-hook-form, zod, social login).
 // Lazy-load them since they only render when the user clicks login/signup.
 const AuthenticationModal = dynamic(
   () =>

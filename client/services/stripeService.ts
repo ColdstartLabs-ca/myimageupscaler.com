@@ -1,3 +1,6 @@
+import type { CancellationReasonKey } from '@shared/config/cancellation-retention';
+import { fetchCurrentUser } from '@/client/utils/current-user';
+import type { ICurrentUserResponse } from '@shared/types/current-user';
 import type {
   ICheckoutSessionRequest,
   ICheckoutSessionResponse,
@@ -10,9 +13,17 @@ import type {
   ICheckoutRescueOfferResponse,
 } from '@shared/types/checkout-offer';
 
-// Load the Supabase client on first use so anonymous visitors skip the SDK.
-async function getSupabase() {
-  return (await import('@server/supabase/supabaseClient')).supabase;
+async function getBillingMutationHeaders(): Promise<Record<string, string>> {
+  return { 'Content-Type': 'application/json' };
+}
+
+async function getCurrentBillingAccount(): Promise<ICurrentUserResponse | null> {
+  try {
+    return await fetchCurrentUser();
+  } catch (error) {
+    console.error('Error fetching billing account:', error);
+    return null;
+  }
 }
 
 interface ICreditTransaction {
@@ -232,15 +243,6 @@ async function createCheckoutSessionInternal(
     autoTopUp?: ICheckoutSessionRequest['autoTopUp'];
   }
 ): Promise<ICheckoutSessionResponse> {
-  const supabase = await getSupabase();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-
-  if (!session?.access_token) {
-    throw new Error('User not authenticated');
-  }
-
   const request: ICheckoutSessionRequest = {
     priceId,
     successUrl: options?.successUrl,
@@ -253,10 +255,7 @@ async function createCheckoutSessionInternal(
 
   const response = await fetch('/api/checkout', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-    },
+    headers: await getBillingMutationHeaders(),
     body: JSON.stringify(request),
   });
 
@@ -284,7 +283,7 @@ async function createCheckoutSessionInternal(
 
 /**
  * Frontend service for Stripe operations
- * All methods interact with the backend API routes or Supabase
+ * All methods interact with the backend API routes
  */
 export class StripeService {
   /**
@@ -335,23 +334,11 @@ export class StripeService {
   }
 
   static async createCheckoutRescueOffer(priceId: string): Promise<ICheckoutRescueOffer> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const request: ICheckoutRescueOfferRequest = { priceId };
 
     const response = await fetch('/api/checkout/offer', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify(request),
     });
 
@@ -446,32 +433,33 @@ export class StripeService {
     };
   }
 
+  static async requestRetentionOffer(
+    method: 'POST' | 'PUT',
+    reason: CancellationReasonKey,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    return fetch('/api/subscriptions/retention-offer', {
+      method,
+      headers: await getBillingMutationHeaders(),
+      body: JSON.stringify({ reason }),
+      signal,
+    });
+  }
+
+  static async requestAutoTopUpSettings(method: 'GET' | 'PUT' = 'GET'): Promise<Response> {
+    return fetch('/api/auto-top-up/settings', {
+      method,
+      headers: await getBillingMutationHeaders(),
+      ...(method === 'PUT' ? { body: JSON.stringify({ enabled: false }) } : {}),
+    });
+  }
+
   /**
    * Get the current user's profile
    * @returns The user's profile with credits and subscription info
    */
   static async getUserProfile(): Promise<IUserProfile | null> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return null;
-    }
-
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle();
-
-    if (error) {
-      console.error('Error fetching profile:', error);
-      return null;
-    }
-
-    return data;
+    return (await getCurrentBillingAccount())?.profile ?? null;
   }
 
   /**
@@ -479,85 +467,7 @@ export class StripeService {
    * @returns The user's active subscription or null
    */
   static async getActiveSubscription(): Promise<ISubscription | null> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return null;
-    }
-
-    const { data, error } = await supabase
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id)
-      .in('status', ['active', 'trialing'])
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      console.error('Error fetching subscription:', error);
-      return null;
-    }
-
-    return data;
-  }
-
-  /**
-   * Check if the user has sufficient credits
-   * @param requiredAmount - The number of credits required
-   * @returns True if the user has sufficient credits
-   */
-  static async hasSufficientCredits(requiredAmount: number): Promise<boolean> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return false;
-    }
-
-    const { data, error } = await supabase.rpc('has_sufficient_credits', {
-      target_user_id: user.id,
-      required_amount: requiredAmount,
-    });
-
-    if (error) {
-      console.error('Error checking credits:', error);
-      return false;
-    }
-
-    return data || false;
-  }
-
-  /**
-   * Decrement user credits (for usage tracking)
-   * @param amount - The number of credits to deduct
-   * @returns The new credits balance
-   */
-  static async decrementCredits(amount: number): Promise<number> {
-    const supabase = await getSupabase();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      throw new Error('User not authenticated');
-    }
-
-    const { data, error } = await supabase.rpc('decrement_credits', {
-      target_user_id: user.id,
-      amount,
-    });
-
-    if (error) {
-      throw new Error(error.message || 'Failed to decrement credits');
-    }
-
-    return data;
+    return (await getCurrentBillingAccount())?.subscription ?? null;
   }
 
   /**
@@ -565,21 +475,9 @@ export class StripeService {
    * @returns The portal URL to redirect the user to
    */
   static async createPortalSession(): Promise<{ url: string }> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/portal', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
     });
 
     if (!response.ok) {
@@ -609,21 +507,8 @@ export class StripeService {
     limit: number = 50,
     offset: number = 0
   ): Promise<ICreditHistoryResponse> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch(`/api/credits/history?limit=${limit}&offset=${offset}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      cache: 'no-store',
     });
 
     if (!response.ok) {
@@ -655,21 +540,9 @@ export class StripeService {
       effective_immediately: boolean;
     }
   > {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscription/preview-change', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify({ targetPriceId }),
     });
 
@@ -695,21 +568,9 @@ export class StripeService {
    * @returns Subscription change result
    */
   static async changeSubscription(targetPriceId: string): Promise<ISubscriptionChangeResponse> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscription/change', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify({ targetPriceId }),
     });
 
@@ -731,21 +592,9 @@ export class StripeService {
    * @returns Success message
    */
   static async cancelScheduledChange(): Promise<{ message: string }> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscription/cancel-scheduled', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
     });
 
     if (!response.ok) {
@@ -767,21 +616,9 @@ export class StripeService {
     cancel_at_period_end: boolean;
     current_period_end: number;
   }> {
-    const supabase = await getSupabase();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session?.access_token) {
-      throw new Error('User not authenticated');
-    }
-
     const response = await fetch('/api/subscriptions/cancel', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      headers: await getBillingMutationHeaders(),
       body: JSON.stringify({ reason }),
     });
 

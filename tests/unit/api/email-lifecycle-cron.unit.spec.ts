@@ -29,95 +29,70 @@ vi.mock('@server/analytics', () => ({
   trackServerEvent: vi.fn().mockResolvedValue(true),
 }));
 
-function resolvedQuery(data: unknown = []) {
-  const state: Record<string, unknown> = {};
-  const chain = {
-    eq: vi.fn((field: string, value: unknown) => {
-      state[field] = value;
-      return chain;
-    }),
-    neq: vi.fn(() => chain),
-    in: vi.fn((field: string, value: unknown) => {
-      state[field] = value;
-      return chain;
-    }),
-    gte: vi.fn(() => chain),
-    lte: vi.fn(() => chain),
-    order: vi.fn(() => chain),
-    limit: vi.fn(() => chain),
-    maybeSingle: vi.fn(async () => ({ data, error: null })),
-    then: (resolve: (value: unknown) => unknown) => {
-      const rows = Array.isArray(data) ? data : [];
-      const filtered = rows.filter(row => {
-        if (!row || typeof row !== 'object') return true;
-        const candidate = row as Record<string, unknown>;
-        return !state.status || candidate.status === state.status;
-      });
-      return Promise.resolve(resolve({ data: filtered, error: null }));
-    },
-  };
-  return chain;
-}
+const dueRow = vi.hoisted(() => ({
+  id: 'due-low-credit',
+  campaign_key: 'low-credits',
+  user_id: 'user-1',
+  recipient_email: 'internal@example.com',
+  scheduled_for: '2026-07-15T00:00:00.000Z',
+  status: 'pending',
+  reason: null,
+  template_data: {},
+  metadata: {},
+  sent_at: null,
+  created_at: '2026-07-15T00:00:00.000Z',
+  recipient_value_decision: 'keep_high',
+  recipient_value_policy_version: 'v1',
+  campaign_name: 'Low credits',
+  campaign_category: 'low_credit',
+  campaign_template_name: 'low-credits',
+  campaign_email_type: 'marketing',
+  campaign_preference_key: 'low_credit_alerts',
+  campaign_enabled: true,
+  campaign_cooldown_days: 7,
+  campaign_priority: 'revenue_critical',
+  campaign_sort_priority: 90,
+}));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    rpc: vi.fn(async (name: string) => {
-      if (name === 'get_email_lifecycle_health') return { data: [], error: null };
-      if (name === 'claim_email_lifecycle_queue_row_for_delivery') {
-        return { data: 'claimed', error: null };
-      }
-      if (name === 'get_due_email_lifecycle_queue') {
-        return {
-          data: [
-            {
-              id: 'due-low-credit',
-              campaign_key: 'low-credits',
-              user_id: 'user-1',
-              recipient_email: 'internal@example.com',
-              scheduled_for: '2026-07-15T00:00:00.000Z',
-              status: 'pending',
-              reason: null,
-              template_data: {},
-              metadata: {},
-              sent_at: null,
-              created_at: '2026-07-15T00:00:00.000Z',
-              recipient_value_decision: 'keep_high',
-              recipient_value_policy_version: 'v1',
-              campaign_name: 'Low credits',
-              campaign_category: 'low_credit',
-              campaign_template_name: 'low-credits',
-              campaign_email_type: 'marketing',
-              campaign_preference_key: 'low_credit_alerts',
-              campaign_enabled: true,
-              campaign_cooldown_days: 7,
-              campaign_priority: 'revenue_critical',
-              campaign_sort_priority: 90,
-            },
-          ],
-          error: null,
-        };
-      }
-      return { data: [], error: null };
-    }),
-    from: vi.fn((table: string) => ({
-      select: vi.fn((columns?: string) => {
-        if (table === 'email_preferences') {
-          return resolvedQuery({ low_credit_alerts: true });
-        }
-        if (table === 'email_lifecycle_campaigns' && columns === 'key') {
-          return resolvedQuery([{ key: 'low-credits' }, { key: 'zero-credits' }]);
-        }
-        if (table === 'email_lifecycle_queue') {
-          return resolvedQuery([
-            { id: 'other-pending', campaign_key: 'zero-credits', status: 'pending' },
-          ]);
-        }
-        return resolvedQuery([]);
-      }),
-      update: vi.fn(() => resolvedQuery([])),
-      insert: vi.fn(async () => ({ error: null })),
-    })),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: () => ({ bind: () => ({}) }),
+    // The low-credit balance revalidation reads the credit projection.
+    batch: async () => [
+      { results: [{ subscription_credits_balance: 1, purchased_credits_balance: 0 }] },
+    ],
+  }),
+}));
+
+vi.mock('@server/cloudflare/email-lifecycle-delivery', () => ({
+  lifecycleHealthStops: vi.fn().mockResolvedValue(false),
+  cancelExpiredLifecycleRows: vi.fn().mockResolvedValue(0),
+  readDueLifecycleRows: vi.fn(async () => [dueRow]),
+  claimLifecycleDelivery: vi.fn().mockResolvedValue({ status: 'claimed', claimId: 'claim-1' }),
+  beginLifecycleDelivery: vi.fn().mockResolvedValue(true),
+  finishLifecycleDelivery: vi.fn().mockResolvedValue(true),
+  retryLifecycleDelivery: vi.fn().mockResolvedValue(true),
+  readLifecycleSuppressionHistory: vi.fn().mockResolvedValue({
+    same_campaign: 0,
+    pending_campaign: 0,
+    all_marketing: 0,
+    revenue_recent: 0,
+    revenue_total: 0,
+    lifecycle_total: 0,
+    failures: [],
+  }),
+}));
+
+vi.mock('@server/cloudflare/lifecycle-holdout', () => ({
+  releaseD1LifecycleHoldout: vi.fn().mockResolvedValue(0),
+}));
+
+vi.mock('@server/cloudflare/email-preferences', () => ({
+  readEmailPreferences: vi.fn().mockResolvedValue({
+    marketing_emails: true,
+    product_updates: true,
+    low_credit_alerts: true,
+  }),
 }));
 
 function emptyAudienceCounts() {

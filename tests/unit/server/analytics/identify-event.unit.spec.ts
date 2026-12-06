@@ -24,43 +24,6 @@ vi.mock('@server/analytics', () => ({
   trackServerEvent: mockTrackServerEvent,
 }));
 
-// Mock supabaseAdmin
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          maybeSingle: vi.fn(() =>
-            Promise.resolve({
-              data: {
-                id: 'user_123',
-                subscription_status: 'active',
-                subscription_credits_balance: 100,
-                purchased_credits_balance: 50,
-              },
-            })
-          ),
-          single: vi.fn(() =>
-            Promise.resolve({
-              data: { email: 'test@example.com' },
-            })
-          ),
-        })),
-      })),
-      update: vi.fn(() => ({
-        eq: vi.fn(() => Promise.resolve({ error: null })),
-      })),
-      upsert: vi.fn(() => Promise.resolve({ error: null })),
-    })),
-    rpc: vi.fn(() =>
-      Promise.resolve({
-        data: { success: true },
-        error: null,
-      })
-    ),
-  },
-}));
-
 // Mock stripe
 vi.mock('@server/stripe', () => ({
   stripe: {

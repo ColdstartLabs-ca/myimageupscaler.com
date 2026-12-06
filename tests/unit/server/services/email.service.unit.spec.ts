@@ -1,27 +1,23 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 
-// Mock supabaseAdmin - must use factory function
-vi.mock('@server/supabase/supabaseAdmin', () => {
-  const mockInsert = vi.fn(() => ({ error: null }));
+// Mock the D1 binding and the preference readers
+const preferences = vi.hoisted(() => ({
+  readEmailPreferences: vi.fn(),
+  readMarketingPreferenceByEmail: vi.fn(),
+  batch: vi.fn(),
+}));
 
-  const mockSingle = vi.fn(() => ({
-    data: { marketing_emails: true },
-    error: null,
-  }));
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: () => ({ bind: () => ({}) }),
+    batch: preferences.batch,
+  }),
+}));
 
-  const mockEq = vi.fn(() => ({ single: mockSingle }));
-  const mockSelect = vi.fn(() => ({ eq: mockEq }));
-  const mockFrom = vi.fn(() => ({
-    select: mockSelect,
-    insert: mockInsert,
-  }));
-
-  return {
-    supabaseAdmin: {
-      from: mockFrom,
-    },
-  };
-});
+vi.mock('@server/cloudflare/email-preferences', () => ({
+  readEmailPreferences: preferences.readEmailPreferences,
+  readMarketingPreferenceByEmail: preferences.readMarketingPreferenceByEmail,
+}));
 
 // Mock serverEnv and isDevelopment
 const mockIsDevelopment = vi.fn(() => false);
@@ -67,6 +63,9 @@ describe('EmailService', () => {
     // Reset all mocks to default behavior
     mockIsDevelopment.mockReturnValue(false);
     vi.clearAllMocks();
+    preferences.batch.mockResolvedValue([{ results: [] }]);
+    preferences.readEmailPreferences.mockResolvedValue({ marketing_emails: true });
+    preferences.readMarketingPreferenceByEmail.mockResolvedValue(null);
     emailService = new EmailService();
   });
 
@@ -141,20 +140,7 @@ describe('EmailService', () => {
     });
 
     it('should skip marketing email if user opted out', async () => {
-      // Get the module and mock the return value for this specific call
-      const { supabaseAdmin } = await import('@server/supabase/supabaseAdmin');
-      // Mock user who opted out of marketing emails
-      (supabaseAdmin.from as any).mockReturnValue({
-        select: () => ({
-          eq: () => ({
-            single: () =>
-              Promise.resolve({
-                data: { marketing_emails: false },
-                error: null,
-              }),
-          }),
-        }),
-      });
+      preferences.readEmailPreferences.mockResolvedValue({ marketing_emails: false });
 
       const result = await emailService.send({
         to: 'test@example.com',
@@ -164,57 +150,13 @@ describe('EmailService', () => {
         userId: 'user-123',
       });
 
+      expect(preferences.readEmailPreferences).toHaveBeenCalledWith(expect.anything(), 'user-123');
       expect(result.success).toBe(true);
       expect(result.skipped).toBe(true);
     });
 
-    it('should look up user by email when userId is not provided for marketing emails', async () => {
-      const { supabaseAdmin } = await import('@server/supabase/supabaseAdmin');
-
-      // First call: profile lookup by email, returns a user ID
-      // Second call: email_preferences lookup, returns opted-out
-      let callCount = 0;
-      (supabaseAdmin.from as any).mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) {
-          // Profile lookup by email
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: () =>
-                  Promise.resolve({
-                    data: { id: 'found-user-123' },
-                    error: null,
-                  }),
-              }),
-            }),
-            insert: vi.fn(() => ({ error: null })),
-          };
-        } else if (callCount === 2) {
-          // Email preferences lookup
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () =>
-                  Promise.resolve({
-                    data: { marketing_emails: false },
-                    error: null,
-                  }),
-              }),
-            }),
-            insert: vi.fn(() => ({ error: null })),
-          };
-        }
-        // Fallback for logging
-        return {
-          select: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({ data: null, error: null }),
-            }),
-          }),
-          insert: vi.fn(() => ({ error: null })),
-        };
-      });
+    it('should look up preferences by email when userId is not provided for marketing emails', async () => {
+      preferences.readMarketingPreferenceByEmail.mockResolvedValue(false);
 
       const result = await emailService.send({
         to: 'opted-out@example.com',
@@ -224,27 +166,16 @@ describe('EmailService', () => {
         // No userId provided - should look up by email
       });
 
-      // User found by email, and they opted out
+      expect(preferences.readMarketingPreferenceByEmail).toHaveBeenCalledWith(
+        expect.anything(),
+        'opted-out@example.com'
+      );
       expect(result.success).toBe(true);
       expect(result.skipped).toBe(true);
     });
 
     it('should allow marketing email for non-registered email addresses', async () => {
-      const { supabaseAdmin } = await import('@server/supabase/supabaseAdmin');
-
-      // Profile lookup by email returns no user
-      (supabaseAdmin.from as any).mockReturnValue({
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () =>
-              Promise.resolve({
-                data: null, // No user found
-                error: null,
-              }),
-          }),
-        }),
-        insert: vi.fn(() => ({ error: null })),
-      });
+      preferences.readMarketingPreferenceByEmail.mockResolvedValue(null);
 
       const result = await emailService.send({
         to: 'newuser@example.com',
@@ -253,24 +184,12 @@ describe('EmailService', () => {
         type: 'marketing',
       });
 
-      // No user found, allow the email
       expect(result.success).toBe(true);
       expect(result.messageId).toMatch(/^dev-\d+$/);
     });
 
     it('should default to allowing marketing when preferences do not exist', async () => {
-      const { supabaseAdmin } = await import('@server/supabase/supabaseAdmin');
-      (supabaseAdmin.from as any).mockReturnValue({
-        select: () => ({
-          eq: () => ({
-            single: () =>
-              Promise.resolve({
-                data: null,
-                error: { code: 'PGRST116' },
-              }),
-          }),
-        }),
-      });
+      preferences.readEmailPreferences.mockResolvedValue(null);
 
       const result = await emailService.send({
         to: 'newuser@example.com',

@@ -19,21 +19,14 @@ vi.mock('@shared/config/env', () => ({
   },
 }));
 
-const mockInsert = vi.fn();
-const mockNeq = vi.fn();
+const mockPublish = vi.fn();
+const mockDatabase = { prepare: vi.fn(), batch: vi.fn() };
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: vi.fn((table: string) => {
-      if (table === 'three_kings_sitemap_entries') {
-        return {
-          insert: mockInsert,
-          delete: () => ({ neq: mockNeq }),
-        };
-      }
-      throw new Error(`Unexpected table in cron test: ${table}`);
-    }),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => mockDatabase,
+}));
+vi.mock('@server/cloudflare/three-kings-sitemap', () => ({
+  publishThreeKingsSitemap: (...args: unknown[]) => mockPublish(...args),
 }));
 
 const mockCreateSyncRun = vi.fn();
@@ -95,8 +88,7 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
     mockFetchBlogPagePerformance.mockResolvedValue([]);
     mockFetchBlogQueryPagePerformance.mockResolvedValue([]);
     mockScoreBlogPages.mockReturnValue([]);
-    mockInsert.mockResolvedValue({ error: null });
-    mockNeq.mockResolvedValue({ error: null });
+    mockPublish.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -136,7 +128,8 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
       // Simulate the guard by temporarily patching the env object
       // (the route reads serverEnv.GSC_SERVICE_ACCOUNT_EMAIL at runtime)
       const envModule = await import('@shared/config/env');
-      const originalEmail = (envModule.serverEnv as Record<string, string>).GSC_SERVICE_ACCOUNT_EMAIL;
+      const originalEmail = (envModule.serverEnv as Record<string, string>)
+        .GSC_SERVICE_ACCOUNT_EMAIL;
       (envModule.serverEnv as Record<string, string>).GSC_SERVICE_ACCOUNT_EMAIL = '';
 
       try {
@@ -147,7 +140,8 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
         expect(body.reason).toBe('missing_gsc_credentials');
         expect(mockCompleteSyncRun).toHaveBeenCalledWith(
           'sync-run-id',
-          expect.objectContaining({ status: 'failed', errorMessage: 'missing_gsc_credentials' })
+          expect.objectContaining({ status: 'failed', errorMessage: 'missing_gsc_credentials' }),
+          mockDatabase
         );
       } finally {
         // Restore
@@ -187,25 +181,21 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
       expect(body.refreshRunId).toBeDefined();
       expect(body.refreshedAt).toBeDefined();
 
-      expect(mockCompleteSyncRun).toHaveBeenCalledWith(
+      expect(mockPublish).toHaveBeenCalledWith(
+        mockDatabase,
         'sync-run-id',
-        expect.objectContaining({
-          status: 'completed',
-          recordsProcessed: 1,
-          metadata: expect.objectContaining({
-            refreshRunId: expect.any(String),
-            entryCount: 1,
-          }),
-        })
+        [expect.objectContaining({ slug: 'test-post', refresh_run_id: body.refreshRunId })],
+        expect.objectContaining({ refreshRunId: body.refreshRunId, entryCount: 1 }),
+        body.refreshedAt
       );
     });
 
     it('calls createSyncRun with three_kings_sitemap_refresh job type', async () => {
       await POST(makeRequest());
-      expect(mockCreateSyncRun).toHaveBeenCalledWith('three_kings_sitemap_refresh');
+      expect(mockCreateSyncRun).toHaveBeenCalledWith('three_kings_sitemap_refresh', mockDatabase);
     });
 
-    it('skips insert when entries array is empty but still completes the sync run', async () => {
+    it('publishes an empty batch when no entries are scored', async () => {
       mockScoreBlogPages.mockReturnValue([]);
 
       const response = await POST(makeRequest());
@@ -213,39 +203,18 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
 
       expect(response.status).toBe(200);
       expect(body.entryCount).toBe(0);
-      expect(mockInsert).not.toHaveBeenCalled();
-      expect(mockCompleteSyncRun).toHaveBeenCalledWith(
+      expect(mockPublish).toHaveBeenCalledWith(
+        mockDatabase,
         'sync-run-id',
-        expect.objectContaining({ status: 'completed', recordsProcessed: 0 })
+        [],
+        expect.objectContaining({ entryCount: 0 }),
+        body.refreshedAt
       );
     });
   });
 
-  describe('Ordering guarantee: completeSyncRun before delete', () => {
-    it('does not delete older batches before completeSyncRun is called', async () => {
-      const callOrder: string[] = [];
-
-      mockCompleteSyncRun.mockImplementation(async () => {
-        callOrder.push('completeSyncRun');
-      });
-      mockNeq.mockImplementation(async () => {
-        callOrder.push('deleteOldBatches');
-        return { error: null };
-      });
-
-      await POST(makeRequest());
-
-      const completeSyncRunIndex = callOrder.indexOf('completeSyncRun');
-      const deleteIndex = callOrder.indexOf('deleteOldBatches');
-
-      expect(completeSyncRunIndex).toBeGreaterThanOrEqual(0);
-      expect(deleteIndex).toBeGreaterThanOrEqual(0);
-      expect(completeSyncRunIndex).toBeLessThan(deleteIndex);
-    });
-  });
-
   describe('Error handling', () => {
-    it('returns 500 and calls completeSyncRun with failed status on insert error', async () => {
+    it('returns 500 and calls completeSyncRun with failed status on publish error', async () => {
       mockScoreBlogPages.mockReturnValue([
         {
           url: 'https://myimageupscaler.com/blog/test',
@@ -263,16 +232,17 @@ describe('POST /api/cron/refresh-3kings-sitemap', () => {
           topQuery: null,
         },
       ]);
-      mockInsert.mockResolvedValue({ error: { message: 'DB write failed' } });
+      mockPublish.mockRejectedValue(new Error('Three Kings refresh run is unavailable'));
 
       const response = await POST(makeRequest());
       const body = await response.json();
 
       expect(response.status).toBe(500);
-      expect(body.error).toContain('Failed to insert batch');
+      expect(body.error).toBe('Three Kings refresh run is unavailable');
       expect(mockCompleteSyncRun).toHaveBeenCalledWith(
         'sync-run-id',
-        expect.objectContaining({ status: 'failed' })
+        expect.objectContaining({ status: 'failed' }),
+        mockDatabase
       );
     });
   });

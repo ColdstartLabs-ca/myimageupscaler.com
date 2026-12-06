@@ -174,52 +174,49 @@ function checkLengths(title, description) {
 }
 
 // ---------------------------------------------------------------------------
-// Supabase fetch (lightweight, no SDK)
+// Blog API fetch (x-api-key, no SDK)
 // ---------------------------------------------------------------------------
 
 async function fetchBlogPosts() {
   const envPath = path.resolve(__dirname, "../../../../.env.api");
-  let supabaseUrl = process.env.SUPABASE_URL;
-  let serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const baseUrl = (process.env.BLOG_API_BASE_URL || "https://myimageupscaler.com").replace(/\/$/, "");
+  let apiKey = process.env.BLOG_API_KEY;
 
-  if (!supabaseUrl || !serviceRoleKey) {
+  if (!apiKey) {
     try {
       const envContent = fs.readFileSync(envPath, "utf-8");
       for (const line of envContent.split("\n")) {
         const trimmed = line.trim();
         if (trimmed.startsWith("#") || !trimmed.includes("=")) continue;
         const eqIndex = trimmed.indexOf("=");
-        const key = trimmed.slice(0, eqIndex).trim();
-        const value = trimmed.slice(eqIndex + 1).trim();
-        if (key === "SUPABASE_URL" && !supabaseUrl) supabaseUrl = value;
-        if (key === "SUPABASE_SERVICE_ROLE_KEY" && !serviceRoleKey) serviceRoleKey = value;
+        if (trimmed.slice(0, eqIndex).trim() === "BLOG_API_KEY") apiKey = trimmed.slice(eqIndex + 1).trim();
       }
     } catch {
       // ignore
     }
   }
 
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error("ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.");
-    console.error("Set them as env vars or ensure .env.api exists.");
+  if (!apiKey) {
+    console.error("ERROR: BLOG_API_KEY is required.");
+    console.error("Set it as an env var or ensure .env.api exists.");
     process.exit(1);
   }
 
-  const url = `${supabaseUrl}/rest/v1/blog_posts?status=eq.published&select=slug,title,description,seo_title,seo_description`;
-  const response = await fetch(url, {
-    headers: {
-      apikey: serviceRoleKey,
-      Authorization: `Bearer ${serviceRoleKey}`,
-    },
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    console.error(`ERROR fetching blog posts: ${response.status} ${text}`);
-    process.exit(1);
+  const posts = [];
+  for (let offset = 0; ; offset += 50) {
+    const response = await fetch(`${baseUrl}/api/blog/posts?status=published&limit=50&offset=${offset}`, {
+      headers: { "x-api-key": apiKey },
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      console.error(`ERROR fetching blog posts: ${response.status} ${text}`);
+      process.exit(1);
+    }
+    const page = await response.json();
+    posts.push(...page.data);
+    if (!page.pagination?.hasMore && page.data.length < 50) return posts;
+    if (page.data.length === 0) return posts;
   }
-
-  return response.json();
 }
 
 // ---------------------------------------------------------------------------
@@ -546,8 +543,8 @@ async function main() {
     process.exit(1);
   }
 
-  // Fetch blog posts from Supabase
-  console.error("Fetching published blog posts from Supabase...");
+  // Fetch blog posts from the blog API
+  console.error("Fetching published blog posts from the blog API...");
   const posts = await fetchBlogPosts();
   console.error(`Found ${posts.length} published blog posts.`);
 

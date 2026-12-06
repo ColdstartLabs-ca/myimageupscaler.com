@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { writeProcessingJob } from '@server/cloudflare/processing-jobs';
 
 export type ProcessingAttemptStatus = 'succeeded' | 'failed';
 
@@ -45,7 +45,7 @@ export async function recordProcessingCostTelemetry(
     const isCompleted = status === 'completed';
     const attempts = params.attribution.attempts;
 
-    const { error } = await supabaseAdmin.from('processing_jobs').insert({
+    await writeProcessingJob({
       user_id: params.userId,
       status,
       input_image_path: 'inline://redacted',
@@ -69,10 +69,6 @@ export async function recordProcessingCostTelemetry(
       credits_charged: isCompleted ? params.attribution.creditsCharged : 0,
       error_message: isCompleted ? null : (params.failureReason ?? 'provider_processing_failed'),
     });
-
-    if (error) {
-      throw error;
-    }
   } catch (error) {
     console.error('Failed to record processing cost telemetry:', error);
   }

@@ -3,7 +3,6 @@
 import { useState, useCallback } from 'react';
 import { useToastStore } from '@client/store/toastStore';
 import { analytics } from '@client/analytics/analyticsClient';
-import { createClient } from '@shared/utils/supabase/client';
 import { GALLERY_QUERY_CONFIG, GALLERY_STORAGE_CONFIG } from '@shared/config/gallery.config';
 import type {
   IGalleryStats,
@@ -89,29 +88,18 @@ const GALLERY_WEBP_CONFIG = {
 };
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
-  const supabase = createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const isPlaywrightTest =
+    typeof window !== 'undefined' &&
+    ((window as typeof window & { playwrightTest?: boolean }).playwrightTest === true ||
+      window.localStorage.getItem('__test_mode__') === 'true');
 
-  if (!session?.access_token) {
-    const isPlaywrightTest =
-      typeof window !== 'undefined' &&
-      ((window as typeof window & { playwrightTest?: boolean }).playwrightTest === true ||
-        window.localStorage.getItem('__test_mode__') === 'true');
-
-    if (isPlaywrightTest) {
-      return {
-        Authorization: 'Bearer fake-test-token',
-      };
-    }
-
-    throw new Error('Authentication required');
+  if (isPlaywrightTest) {
+    return {
+      Authorization: 'Bearer fake-test-token',
+    };
   }
 
-  return {
-    Authorization: `Bearer ${session.access_token}`,
-  };
+  return {};
 }
 
 function getApiErrorMessage(data: ApiErrorBody | null, fallback: string): string {

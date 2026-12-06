@@ -28,10 +28,20 @@ vi.mock('replicate', () => {
   };
 });
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    rpc: vi.fn(),
-  },
+const creditAuthority = vi.hoisted(() => ({
+  consumeCredits: vi.fn(),
+  refundReservation: vi.fn(),
+}));
+
+vi.mock('@server/services/email-lifecycle.service', () => ({
+  getEmailLifecycleService: () => ({
+    cancelPendingForUser: vi.fn().mockResolvedValue(0),
+    queueFirstResultFollowup: vi.fn().mockResolvedValue(undefined),
+  }),
+}));
+
+vi.mock('@server/cloudflare/credit-authority-binding', () => ({
+  configuredCreditAuthority: () => ({ authority: creditAuthority, env: {} }),
 }));
 
 vi.mock('../cost-telemetry.service', () => ({
@@ -255,7 +265,6 @@ vi.mock('../image-generation.service', () => ({
 }));
 
 import Replicate from 'replicate';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { withRetry } from '@server/utils/retry';
 import { ModelRegistry } from '../model-registry';
 import { calculateCreditCost } from '../image-generation.service';
@@ -266,7 +275,6 @@ const INCIDENT_CUDA_OOM =
 describe('ReplicateService', () => {
   let service: ReplicateService;
   let mockReplicateRun: ReturnType<typeof vi.fn>;
-  let mockSupabaseRpc: ReturnType<typeof vi.fn>;
 
   // Helper to create a valid upscale input
   const createUpscaleInput = (overrides: Partial<IUpscaleInput> = {}): IUpscaleInput => ({
@@ -304,11 +312,8 @@ describe('ReplicateService', () => {
     const ReplicateMock = Replicate as unknown as { prototype: { run: ReturnType<typeof vi.fn> } };
     ReplicateMock.prototype.run = vi.fn();
 
-    mockSupabaseRpc = supabaseAdmin.rpc as ReturnType<typeof vi.fn>;
-    mockSupabaseRpc.mockResolvedValue({
-      data: [{ new_total_balance: 90 }],
-      error: null,
-    });
+    creditAuthority.consumeCredits.mockResolvedValue({ new_total_balance: 90 });
+    creditAuthority.refundReservation.mockResolvedValue(true);
 
     // Create a fresh service instance for each test
     service = new ReplicateService('real-esrgan');
@@ -1073,21 +1078,18 @@ describe('ReplicateService', () => {
 
       await service.processImage('user-123', input);
 
-      expect(mockSupabaseRpc).toHaveBeenCalledWith('consume_credits_v3', {
-        p_user_id: 'user-123',
-        p_amount: 10,
-        p_job_id: expect.stringMatching(
+      expect(creditAuthority.consumeCredits).toHaveBeenCalledWith(
+        'user-123',
+        10,
+        expect.stringMatching(
           /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
         ),
-        p_description: 'Image processing via Replicate (10 credits)',
-      });
+        'Image processing via Replicate (10 credits)'
+      );
     });
 
     test('should throw InsufficientCreditsError when credits are insufficient', async () => {
-      mockSupabaseRpc.mockResolvedValue({
-        data: null,
-        error: { message: 'Insufficient credits' },
-      });
+      creditAuthority.consumeCredits.mockRejectedValue(new Error('Insufficient credits'));
 
       const input = createUpscaleInput();
 
@@ -1096,11 +1098,8 @@ describe('ReplicateService', () => {
       );
     });
 
-    test('should throw error for other Supabase errors', async () => {
-      mockSupabaseRpc.mockResolvedValue({
-        data: null,
-        error: { message: 'Database connection failed' },
-      });
+    test('should throw error for other credit authority errors', async () => {
+      creditAuthority.consumeCredits.mockRejectedValue(new Error('Database connection failed'));
 
       const input = createUpscaleInput();
 
@@ -1110,10 +1109,7 @@ describe('ReplicateService', () => {
     });
 
     test('should not call Replicate when credit deduction fails', async () => {
-      mockSupabaseRpc.mockResolvedValue({
-        data: null,
-        error: { message: 'Insufficient credits' },
-      });
+      creditAuthority.consumeCredits.mockRejectedValue(new Error('Insufficient credits'));
 
       const input = createUpscaleInput();
 
@@ -1131,32 +1127,24 @@ describe('ReplicateService', () => {
 
       await expect(service.processImage('user-123', input)).rejects.toThrow(ReplicateError);
 
-      expect(mockSupabaseRpc).not.toHaveBeenCalled();
+      expect(creditAuthority.consumeCredits).not.toHaveBeenCalled();
+      expect(creditAuthority.refundReservation).not.toHaveBeenCalled();
       expect(mockReplicateRun).not.toHaveBeenCalled();
     });
 
     test('should refund credits when Replicate call fails', async () => {
       mockReplicateRun.mockRejectedValue(new Error('Replicate API error'));
-      mockSupabaseRpc
-        .mockResolvedValueOnce({
-          data: [{ new_total_balance: 90 }],
-          error: null,
-        })
-        .mockResolvedValueOnce({
-          data: null,
-          error: null,
-        }); // refund_consumed_credits
 
       const input = createUpscaleInput();
 
       await expect(service.processImage('user-123', input)).rejects.toThrow();
 
       // Verify refund was called
-      expect(mockSupabaseRpc).toHaveBeenCalledWith('refund_processing_credit_reservation', {
-        p_user_id: 'user-123',
-        p_job_id: expect.any(String),
-        p_failure_reason: 'Credit refund for failed Replicate processing',
-      });
+      expect(creditAuthority.refundReservation).toHaveBeenCalledWith(
+        'user-123',
+        expect.any(String),
+        'Credit refund for failed Replicate processing'
+      );
     });
 
     test('should use pre-calculated creditCost from options', async () => {
@@ -1167,12 +1155,12 @@ describe('ReplicateService', () => {
 
       await service.processImage('user-123', input, options);
 
-      expect(mockSupabaseRpc).toHaveBeenCalledWith('consume_credits_v3', {
-        p_user_id: 'user-123',
-        p_amount: 25,
-        p_job_id: expect.any(String),
-        p_description: 'Image processing via Replicate (25 credits)',
-      });
+      expect(creditAuthority.consumeCredits).toHaveBeenCalledWith(
+        'user-123',
+        25,
+        expect.any(String),
+        'Image processing via Replicate (25 credits)'
+      );
       expect(calculateCreditCost).not.toHaveBeenCalled();
     });
   });
@@ -1256,10 +1244,13 @@ describe('ReplicateService', () => {
           ],
         },
       });
-      expect(mockSupabaseRpc).toHaveBeenCalledTimes(1);
-      expect(mockSupabaseRpc).toHaveBeenCalledWith(
-        'consume_credits_v3',
-        expect.objectContaining({ p_amount: quickCostAttribution.creditsCharged })
+      expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+      expect(creditAuthority.refundReservation).not.toHaveBeenCalled();
+      expect(creditAuthority.consumeCredits).toHaveBeenCalledWith(
+        'user-123',
+        quickCostAttribution.creditsCharged,
+        expect.any(String),
+        expect.any(String)
       );
     });
 
@@ -1321,7 +1312,8 @@ describe('ReplicateService', () => {
           }),
         })
       );
-      expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+      expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+      expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
     });
 
     test('should record one actual primary attempt when Quick succeeds immediately', async () => {
@@ -1412,16 +1404,14 @@ describe('ReplicateService', () => {
             },
           }
         );
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(1);
-        expect(mockSupabaseRpc).toHaveBeenNthCalledWith(
-          1,
-          'consume_credits_v3',
-          expect.objectContaining({ p_amount: 10 })
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledWith(
+          'user-123',
+          10,
+          expect.any(String),
+          expect.any(String)
         );
-        expect(mockSupabaseRpc).not.toHaveBeenCalledWith(
-          'refund_processing_credit_reservation',
-          expect.anything()
-        );
+        expect(creditAuthority.refundReservation).not.toHaveBeenCalled();
       } finally {
         useProductionRetry.enabled = false;
         vi.useRealTimers();
@@ -1449,12 +1439,12 @@ describe('ReplicateService', () => {
         expect(mockReplicateRun).toHaveBeenCalledTimes(2);
         expect(mockReplicateRun.mock.calls[0][0]).toBe('nightmareai/real-esrgan:test-version');
         expect(mockReplicateRun.mock.calls[1][0]).toBe('cjwbw/real-esrgan:fallback-test-version');
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
-        expect(mockSupabaseRpc).toHaveBeenLastCalledWith(
-          'refund_processing_credit_reservation',
-          expect.objectContaining({
-            p_failure_reason: 'Credit refund for failed Replicate processing',
-          })
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledWith(
+          'user-123',
+          expect.any(String),
+          'Credit refund for failed Replicate processing'
         );
       } finally {
         useProductionRetry.enabled = false;
@@ -1475,11 +1465,8 @@ describe('ReplicateService', () => {
         ).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
 
         expect(mockReplicateRun).toHaveBeenCalledTimes(1);
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
-        expect(mockSupabaseRpc).toHaveBeenLastCalledWith(
-          'refund_processing_credit_reservation',
-          expect.any(Object)
-        );
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
         recoveryModelEnabled.enabled = true;
@@ -1510,7 +1497,8 @@ describe('ReplicateService', () => {
 
         expect(mockReplicateRun).toHaveBeenCalledTimes(1);
         expect(mockReplicateRun.mock.calls[0][0]).toBe('nightmareai/real-esrgan:test-version');
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
       }
@@ -1537,7 +1525,8 @@ describe('ReplicateService', () => {
           'cjwbw/real-esrgan:fallback-test-version',
           expect.objectContaining({ input: expect.objectContaining({ upscale: 2 }) })
         );
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
       }
@@ -1559,7 +1548,8 @@ describe('ReplicateService', () => {
       });
 
       expect(mockReplicateRun).not.toHaveBeenCalled();
-      expect(mockSupabaseRpc).not.toHaveBeenCalled();
+      expect(creditAuthority.consumeCredits).not.toHaveBeenCalled();
+      expect(creditAuthority.refundReservation).not.toHaveBeenCalled();
     });
 
     test('should not recover an ambiguous timeout that mentions CUDA OOM', async () => {
@@ -1576,7 +1566,8 @@ describe('ReplicateService', () => {
         ).rejects.toMatchObject({ code: 'TIMEOUT' });
 
         expect(mockReplicateRun).toHaveBeenCalledTimes(1);
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
       }
@@ -1594,10 +1585,29 @@ describe('ReplicateService', () => {
         ).rejects.toMatchObject({ code: 'TIMEOUT' });
 
         expect(mockReplicateRun).toHaveBeenCalledTimes(1);
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
       }
+    });
+
+    test('refunds a reservation if Replicate returns an output after the route aborts', async () => {
+      const controller = new AbortController();
+      const input = createUpscaleInput({ originalWidth: 1200, originalHeight: 1200 });
+      mockReplicateRun.mockImplementationOnce(async () => {
+        controller.abort();
+        return 'https://replicate-output.com/late-output.png';
+      });
+
+      await expect(
+        service.processImage('user-123', input, { signal: controller.signal })
+      ).rejects.toMatchObject({ code: 'TIMEOUT' });
+      expect(creditAuthority.refundReservation).toHaveBeenCalledWith(
+        'user-123',
+        expect.any(String),
+        expect.any(String)
+      );
     });
 
     test('should complete a successful primary Quick request with one call', async () => {
@@ -1618,7 +1628,8 @@ describe('ReplicateService', () => {
             input: expect.objectContaining({ scale: 2, face_enhance: false }),
           })
         );
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).not.toHaveBeenCalled();
       } finally {
         useProductionRetry.enabled = false;
       }
@@ -1642,7 +1653,8 @@ describe('ReplicateService', () => {
 
         await resultAssertion;
         expect(mockReplicateRun).toHaveBeenCalledTimes(1);
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
         vi.useRealTimers();
@@ -1672,7 +1684,8 @@ describe('ReplicateService', () => {
         ).rejects.toMatchObject({ code: 'TIMEOUT' });
 
         expect(mockReplicateRun).toHaveBeenCalledTimes(1);
-        expect(mockSupabaseRpc).toHaveBeenCalledTimes(2);
+        expect(creditAuthority.consumeCredits).toHaveBeenCalledTimes(1);
+        expect(creditAuthority.refundReservation).toHaveBeenCalledTimes(1);
       } finally {
         useProductionRetry.enabled = false;
       }
@@ -1903,9 +1916,10 @@ describe('ReplicateService', () => {
       );
 
       // Verify refund was called
-      expect(mockSupabaseRpc).toHaveBeenCalledWith(
-        'refund_processing_credit_reservation',
-        expect.any(Object)
+      expect(creditAuthority.refundReservation).toHaveBeenCalledWith(
+        'user-123',
+        expect.any(String),
+        expect.any(String)
       );
     });
 
@@ -2051,15 +2065,7 @@ describe('ReplicateService', () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       mockReplicateRun.mockRejectedValue(new Error('Replicate failed'));
 
-      mockSupabaseRpc
-        .mockResolvedValueOnce({
-          data: [{ new_total_balance: 90 }],
-          error: null,
-        })
-        .mockResolvedValueOnce({
-          data: null,
-          error: { message: 'Refund failed' },
-        });
+      creditAuthority.refundReservation.mockRejectedValue(new Error('Refund failed'));
 
       const input = createUpscaleInput();
 
@@ -2102,8 +2108,7 @@ describe('ReplicateService', () => {
 
       await service.processImage('user-123', input);
 
-      const creditCall = mockSupabaseRpc.mock.calls[0];
-      const jobId = creditCall[1].p_job_id;
+      const jobId = creditAuthority.consumeCredits.mock.calls[0][2];
 
       expect(jobId).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i

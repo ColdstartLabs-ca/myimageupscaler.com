@@ -30,6 +30,19 @@ describe('GET /api/email/click', () => {
     });
   });
 
+  it('rejects a non-local destination returned by the service', async () => {
+    vi.mocked(getEmailLifecycleService).mockReturnValue({
+      verifyClickToken: vi.fn().mockReturnValue(true),
+      recordClick: vi.fn().mockResolvedValue({ redirectUrl: '//evil.example/path' }),
+    } as never);
+
+    const response = await GET(
+      new NextRequest('http://localhost/api/email/click?q=queue_1&url=%2Fupscale&token=ok')
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('location')).toBeNull();
+  });
+
   it('rejects unsafe redirect', async () => {
     vi.mocked(getEmailLifecycleService).mockReturnValue({
       verifyClickToken: vi.fn().mockReturnValue(true),

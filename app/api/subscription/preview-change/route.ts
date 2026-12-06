@@ -1,7 +1,10 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { verifyApiAuth } from '@/lib/middleware/auth';
+import { readD1ActiveSubscription } from '@server/cloudflare/subscription-management';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { stripe } from '@server/stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { readStripeSubscriptionPeriod } from '@server/stripe/subscription-period';
 import { serverEnv } from '@shared/config/env';
 import { getPlanForPriceId, assertKnownPriceId } from '@shared/config/stripe';
 import { getBasePriceIdByPlanKey } from '@shared/config/pricing-regions';
@@ -41,38 +44,10 @@ interface IPreviewChangeResponse {
 export async function POST(request: NextRequest) {
   try {
     // 1. Authenticate user
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Missing authorization header',
-          },
-        },
-        { status: 401 }
-      );
-    }
-
-    const token = authHeader.replace('Bearer ', '');
-    const {
-      data: { user },
-      error: authError,
-    } = await supabaseAdmin.auth.getUser(token);
-
-    if (authError || !user) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Invalid authentication token',
-          },
-        },
-        { status: 401 }
-      );
-    }
+    const database = configuredApplicationDatabase();
+    const auth = await verifyApiAuth(request);
+    if ('error' in auth) return auth.error;
+    const { user } = auth;
 
     // 2. Parse and validate request body with Zod schema
     let body: IPreviewChangeRequest;
@@ -147,17 +122,10 @@ export async function POST(request: NextRequest) {
     }
 
     // 4. Get user's current subscription
-    const { data: currentSubscription, error: subError } = await supabaseAdmin
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id)
-      .in('status', ['active', 'trialing'])
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+    const currentSubscription = await readD1ActiveSubscription(database, user.id);
 
     // Return 400 if no active subscription (same as change endpoint)
-    if (subError || !currentSubscription) {
+    if (!currentSubscription) {
       return NextResponse.json(
         {
           success: false,
@@ -211,13 +179,17 @@ export async function POST(request: NextRequest) {
     }
 
     // 6. Get user's Stripe customer ID and subscription tier
-    const { data: profile, error: profileError } = await supabaseAdmin
-      .from('profiles')
-      .select('stripe_customer_id, subscription_tier')
-      .eq('id', user.id)
-      .single();
+    const profile = (
+      await database.batch([
+        database
+          .prepare('SELECT stripe_customer_id, subscription_tier FROM profiles WHERE id = ?')
+          .bind(user.id),
+      ])
+    )[0].results[0] as
+      | { stripe_customer_id: string | null; subscription_tier: string | null }
+      | undefined;
 
-    if (profileError || !profile?.stripe_customer_id) {
+    if (!profile?.stripe_customer_id) {
       return NextResponse.json(
         {
           success: false,
@@ -238,31 +210,19 @@ export async function POST(request: NextRequest) {
         currentPriceId = canonicalCurrentPriceId;
         currentPlan = getPlanForPriceId(canonicalCurrentPriceId);
 
-        const { error: canonicalizeError } = await supabaseAdmin
-          .from('subscriptions')
-          .update({
-            price_id: canonicalCurrentPriceId,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', currentSubscription.id);
-
-        if (canonicalizeError) {
-          console.error('[PREVIEW_CHANGE_CANONICALIZE_PRICE_ERROR]', {
-            subscriptionId: currentSubscription.id,
-            userId: user.id,
-            existingPriceId,
-            canonicalCurrentPriceId,
-            error: canonicalizeError,
-          });
-        } else {
-          console.log('[PREVIEW_CHANGE_CANONICALIZE_PRICE]', {
-            subscriptionId: currentSubscription.id,
-            userId: user.id,
-            existingPriceId,
-            canonicalCurrentPriceId,
-            subscriptionTier: profile.subscription_tier,
-          });
-        }
+        await database.batch([
+          database
+            .prepare(
+              'UPDATE subscriptions SET price_id = ?, updated_at = ? WHERE id = ? AND user_id = ? AND price_id IS ?'
+            )
+            .bind(
+              canonicalCurrentPriceId,
+              new Date().toISOString(),
+              currentSubscription.id,
+              user.id,
+              existingPriceId
+            ),
+        ]);
       }
     }
 
@@ -351,12 +311,7 @@ export async function POST(request: NextRequest) {
 
         // For downgrades: no proration, just get the period end date
         if (isDowngradeChange) {
-          const subscriptionUnknown = subscription as unknown as {
-            current_period_start?: number;
-            current_period_end?: number;
-          };
-          const periodStart = subscriptionUnknown.current_period_start;
-          const periodEnd = subscriptionUnknown.current_period_end;
+          const { start: periodStart, end: periodEnd } = readStripeSubscriptionPeriod(subscription);
 
           const periodStartISO = periodStart
             ? dayjs.unix(periodStart).toISOString()

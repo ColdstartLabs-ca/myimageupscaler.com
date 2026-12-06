@@ -2,20 +2,13 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
 // Mock all dependencies
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
-
 vi.mock('@server/rateLimit', () => ({
   rateLimit: { limit: vi.fn() },
   publicRateLimit: { limit: vi.fn() },
 }));
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://test.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   serverEnv: {
     ENV: 'test',
     AMPLITUDE_API_KEY: 'test_amplitude_api_key',
@@ -23,8 +16,9 @@ vi.mock('@shared/config/env', () => ({
   isDevelopment: () => false,
 }));
 
-vi.mock('@shared/utils/supabase/middleware', () => ({
-  updateSession: vi.fn(),
+vi.mock('@lib/middleware/auth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@lib/middleware/auth')>()),
+  handlePageAuth: vi.fn(),
 }));
 
 describe('Authentication Middleware', () => {
@@ -67,11 +61,11 @@ describe('Authentication Middleware', () => {
     test('should apply security headers to page responses', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response with NextResponse.next()
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response with NextResponse.next()
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/', {
@@ -90,11 +84,11 @@ describe('Authentication Middleware', () => {
     test('should redirect URLs with only tracking params to clean URL', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       // Use ref param which is still a tracking param
@@ -113,11 +107,11 @@ describe('Authentication Middleware', () => {
     test('should preserve login and next query params (auth flow params)', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/?login=1&next=/dashboard', {
@@ -133,11 +127,11 @@ describe('Authentication Middleware', () => {
     test('should preserve signup query param (functional param)', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/?signup=1', {
@@ -153,11 +147,11 @@ describe('Authentication Middleware', () => {
     test('should redirect URLs with UTM parameters to clean URL', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest(
@@ -177,11 +171,11 @@ describe('Authentication Middleware', () => {
     test('should redirect URLs with Facebook Click ID to clean URL', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/?fbclid=abc123', {
@@ -198,11 +192,11 @@ describe('Authentication Middleware', () => {
     test('should redirect URLs with Google Click ID to clean URL', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/?gclid=xyz789', {
@@ -219,11 +213,11 @@ describe('Authentication Middleware', () => {
     test('should preserve non-tracking query parameters', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/?page=2&sort=name', {
@@ -239,11 +233,11 @@ describe('Authentication Middleware', () => {
     test('should strip tracking params while preserving functional params', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       // signup is now a functional param, use ref and utm_source as tracking params
@@ -261,11 +255,11 @@ describe('Authentication Middleware', () => {
     test('should preserve original tracking params in headers for app use', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/?page=2&ref=newsletter', {
@@ -284,11 +278,11 @@ describe('Authentication Middleware', () => {
     test('should handle multiple tracking parameters together', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       // Only use actual tracking params (ref, utm_*, fbclid, gclid, msclkid)
@@ -309,11 +303,11 @@ describe('Authentication Middleware', () => {
     test('should handle tracking params on pSEO pages', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/tools/ai-upscaler?utm_source=google', {
@@ -333,11 +327,11 @@ describe('Authentication Middleware', () => {
     test('should handle tracking params on localized pages', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return a response
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return a response
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: null,
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/es/tools/ai-upscaler?utm_source=google', {
@@ -359,11 +353,11 @@ describe('Authentication Middleware', () => {
     test('should allow authenticated user to access /pt/dashboard', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return an authenticated user
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return an authenticated user
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: { id: 'user-123', email: 'test@example.com' },
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/pt/dashboard', {
@@ -379,11 +373,11 @@ describe('Authentication Middleware', () => {
     test('should set locale cookie for locale-prefixed dashboard paths', async () => {
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return an authenticated user
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return an authenticated user
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: { id: 'user-123', email: 'test@example.com' },
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       const request = new NextRequest('http://localhost/pt/dashboard', {
@@ -441,11 +435,11 @@ describe('Authentication Middleware', () => {
       // Import the helper functions are tested implicitly through middleware behavior
       const { middleware } = await import('../../middleware');
 
-      // Mock updateSession to return an authenticated user
-      const { updateSession } = await import('@shared/utils/supabase/middleware');
-      (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      // Mock handlePageAuth to return an authenticated user
+      const { handlePageAuth } = await import('@lib/middleware/auth');
+      (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
         user: { id: 'user-123', email: 'test@example.com' },
-        supabaseResponse: NextResponse.next(),
+        response: NextResponse.next(),
       });
 
       // Test various locale-prefixed dashboard paths

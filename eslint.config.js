@@ -326,13 +326,6 @@ export default [
       'import/no-default-export': 'off',
     },
   },
-  // Repository files - allow 'any' for TypeScript generic workarounds with Supabase types
-  {
-    files: ['shared/repositories/**/*.ts'],
-    rules: {
-      '@typescript-eslint/no-explicit-any': 'warn', // Allow 'any' for Supabase type constraints
-    },
-  },
   // Cloudflare Workers - use Workers runtime globals and require default exports
   {
     files: ['workers/**/*.ts'],

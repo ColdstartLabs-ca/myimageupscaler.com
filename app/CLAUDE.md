@@ -21,7 +21,7 @@ This directory contains the Next.js 15 App Router structure with all route handl
 
 - `app/api/` - All API endpoints
   - Stripe webhooks (`/api/webhooks/stripe`)
-  - Supabase authentication endpoints
+  - Better Auth endpoints
   - File upload and processing endpoints
 
 ### Layouts

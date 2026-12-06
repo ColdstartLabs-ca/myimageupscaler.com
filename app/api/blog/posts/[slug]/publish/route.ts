@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateBlogPaths } from '@lib/blog/revalidate-blog-paths';
+import { notifyBlogIndexNow } from '@lib/blog/notify-blog-indexnow';
 import { verifyBlogApiAuth, blogApiErrorResponse } from '@lib/middleware/blogApiAuth';
 import { publishBlogPost, getBlogPostBySlug } from '@server/services/blog.service';
 import { type ISingleResponse } from '@shared/validation/blog.schema';
@@ -68,6 +69,9 @@ export async function POST(
       // Log but don't fail the request if revalidation fails
       logger.warn('Failed to revalidate paths', { error: revalidateError });
     }
+
+    // Announce the newly public URL to IndexNow; failures never fail the publish.
+    await notifyBlogIndexNow(post);
 
     const response: ISingleResponse<typeof post> = {
       success: true,

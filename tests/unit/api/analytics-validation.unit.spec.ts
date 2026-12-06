@@ -17,13 +17,6 @@ const mockLogger = {
 };
 
 // Mock dependencies
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    auth: {
-      getUser: vi.fn(() => Promise.resolve({ data: { user: null }, error: null })),
-    },
-  },
-}));
 
 vi.mock('@server/analytics', () => ({
   trackServerEvent: vi.fn(() => Promise.resolve(true)),

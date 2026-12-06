@@ -30,11 +30,24 @@ step_preflight() {
     # Webhook endpoint must subscribe to all required event types
     _check_stripe_webhook_events
 
+    # D1 ids filled in
+    _check_cutover_config
+
     # Cron worker config must stay in sync with router, endpoints, and manual triggers
     _check_cron_setup
 
     # Stripe products check (informational only)
     check_stripe_products
+}
+
+# wrangler.json is the deployed state. A placeholder D1 id means the databases were never created.
+_check_cutover_config() {
+    local config="$PROJECT_ROOT/wrangler.json"
+
+    if jq -e '[.d1_databases[]? | select(.database_id | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") | not)] | length > 0' "$config" >/dev/null; then
+        log_error "wrangler.json has a D1 database_id that is not a UUID (placeholder). Create the production D1 databases and fill in the ids."
+    fi
+    log_success "D1 configuration"
 }
 
 # The R2 keys use the same Cloudflare account endpoint, so a deploy without them

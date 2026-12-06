@@ -66,7 +66,9 @@ export const NavBar = (): JSX.Element => {
   };
 
   // Check if user is authenticated through email/password
-  const isPasswordUser = user?.provider === AuthProvider.EMAIL;
+  const isPasswordUser = user?.native
+    ? user.canChangePassword === true
+    : user?.provider === AuthProvider.EMAIL;
 
   return (
     <>
@@ -298,7 +300,7 @@ export const NavBar = (): JSX.Element => {
                   <button
                     data-testid="nav-upgrade-button"
                     onClick={() => setShowUpgradeModal(true)}
-                    className="hidden md:inline-flex items-center gap-1.5 rounded-xl text-sm font-black transition-all gradient-cta shine-effect text-white h-10 px-3 sm:px-5 py-2"
+                    className="hidden md:inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl text-sm font-black transition-all gradient-cta shine-effect text-white h-10 px-3 sm:px-5 py-2"
                   >
                     <Zap className="w-4 h-4" />
                     {t('viewPlans')}

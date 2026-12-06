@@ -1,10 +1,6 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
-
 vi.mock('@server/rateLimit', () => ({
   rateLimit: { limit: vi.fn() },
   publicRateLimit: { limit: vi.fn() },
@@ -12,8 +8,6 @@ vi.mock('@server/rateLimit', () => ({
 
 vi.mock('@shared/config/env', () => ({
   clientEnv: {
-    SUPABASE_URL: 'https://test.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
     PRIMARY_DOMAIN: 'myimageupscaler.com',
   },
   serverEnv: {
@@ -25,8 +19,9 @@ vi.mock('@shared/config/env', () => ({
   isDevelopment: () => false,
 }));
 
-vi.mock('@shared/utils/supabase/middleware', () => ({
-  updateSession: vi.fn(),
+vi.mock('@lib/middleware/auth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@lib/middleware/auth')>()),
+  handlePageAuth: vi.fn(),
 }));
 
 describe('pSEO middleware auth CPU guard', () => {
@@ -34,9 +29,9 @@ describe('pSEO middleware auth CPU guard', () => {
     vi.clearAllMocks();
   });
 
-  test('does not refresh Supabase session for public unlocalized pSEO pages', async () => {
+  test('does not read the session for public unlocalized pSEO pages', async () => {
     const { middleware } = await import('../../../middleware');
-    const { updateSession } = await import('@shared/utils/supabase/middleware');
+    const { handlePageAuth } = await import('@lib/middleware/auth');
 
     const request = new NextRequest('http://localhost/tools/ai-image-upscaler', {
       method: 'GET',
@@ -44,17 +39,17 @@ describe('pSEO middleware auth CPU guard', () => {
 
     const response = await middleware(request);
 
-    expect(updateSession).not.toHaveBeenCalled();
+    expect(handlePageAuth).not.toHaveBeenCalled();
     expect(response.status).toBe(200);
     expect(response.headers.get('X-Frame-Options')).toBe('DENY');
   });
 
-  test('still refreshes Supabase session for locale-prefixed dashboard routes', async () => {
+  test('still reads the session for locale-prefixed dashboard routes', async () => {
     const { middleware } = await import('../../../middleware');
-    const { updateSession } = await import('@shared/utils/supabase/middleware');
-    (updateSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+    const { handlePageAuth } = await import('@lib/middleware/auth');
+    (handlePageAuth as ReturnType<typeof vi.fn>).mockResolvedValue({
       user: { id: 'user-123', email: 'test@example.com' },
-      supabaseResponse: NextResponse.next(),
+      response: NextResponse.next(),
     });
 
     const request = new NextRequest('http://localhost/pt/dashboard', {
@@ -63,7 +58,7 @@ describe('pSEO middleware auth CPU guard', () => {
 
     const response = await middleware(request);
 
-    expect(updateSession).toHaveBeenCalledTimes(1);
+    expect(handlePageAuth).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(200);
   });
 });

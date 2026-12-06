@@ -13,7 +13,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const logger = createLogger(request, 'provider-health-cron');
 
   try {
-    if (request.headers.get('x-cron-secret') !== serverEnv.CRON_SECRET) {
+    if (!serverEnv.CRON_SECRET || request.headers.get('x-cron-secret') !== serverEnv.CRON_SECRET) {
       logger.warn('Unauthorized provider health cron request');
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

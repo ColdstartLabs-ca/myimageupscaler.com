@@ -62,7 +62,6 @@ export function isTestEnvironment(): boolean {
     serverEnv.PLAYWRIGHT_TEST === '1'
   );
   // REMOVED: Stripe key check - staging environments use test keys but need rate limiting
-  // REMOVED: Supabase URL check - not reliable indicator of test environment
   // REMOVED: Amplitude key check - not reliable indicator of test environment
 }
 

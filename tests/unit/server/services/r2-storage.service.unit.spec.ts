@@ -24,6 +24,7 @@ import {
   put,
   R2_PRIVATE_BUCKET,
   R2_PUBLIC_BUCKET,
+  restoreGalleryArchive,
 } from '@server/services/r2-storage.service';
 import { presignGetUrl, presignHeadUrl, presignPutUrl } from '@server/services/r2-presign.mjs';
 
@@ -62,6 +63,30 @@ describe('r2-storage.service', () => {
     mocks.serverEnv.CLOUDFLARE_ACCOUNT_ID = 'acct-123';
     mocks.serverEnv.R2_ACCESS_KEY_ID = 'test-access-key';
     mocks.serverEnv.R2_SECRET_ACCESS_KEY = 'test-secret-key';
+  });
+
+  it('rejects an archive redirect without following it or attempting the copy', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 307,
+        headers: { location: 'https://redirect.example.test/archive' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      restoreGalleryArchive({
+        imageId: '12345678-1234-4234-8234-123456789abc',
+        sha256: 'a'.repeat(64),
+        storagePath: 'fixture/gallery.webp',
+        archiveEtag: '"archive"',
+        sourceEtag: '"original"',
+        sizeBytes: 10,
+      })
+    ).rejects.toThrow('Archive HEAD failed: 307');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new Request(fetchMock.mock.calls[0][0], fetchMock.mock.calls[0][1]).redirect).toBe(
+      'manual'
+    );
   });
 
   it('presigns a PUT bound to the PUT method, content type, size and expiry', async () => {

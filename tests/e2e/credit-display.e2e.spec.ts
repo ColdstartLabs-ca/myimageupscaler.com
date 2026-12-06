@@ -1,9 +1,9 @@
 import { expect, test } from '../test-fixtures';
 import type { Page } from '@playwright/test';
-import { setupAuthenticatedStateWithSupabase } from '../helpers/auth-helpers';
+import { setupAuthenticatedStateWithMocks } from '../helpers/auth-helpers';
 
 async function openActiveWorkspace(page: Page): Promise<void> {
-  await setupAuthenticatedStateWithSupabase(page, {
+  await setupAuthenticatedStateWithMocks(page, {
     subscription: {
       id: 'sub-credit-display',
       status: 'active',

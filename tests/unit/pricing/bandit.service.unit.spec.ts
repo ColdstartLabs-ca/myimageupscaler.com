@@ -9,15 +9,23 @@ import { sampleBeta, selectBanditArm, recordBanditConversion } from '@/lib/prici
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
-const mockFrom = vi.fn();
-const mockRpc = vi.fn();
+const mockBatch = vi.fn();
+const mockPrepare = vi.fn();
+const mockBind = vi.fn();
+const mockImpression = vi.fn();
+const mockConversion = vi.fn();
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: (...args: unknown[]) => mockFrom(...args),
-    rpc: (...args: unknown[]) => mockRpc(...args),
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({ prepare: mockPrepare, batch: mockBatch }),
 }));
+vi.mock('@server/cloudflare/bandits.mjs', () => ({
+  recordD1PricingImpression: (...args: unknown[]) => mockImpression(...args),
+  recordD1PricingConversion: (...args: unknown[]) => mockConversion(...args),
+}));
+
+function useArms(arms: unknown[]) {
+  mockBatch.mockResolvedValue([{ results: arms }]);
+}
 
 // ─── sampleBeta ───────────────────────────────────────────────────────────────
 
@@ -77,39 +85,32 @@ describe('sampleBeta', () => {
 describe('selectBanditArm', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRpc.mockResolvedValue({ data: true, error: null });
+    mockBind.mockReturnValue('statement');
+    mockPrepare.mockReturnValue({ bind: mockBind });
+    mockImpression.mockResolvedValue(undefined);
+    mockConversion.mockResolvedValue(undefined);
   });
 
   it('returns null for standard region', async () => {
     const result = await selectBanditArm('standard');
     expect(result).toBeNull();
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockPrepare).not.toHaveBeenCalled();
   });
 
   it('returns null when DB query fails', async () => {
-    mockFrom.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ data: null, error: new Error('DB error') }),
-        }),
-      }),
-    });
+    mockBatch.mockRejectedValue(new Error('DB error'));
 
     const result = await selectBanditArm('south_asia');
     expect(result).toBeNull();
+    expect(mockImpression).not.toHaveBeenCalled();
   });
 
   it('returns null when no active arms exist', async () => {
-    mockFrom.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ data: [], error: null }),
-        }),
-      }),
-    });
+    useArms([]);
 
     const result = await selectBanditArm('south_asia');
     expect(result).toBeNull();
+    expect(mockBind).toHaveBeenCalledWith('south_asia');
   });
 
   it('returns a valid IBanditResult when arms exist', async () => {
@@ -132,26 +133,14 @@ describe('selectBanditArm', () => {
       },
     ];
 
-    mockFrom.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ data: arms, error: null }),
-        }),
-      }),
-      update: vi.fn().mockReturnValue({
-        eq: vi.fn().mockResolvedValue({ error: null }),
-      }),
-    });
+    useArms(arms);
 
     const result = await selectBanditArm('south_asia');
     expect(result).not.toBeNull();
     expect(result!.isBanditArm).toBe(true);
     expect([1, 2]).toContain(result!.armId);
     expect([50, 65]).toContain(result!.discountPercent);
-    expect(mockRpc).toHaveBeenCalledWith(
-      'increment_pricing_bandit_arm',
-      expect.objectContaining({ p_impressions: 1 })
-    );
+    expect(mockImpression).toHaveBeenCalledWith(expect.anything(), result!.armId);
   });
 
   it('selected armId matches arm discountPercent', async () => {
@@ -174,16 +163,7 @@ describe('selectBanditArm', () => {
       },
     ];
 
-    mockFrom.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ data: arms, error: null }),
-        }),
-      }),
-      update: vi.fn().mockReturnValue({
-        eq: vi.fn().mockResolvedValue({ error: null }),
-      }),
-    });
+    useArms(arms);
 
     // Run many times: selected arm's discountPercent must match its id
     for (let i = 0; i < 20; i++) {
@@ -216,16 +196,7 @@ describe('selectBanditArm', () => {
       },
     ];
 
-    mockFrom.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ data: arms, error: null }),
-        }),
-      }),
-      update: vi.fn().mockReturnValue({
-        eq: vi.fn().mockResolvedValue({ error: null }),
-      }),
-    });
+    useArms(arms);
 
     let arm20Wins = 0;
     const N = 50;
@@ -243,31 +214,22 @@ describe('selectBanditArm', () => {
 describe('recordBanditConversion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockConversion.mockResolvedValue(undefined);
   });
 
-  it('increments conversions and revenue_cents atomically', async () => {
-    await recordBanditConversion(5, 900);
-    expect(mockRpc).toHaveBeenCalledWith(
-      'increment_pricing_bandit_arm',
-      expect.objectContaining({
-        p_arm_id: 5,
-        p_conversions: 1,
-        p_revenue_cents: 900,
-      })
-    );
+  it('records the conversion and revenue for the arm once per purchase', async () => {
+    await recordBanditConversion(5, 900, 'purchase_1');
+    expect(mockConversion).toHaveBeenCalledWith(expect.anything(), 5, 900, 'purchase_1');
   });
 
-  it('handles DB counter error gracefully without throwing', async () => {
-    mockRpc.mockResolvedValue({ data: null, error: new Error('DB error') });
-
-    // Should not throw
-    await expect(recordBanditConversion(1, 500)).resolves.toBeUndefined();
+  it('does not record a conversion without a purchase identifier', async () => {
+    await expect(recordBanditConversion(5, 900)).resolves.toBeUndefined();
+    expect(mockConversion).not.toHaveBeenCalled();
   });
 
-  it('handles a failed counter update gracefully without throwing', async () => {
-    mockRpc.mockResolvedValue({ data: null, error: new Error('Update failed') });
+  it('handles a D1 counter error gracefully without throwing', async () => {
+    mockConversion.mockRejectedValue(new Error('DB error'));
 
-    // Should not throw
-    await expect(recordBanditConversion(1, 500)).resolves.toBeUndefined();
+    await expect(recordBanditConversion(1, 500, 'purchase_2')).resolves.toBeUndefined();
   });
 });

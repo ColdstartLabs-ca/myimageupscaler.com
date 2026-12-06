@@ -22,7 +22,7 @@ Use when:
 - Testing individual functions, services, utilities
 - Testing React components with React Testing Library
 - Testing API handlers in isolation
-- Need to mock external dependencies (Stripe, Supabase, etc.)
+- Need to mock external dependencies (Stripe, D1, etc.)
 
 **Key patterns**: Dynamic imports, vi.mock, module caching avoidance
 

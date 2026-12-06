@@ -1,6 +1,12 @@
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import { verifyApiAuth } from '@/lib/middleware/auth';
+import { subscriptionHasD1Price } from '@server/cloudflare/subscription-sync';
+import {
+  clearD1ScheduledChange,
+  readD1ActiveSubscription,
+} from '@server/cloudflare/subscription-management';
 import { NextRequest, NextResponse } from 'next/server';
 import { stripe } from '@server/stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 
 /**
@@ -10,50 +16,15 @@ import { serverEnv } from '@shared/config/env';
 export async function POST(request: NextRequest) {
   try {
     // 1. Authenticate user
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Missing authorization header',
-          },
-        },
-        { status: 401 }
-      );
-    }
-
-    const token = authHeader.replace('Bearer ', '');
-    const {
-      data: { user },
-      error: authError,
-    } = await supabaseAdmin.auth.getUser(token);
-
-    if (authError || !user) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'UNAUTHORIZED',
-            message: 'Invalid authentication token',
-          },
-        },
-        { status: 401 }
-      );
-    }
+    const database = configuredApplicationDatabase();
+    const auth = await verifyApiAuth(request);
+    if ('error' in auth) return auth.error;
+    const user = auth.user;
 
     // 2. Get user's current subscription
-    const { data: subscription, error: subError } = await supabaseAdmin
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id)
-      .in('status', ['active', 'trialing'])
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+    const subscription = await readD1ActiveSubscription(database, user.id);
 
-    if (subError || !subscription) {
+    if (!subscription) {
       return NextResponse.json(
         {
           success: false,
@@ -87,51 +58,58 @@ export async function POST(request: NextRequest) {
       scheduledDate: subscription.scheduled_change_date,
     });
 
-    // 4. Handle test mode
-    if (serverEnv.STRIPE_SECRET_KEY?.includes('dummy_key') || serverEnv.ENV === 'test') {
-      // Mock: Just clear the database fields
-      await supabaseAdmin
-        .from('subscriptions')
-        .update({
-          scheduled_price_id: null,
-          scheduled_change_date: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', subscription.id);
-
-      return NextResponse.json({
-        success: true,
-        data: {
-          message: 'Scheduled change canceled successfully',
-          mock: true,
+    const mock = serverEnv.STRIPE_SECRET_KEY?.includes('dummy_key') || serverEnv.ENV === 'test';
+    const changed = () =>
+      NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: 'SCHEDULE_CHANGED',
+            message: 'The scheduled plan changed. Refresh before trying again.',
+          },
         },
-      });
+        { status: 409 }
+      );
+
+    if (!mock) {
+      const stripeSubscription = await stripe.subscriptions.retrieve(subscription.id);
+      const schedule = stripeSubscription.schedule;
+      const scheduleId = typeof schedule === 'string' ? schedule : schedule?.id;
+
+      if (!scheduleId && !subscriptionHasD1Price(stripeSubscription, subscription.price_id))
+        return changed();
+
+      if (scheduleId) {
+        const currentSchedule =
+          typeof schedule === 'string'
+            ? await stripe.subscriptionSchedules.retrieve(scheduleId)
+            : schedule;
+        const effective = Date.parse(subscription.scheduled_change_date ?? '') / 1000;
+        const owner = currentSchedule?.subscription;
+        const matches =
+          (typeof owner === 'string' ? owner : owner?.id) === subscription.id &&
+          effective > Date.now() / 1000 &&
+          currentSchedule?.phases.some(
+            phase =>
+              phase.start_date === effective &&
+              phase.items.some(
+                item =>
+                  (typeof item.price === 'string' ? item.price : item.price.id) ===
+                  subscription.scheduled_price_id
+              )
+          );
+        if (!matches) return changed();
+        const released = await stripe.subscriptionSchedules.release(
+          scheduleId,
+          { preserve_cancel_date: true },
+          { idempotencyKey: 'cancel-plan-schedule:' + scheduleId }
+        );
+        if (released.status !== 'released')
+          throw new Error('Stripe did not confirm schedule release');
+      }
     }
 
-    // 5. Get the Stripe subscription to find the schedule
-    const stripeSubscription = await stripe.subscriptions.retrieve(subscription.id);
-    const scheduleId = stripeSubscription.schedule;
-
-    if (scheduleId && typeof scheduleId === 'string') {
-      // Release the schedule - this converts back to a regular subscription
-      // keeping the current plan without changes
-      await stripe.subscriptionSchedules.release(scheduleId);
-
-      console.log('[CANCEL_SCHEDULED_STRIPE_RELEASED]', {
-        userId: user.id,
-        scheduleId,
-      });
-    }
-
-    // 6. Clear our database fields
-    await supabaseAdmin
-      .from('subscriptions')
-      .update({
-        scheduled_price_id: null,
-        scheduled_change_date: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', subscription.id);
+    if (!(await clearD1ScheduledChange(database, user.id, subscription))) return changed();
 
     console.log('[CANCEL_SCHEDULED_COMPLETE]', {
       userId: user.id,
@@ -142,6 +120,7 @@ export async function POST(request: NextRequest) {
       success: true,
       data: {
         message: 'Scheduled change canceled successfully',
+        ...(mock && { mock: true }),
       },
     });
   } catch (error: unknown) {

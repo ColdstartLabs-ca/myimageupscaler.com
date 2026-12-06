@@ -1,10 +1,10 @@
 import { test, expect } from '../test-fixtures';
-import { setupAuthenticatedStateWithSupabase } from '../helpers/auth-helpers';
+import { setupAuthenticatedStateWithMocks } from '../helpers/auth-helpers';
 
 test('low-balance prior buyer opens their last pack while all packs remain available', async ({
   page,
 }) => {
-  await setupAuthenticatedStateWithSupabase(page, {
+  await setupAuthenticatedStateWithMocks(page, {
     id: 'repeat-pack-buyer',
     email: 'repeat@example.com',
     role: 'user',

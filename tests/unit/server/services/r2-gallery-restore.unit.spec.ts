@@ -85,7 +85,7 @@ describe('restoreGalleryArchive', () => {
     expect(putRequest.headers.get('x-amz-copy-source')).toBe(`/miu-private/${ARCHIVE_KEY}`);
     expect(putRequest.headers.get('x-amz-copy-source-if-match')).toBe(ARCHIVE_ETAG);
     expect(putRequest.headers.get('cf-copy-destination-if-none-match')).toBe('*');
-    expect(putRequest.redirect).toBe('error');
+    expect(putRequest.redirect).toBe('manual');
     expect(putRequest.cache).toBe('no-store');
   });
 

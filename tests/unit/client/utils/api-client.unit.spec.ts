@@ -2,16 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ENHANCEMENT_SETTINGS, type IUpscaleConfig } from '@/shared/types/coreflow.types';
 
 const mocks = vi.hoisted(() => ({
-  getSession: vi.fn(),
   track: vi.fn(),
-}));
-
-vi.mock('@shared/utils/supabase/client', () => ({
-  createClient: vi.fn(() => ({
-    auth: {
-      getSession: mocks.getSession,
-    },
-  })),
 }));
 
 vi.mock('@client/analytics', () => ({
@@ -44,9 +35,6 @@ const config: IUpscaleConfig = {
 describe('upscale API response handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getSession.mockResolvedValue({
-      data: { session: { access_token: 'token-123' } },
-    });
     class LoadingImage {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
@@ -405,7 +393,6 @@ describe('upscale API response handling', () => {
       '/api/upscale/failure-observation',
       expect.objectContaining({
         method: 'POST',
-        headers: expect.objectContaining({ Authorization: 'Bearer token-123' }),
         body: JSON.stringify({
           status: 503,
           rayId: 'abc-123',
@@ -653,7 +640,6 @@ describe('upscale API response handling', () => {
       expect(fixture.fetchMock).toHaveBeenCalledWith(
         statusUrl,
         expect.objectContaining({
-          headers: { Authorization: 'Bearer token-123' },
           cache: 'no-store',
         })
       );
@@ -919,6 +905,31 @@ describe('upscale API response handling', () => {
       expect(fetchMock.mock.calls[1][1]?.body).toBe(
         JSON.stringify({ reservationJobId: jobId, deliveryToken: token })
       );
+    });
+    it('polls an accepted job with the native cookie alone and sends no bearer header', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ jobId, status: 'processing', retryAfterMs: 0 }))
+        .mockResolvedValueOnce(
+          Response.json({
+            success: true,
+            jobId,
+            status: 'ready',
+            mimeType: 'image/png',
+            processing: {
+              reservationJobId: jobId,
+              deliveryToken: token,
+              creditsUsed: 1,
+              creditsRemaining: 4,
+            },
+          })
+        )
+        .mockResolvedValueOnce(new Response(new Blob(['image-bytes']), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await expect(resumeAsyncUpscale(jobId)).resolves.toMatchObject({ jobId, durable: true });
+      expect(fetchMock.mock.calls[1][0]).toBe(statusUrl);
+      expect(fetchMock.mock.calls[1][1]?.headers).toBeUndefined();
     });
   });
 

@@ -25,13 +25,22 @@ const SECRETS_STEP = 'scripts/deploy/steps/05-secrets.sh';
  * default. Each must reach the Worker, so each must be in the allowlist.
  */
 const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
-  { name: 'SUPABASE_SERVICE_ROLE_KEY', consumer: 'server/supabase/supabaseAdmin.ts' },
   { name: 'STRIPE_SECRET_KEY', consumer: 'app/api/checkout/route.ts' },
   { name: 'STRIPE_WEBHOOK_SECRET', consumer: 'app/api/webhooks/stripe/route.ts' },
   { name: 'REPLICATE_API_TOKEN', consumer: 'server/services/replicate.service.ts' },
   { name: 'GEMINI_API_KEY', consumer: 'server/services/image-generation.service.ts' },
   { name: 'BREVO_API_KEY', consumer: 'server/services/email-providers' },
   { name: 'CRON_SECRET', consumer: 'app/api/cron/*' },
+  { name: 'BETTER_AUTH_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'CUTOVER_OPERATOR_TOKEN', consumer: 'server/cloudflare/cutover-operator.mjs' },
+  { name: 'NEXT_PUBLIC_GOOGLE_CLIENT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'GOOGLE_CLIENT_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'NEXT_PUBLIC_FACEBOOK_CLIENT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'FACEBOOK_CLIENT_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'NEXT_PUBLIC_AZURE_CLIENT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'AZURE_CLIENT_SECRET', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'AZURE_TENANT_ID', consumer: 'app/api/auth/[...path]/route.ts' },
+  { name: 'FREE_CREDIT_GRANT_SALT', consumer: 'server/cloudflare/credit-authority.mjs' },
   { name: 'BLOG_API_KEY', consumer: 'lib/middleware/blogApiAuth.ts' },
   { name: 'GA4_API_SECRET', consumer: 'server/analytics/analyticsService.ts' },
   { name: 'AMPLITUDE_SECRET_KEY', consumer: 'server/services/amplitude-cohort.service.ts' },
@@ -39,7 +48,6 @@ const REQUIRED_AT_RUNTIME: { name: string; consumer: string }[] = [
   { name: 'GSC_PRIVATE_KEY', consumer: 'app/api/cron/refresh-3kings-sitemap/route.ts' },
   { name: 'GSC_SERVICE_ACCOUNT_EMAIL', consumer: 'app/api/cron/refresh-3kings-sitemap/route.ts' },
   { name: 'GSC_SITE_URL', consumer: 'app/api/cron/refresh-3kings-sitemap/route.ts' },
-  { name: 'OUTRANK_WEBHOOK_SECRET', consumer: 'app/api/webhooks/outrank/route.ts' },
   { name: 'OPENROUTER_API_KEY', consumer: 'server/services/openrouter.service.ts' },
   { name: 'CLOUDFLARE_API_TOKEN', consumer: 'server/services/cloudflareImages.service.ts' },
   { name: 'R2_ACCESS_KEY_ID', consumer: 'server/services/r2-storage.service.ts' },
@@ -69,7 +77,7 @@ describe('Worker secret allowlist', () => {
   it('parses the allowlist out of the deploy step', () => {
     expect(allowlisted.length).toBeGreaterThan(10);
     expect(allowlisted).toContain('STRIPE_SECRET_KEY');
-    expect(allowlisted).toContain('NEXT_PUBLIC_SUPABASE_URL');
+    expect(allowlisted.filter(name => /SUPABASE/.test(name))).toEqual([]);
   });
 
   it.each(REQUIRED_AT_RUNTIME)(

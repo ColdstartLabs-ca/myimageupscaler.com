@@ -19,17 +19,17 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  from: vi.fn(),
-  select: vi.fn(),
-  eq: vi.fn(),
-  in: vi.fn(),
+  batch: vi.fn(),
   buildSavedKey: vi.fn((storagePath: string) => `saved/${storagePath}`),
   rows: [] as Array<Record<string, unknown>>,
   error: null as unknown,
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: h.from },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: (sql: string) => ({ bind: (...values: unknown[]) => ({ sql, values }) }),
+    batch: h.batch,
+  }),
 }));
 
 vi.mock('@server/services/r2-storage.service', () => ({
@@ -64,54 +64,33 @@ describe('resolveGalleryObjectKeys', () => {
     vi.clearAllMocks();
     h.rows = [];
     h.error = null;
-    let stateFilter: unknown[] | null = null;
-    const builder: Record<string, unknown> = {};
-    builder.select = (cols: string) => {
-      h.select(cols);
-      return builder;
-    };
-    builder.eq = (col: string, val: unknown) => {
-      h.eq(col, val);
-      if (col === 'state') stateFilter = [val];
-      return builder;
-    };
-    builder.in = (col: string, val: unknown) => {
-      h.in(col, val);
-      if (col === 'state') stateFilter = val as unknown[];
-      return builder;
-    };
     // The fake query respects the state predicate, so a proof is only returned
     // when the service actually selects its state. Other columns are not filtered
     // because the real lookup is already owner/id scoped upstream.
-    builder.then = (resolve: (value: unknown) => unknown) => {
-      const data = h.error
-        ? null
-        : stateFilter
-          ? h.rows.filter(row => (stateFilter as unknown[]).includes(row.state))
-          : h.rows;
-      return Promise.resolve({ data, error: h.error }).then(resolve);
-    };
-    h.from.mockReturnValue(builder);
+    h.batch.mockImplementation(async (statements: Array<{ sql: string }>) => {
+      if (h.error) throw new Error('registry down');
+      const wanted = /state IN \(([^)]*)\)/.exec(statements[0].sql)?.[1] ?? '';
+      return [{ results: h.rows.filter(row => wanted.includes(`'${row.state}'`)) }];
+    });
   });
 
   test('does no registry query for an empty owner row set', async () => {
     const keys = await resolveGalleryObjectKeys(USER_ID, []);
 
     expect(keys.size).toBe(0);
-    expect(h.from).not.toHaveBeenCalled();
-    expect(h.in).not.toHaveBeenCalled();
+    expect(h.batch).not.toHaveBeenCalled();
   });
 
   test('returns the original saved key when there is no registry row', async () => {
     const keys = await resolveGalleryObjectKeys(USER_ID, OWNED);
 
     expect(keys.get(IMAGE_ID)).toBe(`saved/${STORAGE_PATH}`);
-    expect(h.from).toHaveBeenCalledWith('gallery_expiry_backups');
-    expect(h.select).toHaveBeenCalledWith('image_id,user_id,storage_path,sha256,archive_key');
-    expect(h.select.mock.calls[0][0]).not.toContain('saved_row');
-    expect(h.eq).toHaveBeenCalledWith('user_id', USER_ID);
-    expect(h.in).toHaveBeenCalledWith('state', ['ready', 'deleting']);
-    expect(h.in).toHaveBeenCalledWith('image_id', [IMAGE_ID]);
+    const [{ sql, values }] = h.batch.mock.calls[0][0];
+    expect(sql).toContain('SELECT image_id,user_id,storage_path,sha256,archive_key');
+    expect(sql).toContain('FROM gallery_expiry_backups');
+    expect(sql).not.toContain('saved_row');
+    expect(sql).toContain("state IN ('ready', 'deleting')");
+    expect(values).toEqual([USER_ID, JSON.stringify([IMAGE_ID])]);
   });
 
   test('swaps in the immutable archive key for a valid deleting row', async () => {
@@ -144,9 +123,7 @@ describe('resolveGalleryObjectKeys', () => {
   test('throws when the registry lookup errors, never signing the original', async () => {
     h.error = { message: 'registry down' };
 
-    await expect(resolveGalleryObjectKeys(USER_ID, OWNED)).rejects.toThrow(
-      /gallery expiry registry/i
-    );
+    await expect(resolveGalleryObjectKeys(USER_ID, OWNED)).rejects.toThrow(/registry down/i);
   });
 
   test.each([

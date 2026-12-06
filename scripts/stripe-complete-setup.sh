@@ -70,15 +70,6 @@ else
     echo -e "${BLUE}💡 Consider running: ./scripts/stripe-setup.sh${NC}"
 fi
 
-# Check database schema
-echo -e "\n${BLUE}🗄️  Checking Database Schema...${NC}"
-# We'll assume the schema is correct if the file exists
-if [ -f "supabase/migrations/20240101000000_profiles.sql" ] || [ -f "supabase/migrations/"*profiles*.sql ]; then
-    echo -e "${GREEN}✅ Profile migration files found${NC}"
-else
-    echo -e "${YELLOW}⚠️  Profile migration not found${NC}"
-fi
-
 # Test user check
 echo -e "\n${BLUE}👤 Checking Test User...${NC}"
 if [ -f "scripts/fix-test-user-customer.js" ]; then

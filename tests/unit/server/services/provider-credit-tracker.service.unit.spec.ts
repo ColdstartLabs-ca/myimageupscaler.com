@@ -1,99 +1,47 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import dayjs from 'dayjs';
-import utc from 'dayjs/plugin/utc';
 import { AIProvider, EmailProvider } from '@shared/types/provider-adapter.types';
 
-dayjs.extend(utc);
-
-// Mock supabaseAdmin
-const mockRpc = vi.fn();
-const mockFrom = vi.fn(() => ({
-  select: vi.fn(() => ({
-    eq: vi.fn(() => ({
-      single: vi.fn(),
-    })),
-  })),
-  update: vi.fn(() => ({
-    eq: vi.fn(() => ({
-      eq: vi.fn(() => Promise.resolve({ error: null })),
-    })),
-  })),
+const mocks = vi.hoisted(() => ({
+  read: vi.fn(),
+  increment: vi.fn(),
+  reset: vi.fn(),
+  database: { prepare: vi.fn(), batch: vi.fn() },
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    rpc: mockRpc,
-    from: mockFrom,
-  },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => mocks.database,
+}));
+vi.mock('@server/cloudflare/email-provider-usage', () => ({
+  readEmailProviderUsage: mocks.read,
+  incrementEmailProviderUsage: mocks.increment,
+  resetEmailProviderUsage: mocks.reset,
 }));
 
-// Type for the provider credit tracker
-type IProviderCreditTracker = {
-  getProviderLimits: (provider: AIProvider | EmailProvider) => {
-    dailyRequests: number;
-    monthlyCredits: number;
-    hardLimit: boolean;
-    resetTimezone: string;
+import {
+  ProviderCreditTracker,
+  getProviderCreditTracker,
+} from '@server/services/provider-credit-tracker.service';
+
+function emailUsage(overrides: Record<string, unknown> = {}) {
+  return {
+    provider: EmailProvider.BREVO,
+    todayRequests: 0,
+    monthCredits: 0,
+    lastDailyReset: '2026-12-05T00:00:00.000Z',
+    lastMonthlyReset: '2026-12-01T00:00:00.000Z',
+    totalRequests: 0,
+    totalCredits: 0,
+    ...overrides,
   };
-  isProviderAvailable: (provider: AIProvider | EmailProvider) => Promise<boolean>;
-  incrementUsage: (
-    provider: AIProvider | EmailProvider,
-    requests?: number,
-    credits?: number
-  ) => Promise<{
-    success: boolean;
-    dailyRemaining: number | null;
-    monthlyRemaining: number | null;
-    error?: string;
-  }>;
-  getProviderUsage: (provider: AIProvider | EmailProvider) => Promise<{
-    provider: AIProvider | EmailProvider;
-    todayRequests: number;
-    monthCredits: number;
-    lastDailyReset: string;
-    lastMonthlyReset: string;
-    totalRequests: number;
-    totalCredits: number;
-  }>;
-  resetDailyCounters: (provider: AIProvider | EmailProvider) => Promise<void>;
-  resetMonthlyCounters: (provider: AIProvider | EmailProvider) => Promise<void>;
-  getAllProvidersUsage: () => Promise<Record<AIProvider, unknown>>;
-  logProviderUsage: (provider: AIProvider | EmailProvider) => void;
-};
-
-type IGetProviderCreditTracker = () => IProviderCreditTracker;
-
-// Dynamic import to ensure mocks are applied
-let ProviderCreditTracker: new () => IProviderCreditTracker;
-let getProviderCreditTracker: IGetProviderCreditTracker;
+}
 
 describe('ProviderCreditTracker', () => {
-  let tracker: IProviderCreditTracker;
+  let tracker: ProviderCreditTracker;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.clearAllMocks();
-    mockRpc.mockReset();
-    mockFrom.mockReset();
-
-    // Reset mockFrom to return fresh chainable mocks
-    mockFrom.mockReturnValue({
-      select: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          single: vi.fn(),
-        })),
-      })),
-      update: vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: null })),
-        })),
-      })),
-    });
-
-    // Dynamic import after mocking
-    const module = await import('@server/services/provider-credit-tracker.service');
-    ProviderCreditTracker = module.ProviderCreditTracker;
-    getProviderCreditTracker = module.getProviderCreditTracker;
-
+    mocks.read.mockResolvedValue(emailUsage());
+    mocks.reset.mockResolvedValue(undefined);
     tracker = new ProviderCreditTracker();
   });
 
@@ -193,558 +141,178 @@ describe('ProviderCreditTracker', () => {
 
   describe('isProviderAvailable', () => {
     it('should return true for providers with no limits', async () => {
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.REPLICATE);
-
-      expect(isAvailable).toBe(true);
+      await expect(tracker.isProviderAvailable(AIProvider.REPLICATE)).resolves.toBe(true);
+      expect(mocks.read).not.toHaveBeenCalled();
     });
 
-    it('should return true when provider is within daily limits', async () => {
-      mockRpc.mockResolvedValueOnce({
-        data: [
-          {
-            daily_requests: 100,
-            monthly_credits: 1000,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
+    it('should return true for an email provider within its daily and monthly limits', async () => {
+      mocks.read.mockResolvedValue(emailUsage({ todayRequests: 299, monthCredits: 8999 }));
 
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.GEMINI);
-
-      expect(isAvailable).toBe(true);
+      await expect(tracker.isProviderAvailable(EmailProvider.BREVO)).resolves.toBe(true);
+      expect(mocks.read).toHaveBeenCalledWith(
+        mocks.database,
+        EmailProvider.BREVO,
+        expect.any(Date)
+      );
     });
 
-    it('should return false when daily limit is exceeded', async () => {
-      mockRpc.mockResolvedValueOnce({
-        data: [
-          {
-            daily_requests: 500,
-            monthly_credits: 1000,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
+    it('should return false when the daily limit is exceeded', async () => {
+      mocks.read.mockResolvedValue(emailUsage({ todayRequests: 300 }));
 
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.GEMINI);
-
-      expect(isAvailable).toBe(false);
+      await expect(tracker.isProviderAvailable(EmailProvider.BREVO)).resolves.toBe(false);
     });
 
-    it('should return false when monthly limit is exceeded', async () => {
-      mockRpc.mockResolvedValueOnce({
-        data: [
-          {
-            daily_requests: 100,
-            monthly_credits: 15000,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
+    it('should return false when the monthly limit is exceeded', async () => {
+      mocks.read.mockResolvedValue(emailUsage({ monthCredits: 9000 }));
 
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.GEMINI);
-
-      expect(isAvailable).toBe(false);
+      await expect(tracker.isProviderAvailable(EmailProvider.BREVO)).resolves.toBe(false);
     });
 
-    it('should return true when daily counters need reset (new day)', async () => {
-      const yesterday = dayjs.utc().subtract(1, 'day');
+    it('should ignore the daily cap for a provider that only has a monthly cap', async () => {
+      mocks.read.mockResolvedValue(
+        emailUsage({ provider: EmailProvider.CLOUDFLARE, todayRequests: 5000, monthCredits: 10 })
+      );
 
-      mockRpc.mockResolvedValueOnce({
-        data: [
-          {
-            daily_requests: 500,
-            monthly_credits: 1000,
-            last_daily_reset: yesterday.toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
-
-      mockRpc.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      });
-
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.GEMINI);
-
-      expect(isAvailable).toBe(true);
+      await expect(tracker.isProviderAvailable(EmailProvider.CLOUDFLARE)).resolves.toBe(true);
     });
 
-    it('should return true when monthly counters need reset (new month)', async () => {
-      const lastMonth = dayjs.utc().subtract(1, 'month').format('YYYY-MM');
-
-      mockRpc.mockResolvedValueOnce({
-        data: [
-          {
-            daily_requests: 100,
-            monthly_credits: 15000,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: lastMonth,
-          },
-        ],
-        error: null,
-      });
-
-      mockRpc.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      });
-
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.GEMINI);
-
-      expect(isAvailable).toBe(true);
-    });
-
-    it('should handle email providers correctly', async () => {
-      mockRpc.mockResolvedValueOnce({
-        data: [
-          {
-            daily_requests: 50,
-            monthly_credits: 500,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
-
-      const isAvailable = await tracker.isProviderAvailable(EmailProvider.BREVO);
-
-      expect(isAvailable).toBe(true);
-      expect(mockRpc).toHaveBeenCalledWith('get_or_create_email_provider_usage', {
-        p_provider: EmailProvider.BREVO,
-      });
-    });
-
-    it('should handle errors gracefully and return default availability', async () => {
-      mockRpc.mockResolvedValueOnce({
-        data: null,
-        error: new Error('Database error'),
-      });
-
-      const isAvailable = await tracker.isProviderAvailable(AIProvider.GEMINI);
-
-      expect(isAvailable).toBe(true);
+    it('should leave AI providers available because only email usage is metered', async () => {
+      await expect(tracker.isProviderAvailable(AIProvider.GEMINI)).resolves.toBe(true);
+      expect(mocks.read).not.toHaveBeenCalled();
     });
   });
 
   describe('incrementUsage', () => {
-    it('should increment usage for AI provider successfully', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 400, monthly_credits_remaining: 14000 }],
-        error: null,
-      });
-
-      const result = await tracker.incrementUsage(AIProvider.GEMINI, 1, 10);
-
-      expect(result.success).toBe(true);
-      expect(result.dailyRemaining).toBe(400);
-      expect(result.monthlyRemaining).toBe(14000);
-      expect(result.error).toBeUndefined();
-      expect(mockRpc).toHaveBeenCalledWith('increment_provider_usage', {
-        p_provider: AIProvider.GEMINI,
-        p_requests: 1,
-        p_credits: 10,
-      });
-    });
-
-    it('should increment usage for email provider successfully', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 250, monthly_credits_remaining: 8500 }],
-        error: null,
+    it('should meter an email provider through D1 with its limits', async () => {
+      mocks.increment.mockResolvedValue({
+        success: true,
+        dailyRemaining: 250,
+        monthlyRemaining: 8500,
       });
 
       const result = await tracker.incrementUsage(EmailProvider.BREVO, 1, 5);
 
-      expect(result.success).toBe(true);
-      expect(result.dailyRemaining).toBe(250);
-      expect(result.monthlyRemaining).toBe(8500);
-      expect(mockRpc).toHaveBeenCalledWith('increment_email_provider_usage', {
-        p_provider: EmailProvider.BREVO,
-        p_requests: 1,
-        p_credits: 5,
-      });
+      expect(result).toEqual({ success: true, dailyRemaining: 250, monthlyRemaining: 8500 });
+      expect(mocks.increment).toHaveBeenCalledWith(
+        mocks.database,
+        EmailProvider.BREVO,
+        expect.any(Date),
+        tracker.getProviderLimits(EmailProvider.BREVO),
+        1,
+        5
+      );
     });
 
-    it('should handle increment errors gracefully', async () => {
-      mockRpc.mockResolvedValue({
-        data: null,
-        error: { message: 'Database connection failed' },
-      });
+    it('should use default values when requests and credits are not provided', async () => {
+      mocks.increment.mockResolvedValue({ success: true, dailyRemaining: 1, monthlyRemaining: 1 });
 
-      const result = await tracker.incrementUsage(AIProvider.GEMINI, 1, 10);
+      await tracker.incrementUsage(EmailProvider.RESEND);
+
+      expect(mocks.increment).toHaveBeenCalledWith(
+        mocks.database,
+        EmailProvider.RESEND,
+        expect.any(Date),
+        expect.anything(),
+        1,
+        0
+      );
+    });
+
+    it('should not meter AI providers', async () => {
+      await expect(tracker.incrementUsage(AIProvider.GEMINI, 1, 10)).resolves.toEqual({
+        success: true,
+        dailyRemaining: null,
+        monthlyRemaining: null,
+      });
+      expect(mocks.increment).not.toHaveBeenCalled();
+    });
+
+    it('should report a failed increment without throwing', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.increment.mockRejectedValue(new Error('D1 unavailable'));
+
+      await expect(tracker.incrementUsage(EmailProvider.BREVO)).resolves.toEqual({
+        success: false,
+        dailyRemaining: null,
+        monthlyRemaining: null,
+        error: 'D1 unavailable',
+      });
+      expect(error).toHaveBeenCalled();
+    });
+
+    it('should report an unknown failure reason for a non-Error rejection', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.increment.mockRejectedValue('boom');
+
+      const result = await tracker.incrementUsage(EmailProvider.BREVO);
 
       expect(result.success).toBe(false);
-      expect(result.dailyRemaining).toBe(null);
-      expect(result.monthlyRemaining).toBe(null);
-      expect(result.error).toBe('Database connection failed');
-    });
-
-    it('should handle exceptions during increment', async () => {
-      mockRpc.mockRejectedValue(new Error('Unexpected error'));
-
-      const result = await tracker.incrementUsage(AIProvider.GEMINI, 1, 10);
-
-      expect(result.success).toBe(false);
-      expect(result.dailyRemaining).toBe(null);
-      expect(result.monthlyRemaining).toBe(null);
-      expect(result.error).toBe('Unexpected error');
-    });
-
-    it('should handle missing data in response', async () => {
-      mockRpc.mockResolvedValue({
-        data: [],
-        error: null,
-      });
-
-      const result = await tracker.incrementUsage(AIProvider.GEMINI, 1, 10);
-
-      expect(result.success).toBe(false);
-      expect(result.dailyRemaining).toBe(null);
-      expect(result.monthlyRemaining).toBe(null);
-    });
-
-    it('should use default values when requests and credits not provided', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 499, monthly_credits_remaining: 15000 }],
-        error: null,
-      });
-
-      const result = await tracker.incrementUsage(AIProvider.GEMINI);
-
-      expect(result.success).toBe(true);
-      expect(mockRpc).toHaveBeenCalledWith('increment_provider_usage', {
-        p_provider: AIProvider.GEMINI,
-        p_requests: 1,
-        p_credits: 0,
-      });
+      expect(result.error).toBe('Unknown error');
     });
   });
 
   describe('getProviderUsage', () => {
-    it('should return usage data for AI provider', async () => {
-      mockRpc.mockResolvedValue({
-        data: [
-          {
-            daily_requests: 100,
-            monthly_credits: 1000,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
+    it('should read email provider usage from D1', async () => {
+      mocks.read.mockResolvedValue(emailUsage({ todayRequests: 12, monthCredits: 340 }));
 
+      await expect(tracker.getProviderUsage(EmailProvider.BREVO)).resolves.toEqual(
+        expect.objectContaining({
+          provider: EmailProvider.BREVO,
+          todayRequests: 12,
+          monthCredits: 340,
+        })
+      );
+    });
+
+    it('should return zero usage for an AI provider without reading D1', async () => {
       const usage = await tracker.getProviderUsage(AIProvider.GEMINI);
 
-      expect(usage.provider).toBe(AIProvider.GEMINI);
-      expect(usage.todayRequests).toBe(100);
-      expect(usage.monthCredits).toBe(1000);
-      expect(mockRpc).toHaveBeenCalledWith('get_or_create_provider_usage', {
-        p_provider: AIProvider.GEMINI,
-      });
+      expect(usage).toEqual(
+        expect.objectContaining({
+          provider: AIProvider.GEMINI,
+          todayRequests: 0,
+          monthCredits: 0,
+          totalRequests: 0,
+          totalCredits: 0,
+        })
+      );
+      expect(mocks.read).not.toHaveBeenCalled();
     });
 
-    it('should return usage data for email provider', async () => {
-      mockRpc.mockResolvedValue({
-        data: [
-          {
-            daily_requests: 50,
-            monthly_credits: 500,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
-
-      const usage = await tracker.getProviderUsage(EmailProvider.BREVO);
-
-      expect(usage.provider).toBe(EmailProvider.BREVO);
-      expect(usage.todayRequests).toBe(50);
-      expect(usage.monthCredits).toBe(500);
-      expect(mockRpc).toHaveBeenCalledWith('get_or_create_email_provider_usage', {
-        p_provider: EmailProvider.BREVO,
-      });
-    });
-
-    it('should return default usage when no data exists', async () => {
-      mockRpc.mockResolvedValue({
-        data: null,
-        error: null,
-      });
-
-      const usage = await tracker.getProviderUsage(AIProvider.GEMINI);
-
-      expect(usage.todayRequests).toBe(0);
-      expect(usage.monthCredits).toBe(0);
-      expect(usage.provider).toBe(AIProvider.GEMINI);
-    });
-
-    it('should return default usage when error occurs', async () => {
-      mockRpc.mockResolvedValue({
-        data: null,
-        error: { message: 'Database error' },
-      });
-
-      const usage = await tracker.getProviderUsage(AIProvider.GEMINI);
-
-      expect(usage.todayRequests).toBe(0);
-      expect(usage.monthCredits).toBe(0);
-      expect(usage.provider).toBe(AIProvider.GEMINI);
-    });
-
-    it('should handle empty data array', async () => {
-      mockRpc.mockResolvedValue({
-        data: [],
-        error: null,
-      });
-
-      const usage = await tracker.getProviderUsage(AIProvider.GEMINI);
-
-      expect(usage.todayRequests).toBe(0);
-      expect(usage.monthCredits).toBe(0);
-    });
-
-    it('should handle exceptions during fetch', async () => {
-      mockRpc.mockRejectedValue(new Error('Network error'));
-
-      const usage = await tracker.getProviderUsage(AIProvider.GEMINI);
-
-      expect(usage.todayRequests).toBe(0);
-      expect(usage.monthCredits).toBe(0);
-    });
-
-    it('should handle zero values in database response', async () => {
-      mockRpc.mockResolvedValue({
-        data: [
-          {
-            daily_requests: 0,
-            monthly_credits: 0,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
-
-      const usage = await tracker.getProviderUsage(AIProvider.GEMINI);
-
-      expect(usage.todayRequests).toBe(0);
-      expect(usage.monthCredits).toBe(0);
-    });
-  });
-
-  describe('resetDailyCounters', () => {
-    it('should reset daily counters for AI provider', async () => {
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: null })),
-        })),
-      }));
-
-      mockFrom.mockReturnValueOnce({
-        update: mockUpdate,
-      });
-
-      await tracker.resetDailyCounters(AIProvider.GEMINI);
-
-      expect(mockFrom).toHaveBeenCalledWith('provider_usage');
-      expect(mockUpdate).toHaveBeenCalledWith({
-        daily_requests: 0,
-        last_daily_reset: expect.any(String),
-        updated_at: expect.any(String),
-      });
-    });
-
-    it('should reset daily counters for email provider', async () => {
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: null })),
-        })),
-      }));
-
-      mockFrom.mockReturnValueOnce({
-        update: mockUpdate,
-      });
-
-      await tracker.resetDailyCounters(EmailProvider.BREVO);
-
-      expect(mockFrom).toHaveBeenCalledWith('email_provider_usage');
-      expect(mockUpdate).toHaveBeenCalledWith({
-        daily_requests: 0,
-        last_daily_reset: expect.any(String),
-        updated_at: expect.any(String),
-      });
-    });
-
-    it('should handle errors during reset', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: { message: 'Update failed' } })),
-        })),
-      }));
-
-      mockFrom.mockReturnValueOnce({
-        update: mockUpdate,
-      });
-
-      await expect(tracker.resetDailyCounters(AIProvider.GEMINI)).resolves.not.toThrow();
-      expect(consoleSpy).toHaveBeenCalled();
-
-      consoleSpy.mockRestore();
-    });
-
-    it('should handle exceptions during reset', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      mockFrom.mockImplementationOnce(() => {
-        throw new Error('Unexpected error');
-      });
-
-      await expect(tracker.resetDailyCounters(AIProvider.GEMINI)).resolves.not.toThrow();
-      expect(consoleSpy).toHaveBeenCalled();
-
-      consoleSpy.mockRestore();
-    });
-  });
-
-  describe('resetMonthlyCounters', () => {
-    it('should reset monthly counters for AI provider', async () => {
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: null })),
-        })),
-      }));
-
-      mockFrom.mockReturnValueOnce({
-        update: mockUpdate,
-      });
-
-      await tracker.resetMonthlyCounters(AIProvider.GEMINI);
-
-      expect(mockFrom).toHaveBeenCalledWith('provider_usage');
-      expect(mockUpdate).toHaveBeenCalledWith({
-        monthly_credits: 0,
-        last_monthly_reset: expect.any(String),
-        updated_at: expect.any(String),
-      });
-    });
-
-    it('should reset monthly counters for email provider', async () => {
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: null })),
-        })),
-      }));
-
-      mockFrom.mockReturnValueOnce({
-        update: mockUpdate,
-      });
-
-      await tracker.resetMonthlyCounters(EmailProvider.RESEND);
-
-      expect(mockFrom).toHaveBeenCalledWith('email_provider_usage');
-      expect(mockUpdate).toHaveBeenCalledWith({
-        monthly_credits: 0,
-        last_monthly_reset: expect.any(String),
-        updated_at: expect.any(String),
-      });
-    });
-
-    it('should handle errors during reset', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const mockUpdate = vi.fn(() => ({
-        eq: vi.fn(() => ({
-          eq: vi.fn(() => Promise.resolve({ error: { message: 'Update failed' } })),
-        })),
-      }));
-
-      mockFrom.mockReturnValueOnce({
-        update: mockUpdate,
-      });
-
-      await expect(tracker.resetMonthlyCounters(AIProvider.GEMINI)).resolves.not.toThrow();
-      expect(consoleSpy).toHaveBeenCalled();
-
-      consoleSpy.mockRestore();
-    });
-
-    it('should handle exceptions during reset', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      mockFrom.mockImplementationOnce(() => {
-        throw new Error('Unexpected error');
-      });
-
-      await expect(tracker.resetMonthlyCounters(AIProvider.GEMINI)).resolves.not.toThrow();
-      expect(consoleSpy).toHaveBeenCalled();
-
-      consoleSpy.mockRestore();
-    });
-  });
-
-  describe('getAllProvidersUsage', () => {
-    it('should return usage for all AI providers', async () => {
-      mockRpc.mockImplementation((rpcName: string) => {
-        if (rpcName === 'get_or_create_provider_usage') {
-          return Promise.resolve({
-            data: [
-              {
-                daily_requests: 10,
-                monthly_credits: 100,
-                last_daily_reset: dayjs.utc().toISOString(),
-                last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-              },
-            ],
-            error: null,
-          });
-        }
-        return Promise.resolve({ data: null, error: null });
-      });
-
+    it('should return usage for every AI provider', async () => {
       const usageMap = await tracker.getAllProvidersUsage();
 
-      expect(usageMap).toBeDefined();
-      expect(Object.keys(usageMap)).toContain(AIProvider.REPLICATE);
-      expect(Object.keys(usageMap)).toContain(AIProvider.GEMINI);
-      expect(Object.keys(usageMap)).toContain(AIProvider.STABILITY_AI);
-      expect(Object.keys(usageMap)).toContain(AIProvider.OPENAI);
+      expect(Object.keys(usageMap)).toHaveLength(Object.values(AIProvider).length);
+    });
+  });
+
+  describe.each([
+    ['resetDailyCounters', 'daily'],
+    ['resetMonthlyCounters', 'monthly'],
+  ] as const)('%s', (method, window) => {
+    it('should reset the email provider window in D1', async () => {
+      await tracker[method](EmailProvider.BREVO);
+
+      expect(mocks.reset).toHaveBeenCalledWith(
+        mocks.database,
+        EmailProvider.BREVO,
+        expect.any(Date),
+        window
+      );
     });
 
-    it('should handle partial failures when fetching usage', async () => {
-      let callCount = 0;
-      mockRpc.mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) {
-          return Promise.resolve({
-            data: [
-              {
-                daily_requests: 10,
-                monthly_credits: 100,
-                last_daily_reset: dayjs.utc().toISOString(),
-                last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-              },
-            ],
-            error: null,
-          });
-        }
-        return Promise.resolve({ data: null, error: new Error('Failed') });
-      });
+    it('should do nothing for AI providers', async () => {
+      await tracker[method](AIProvider.GEMINI);
 
-      const usageMap = await tracker.getAllProvidersUsage();
+      expect(mocks.reset).not.toHaveBeenCalled();
+    });
 
-      expect(Object.keys(usageMap)).toHaveLength(4);
+    it('should log and continue when the reset fails', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.reset.mockRejectedValue(new Error('D1 unavailable'));
+
+      await expect(tracker[method](EmailProvider.BREVO)).resolves.toBeUndefined();
+      expect(error).toHaveBeenCalled();
     });
   });
 
@@ -752,23 +320,9 @@ describe('ProviderCreditTracker', () => {
     it('should log provider usage information', async () => {
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      mockRpc.mockResolvedValue({
-        data: [
-          {
-            daily_requests: 100,
-            monthly_credits: 1000,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
-
       tracker.logProviderUsage(AIProvider.GEMINI);
-
       await new Promise(resolve => setTimeout(resolve, 0));
 
-      expect(consoleSpy).toHaveBeenCalled();
       expect(consoleSpy).toHaveBeenCalledWith(
         '[ProviderTracker] gemini:',
         expect.objectContaining({
@@ -777,61 +331,34 @@ describe('ProviderCreditTracker', () => {
           available: expect.any(Boolean),
         })
       );
-
-      consoleSpy.mockRestore();
     });
 
     it('should handle providers with no limits', async () => {
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      mockRpc.mockResolvedValue({
-        data: [
-          {
-            daily_requests: 0,
-            monthly_credits: 0,
-            last_daily_reset: dayjs.utc().toISOString(),
-            last_monthly_reset: dayjs.utc().format('YYYY-MM'),
-          },
-        ],
-        error: null,
-      });
-
       tracker.logProviderUsage(AIProvider.REPLICATE);
-
       await new Promise(resolve => setTimeout(resolve, 0));
 
       expect(consoleSpy).toHaveBeenCalledWith(
         '[ProviderTracker] replicate:',
-        expect.objectContaining({
-          daily: '0/∞',
-          monthly: '0/∞',
-        })
+        expect.objectContaining({ daily: '0/∞', monthly: '0/∞' })
       );
-
-      consoleSpy.mockRestore();
     });
   });
 
   describe('getProviderCreditTracker singleton', () => {
     it('should return same instance on multiple calls', () => {
-      const instance1 = getProviderCreditTracker();
-      const instance2 = getProviderCreditTracker();
-
-      expect(instance1).toBe(instance2);
+      expect(getProviderCreditTracker()).toBe(getProviderCreditTracker());
     });
 
     it('should create new instance if none exists', () => {
-      const newInstance = getProviderCreditTracker();
-
-      expect(newInstance).toBeInstanceOf(ProviderCreditTracker);
+      expect(getProviderCreditTracker()).toBeInstanceOf(ProviderCreditTracker);
     });
   });
 
-  describe('edge cases and error handling', () => {
+  describe('edge cases', () => {
     it('should handle null provider gracefully', () => {
-      const limits = tracker.getProviderLimits(null as unknown as AIProvider);
-
-      expect(limits).toEqual({
+      expect(tracker.getProviderLimits(null as unknown as AIProvider)).toEqual({
         dailyRequests: 0,
         monthlyCredits: 0,
         hardLimit: false,
@@ -840,9 +367,7 @@ describe('ProviderCreditTracker', () => {
     });
 
     it('should handle undefined provider gracefully', () => {
-      const limits = tracker.getProviderLimits(undefined as unknown as AIProvider);
-
-      expect(limits).toEqual({
+      expect(tracker.getProviderLimits(undefined as unknown as AIProvider)).toEqual({
         dailyRequests: 0,
         monthlyCredits: 0,
         hardLimit: false,
@@ -850,83 +375,22 @@ describe('ProviderCreditTracker', () => {
       });
     });
 
-    it('should handle increment with zero values', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 500, monthly_credits_remaining: 15000 }],
-        error: null,
-      });
+    it('should pass zero, negative and very large increments to the D1 meter unchanged', async () => {
+      mocks.increment.mockResolvedValue({ success: true, dailyRemaining: 0, monthlyRemaining: 0 });
 
-      const result = await tracker.incrementUsage(AIProvider.GEMINI, 0, 0);
-
-      expect(result.success).toBe(true);
-      expect(mockRpc).toHaveBeenCalledWith('increment_provider_usage', {
-        p_provider: AIProvider.GEMINI,
-        p_requests: 0,
-        p_credits: 0,
-      });
-    });
-
-    it('should handle negative values in increment', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 500, monthly_credits_remaining: 15000 }],
-        error: null,
-      });
-
-      const result = await tracker.incrementUsage(AIProvider.GEMINI, -1, -10);
-
-      expect(result.success).toBe(true);
-      expect(mockRpc).toHaveBeenCalledWith('increment_provider_usage', {
-        p_provider: AIProvider.GEMINI,
-        p_requests: -1,
-        p_credits: -10,
-      });
-    });
-
-    it('should handle very large values in increment', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 0, monthly_credits_remaining: 0 }],
-        error: null,
-      });
-
-      const result = await tracker.incrementUsage(
-        AIProvider.GEMINI,
+      await tracker.incrementUsage(EmailProvider.BREVO, 0, 0);
+      await tracker.incrementUsage(EmailProvider.BREVO, -1, -10);
+      await tracker.incrementUsage(
+        EmailProvider.BREVO,
         Number.MAX_SAFE_INTEGER,
         Number.MAX_SAFE_INTEGER
       );
 
-      expect(result.success).toBe(true);
-    });
-  });
-
-  describe('private method behaviors', () => {
-    it('should correctly identify email providers', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 250, monthly_credits_remaining: 8500 }],
-        error: null,
-      });
-
-      await tracker.incrementUsage(EmailProvider.BREVO, 1, 5);
-
-      expect(mockRpc).toHaveBeenCalledWith('increment_email_provider_usage', {
-        p_provider: EmailProvider.BREVO,
-        p_requests: 1,
-        p_credits: 5,
-      });
-    });
-
-    it('should correctly identify AI providers', async () => {
-      mockRpc.mockResolvedValue({
-        data: [{ success: true, daily_requests_remaining: 400, monthly_credits_remaining: 14000 }],
-        error: null,
-      });
-
-      await tracker.incrementUsage(AIProvider.GEMINI, 1, 10);
-
-      expect(mockRpc).toHaveBeenCalledWith('increment_provider_usage', {
-        p_provider: AIProvider.GEMINI,
-        p_requests: 1,
-        p_credits: 10,
-      });
+      expect(mocks.increment.mock.calls.map(call => call.slice(4))).toEqual([
+        [0, 0],
+        [-1, -10],
+        [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+      ]);
     });
   });
 });

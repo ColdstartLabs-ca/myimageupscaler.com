@@ -1,5 +1,5 @@
 import { trackServerEvent } from '@server/analytics';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import { serverEnv } from '@shared/config/env';
 
 export type TPaymentRecoveryPurchaseType = 'subscription' | 'credit_pack' | 'unknown';
@@ -24,6 +24,13 @@ export interface ITrackPaymentRecoveredParams {
   recoveryChannel: string;
 }
 
+interface IPaymentFailure {
+  failure_object_id: string;
+  purchase_type: TPaymentRecoveryPurchaseType;
+  failure_type: string;
+  recovery_channel: string;
+}
+
 function boundedToken(value: string, fallback: string): string {
   const normalized = value.trim().toLowerCase().replace(/\s+/g, '_');
   return /^[a-z0-9][a-z0-9._:/-]{0,63}$/.test(normalized) ? normalized : fallback;
@@ -44,26 +51,27 @@ export async function recordPaymentFailure(params: IRecordPaymentFailureParams):
   if (!params.failureObjectId || !params.userId) return;
 
   try {
-    const { error } = await supabaseAdmin.from('billing_payment_failures').upsert(
-      {
-        failure_object_id: params.failureObjectId,
-        user_id: params.userId,
-        purchase_type: params.purchaseType,
-        amount_cents: Number.isFinite(params.amountCents)
-          ? Math.max(0, Math.trunc(params.amountCents))
-          : 0,
-        currency: normalizeCurrency(params.currency),
-        failure_type: boundedToken(params.failureType, 'generic'),
-        recovery_channel: boundedToken(params.recoveryChannel, 'unknown'),
-      },
-      { onConflict: 'failure_object_id', ignoreDuplicates: true }
-    );
-    if (error) {
-      console.warn('[PAYMENT_RECOVERY] Failed to persist payment failure', {
-        failureObjectId: params.failureObjectId,
-        error: error.message,
-      });
-    }
+    const failure = {
+      failure_object_id: params.failureObjectId,
+      user_id: params.userId,
+      purchase_type: params.purchaseType,
+      amount_cents: Number.isFinite(params.amountCents)
+        ? Math.max(0, Math.trunc(params.amountCents))
+        : 0,
+      currency: normalizeCurrency(params.currency),
+      failure_type: boundedToken(params.failureType, 'generic'),
+      recovery_channel: boundedToken(params.recoveryChannel, 'unknown'),
+    };
+    const database = configuredApplicationDatabase();
+    await database.batch([
+      database
+        .prepare(
+          `INSERT INTO billing_payment_failures
+           (failure_object_id, user_id, purchase_type, amount_cents, currency, failure_type, recovery_channel)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(failure_object_id) DO NOTHING`
+        )
+        .bind(...Object.values(failure)),
+    ]);
   } catch (error) {
     // Correlation must never cause Stripe to retry a fulfilled webhook.
     console.warn('[PAYMENT_RECOVERY] Payment failure persistence unavailable', {
@@ -82,23 +90,19 @@ export async function trackPaymentRecovered(
   if (!params.userId || !params.sourceObjectId || candidateIds.length === 0) return false;
 
   try {
-    const { data: failure, error } = await supabaseAdmin
-      .from('billing_payment_failures')
-      .select('failure_object_id, purchase_type, failure_type, recovery_channel')
-      .eq('user_id', params.userId)
-      .in('failure_object_id', candidateIds)
-      .is('recovered_at', null)
-      .order('failed_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      console.warn('[PAYMENT_RECOVERY] Failed to find original payment failure', {
-        sourceObjectId: params.sourceObjectId,
-        error: error.message,
-      });
-      return false;
-    }
+    const database = configuredApplicationDatabase();
+    const placeholders = candidateIds.map(() => '?').join(', ');
+    const [matches] = await database.batch([
+      database
+        .prepare(
+          `SELECT failure_object_id, purchase_type, failure_type, recovery_channel
+         FROM billing_payment_failures
+         WHERE user_id = ? AND failure_object_id IN (${placeholders}) AND recovered_at IS NULL
+         ORDER BY failed_at DESC, failure_object_id LIMIT 1`
+        )
+        .bind(params.userId, ...candidateIds),
+    ]);
+    const failure = (matches.results[0] as IPaymentFailure | undefined) ?? null;
     if (!failure) return false;
 
     const accepted = await trackServerEvent(
@@ -129,20 +133,19 @@ export async function trackPaymentRecovered(
     );
     if (!accepted) return false;
 
-    const { error: updateError } = await supabaseAdmin
-      .from('billing_payment_failures')
-      .update({
-        recovered_at: new Date().toISOString(),
-        recovery_source_object_id: params.sourceObjectId,
-      })
-      .eq('failure_object_id', failure.failure_object_id)
-      .is('recovered_at', null);
-    if (updateError) {
-      console.warn('[PAYMENT_RECOVERY] Failed to mark payment failure recovered', {
-        failureObjectId: failure.failure_object_id,
-        error: updateError.message,
-      });
-    }
+    await database.batch([
+      database
+        .prepare(
+          `UPDATE billing_payment_failures SET recovered_at = ?, recovery_source_object_id = ?
+         WHERE failure_object_id = ? AND user_id = ? AND recovered_at IS NULL`
+        )
+        .bind(
+          new Date().toISOString(),
+          params.sourceObjectId,
+          failure.failure_object_id,
+          params.userId
+        ),
+    ]);
     return true;
   } catch (error) {
     console.warn('[PAYMENT_RECOVERY] Recovery correlation unavailable', {

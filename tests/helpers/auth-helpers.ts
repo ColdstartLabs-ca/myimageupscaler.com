@@ -51,22 +51,6 @@ function getUserCacheKey(): string {
 }
 
 /**
- * Generate the Supabase auth storage key used by supabase-js in the browser.
- * Without this, userStore can briefly hydrate from its own cache and then be
- * reset by Supabase's INITIAL_SESSION event with a null session.
- */
-function getSupabaseAuthStorageKey(): string {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://example.supabase.co';
-
-  try {
-    const projectRef = new URL(supabaseUrl).hostname.split('.')[0];
-    return `sb-${projectRef}-auth-token`;
-  } catch {
-    return 'sb-example-auth-token';
-  }
-}
-
-/**
  * Create test user data with default values
  */
 export function createTestUser(overrides?: Partial<ITestUserData>): ITestUserData {
@@ -97,32 +81,11 @@ export function getAuthInitScript(userData?: Partial<ITestUserData>): string {
   const user = createTestUser(userData);
 
   const cacheKey = getUserCacheKey();
-  const supabaseAuthKey = getSupabaseAuthStorageKey();
-  const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60;
   const cacheValue = JSON.stringify({
     version: 1,
     timestamp: Date.now(),
     user: user,
   });
-  const supabaseAuthValue = JSON.stringify({
-    access_token: 'fake-test-token',
-    refresh_token: 'fake-test-refresh-token',
-    expires_in: 3600,
-    expires_at: expiresAt,
-    token_type: 'bearer',
-    user: {
-      id: user.id,
-      aud: 'authenticated',
-      role: 'authenticated',
-      email: user.email,
-      app_metadata: { provider: user.provider, providers: [user.provider] },
-      user_metadata: { name: user.name },
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-  });
-  const supabaseAuthCookieValue = `base64-${Buffer.from(supabaseAuthValue, 'utf8').toString('base64url')}`;
-
   return `
     // Inject test environment markers
     window.__TEST_ENV__ = true;
@@ -131,8 +94,6 @@ export function getAuthInitScript(userData?: Partial<ITestUserData>): string {
     // Inject authenticated user into localStorage
     // This will be picked up by userStore.initialize() via loadUserCache()
     localStorage.setItem('${cacheKey}', ${JSON.stringify(cacheValue)});
-    localStorage.setItem('${supabaseAuthKey}', ${JSON.stringify(supabaseAuthValue)});
-    document.cookie = '${supabaseAuthKey}=${supabaseAuthCookieValue}; path=/; max-age=31536000; SameSite=Lax';
 
     // Store test marker for middleware to check
     localStorage.setItem('__test_mode__', 'true');
@@ -154,8 +115,7 @@ export function getTestHeaders(): Record<string, string> {
  * Initialize authenticated state for a page
  * Call this before navigating to any protected route
  *
- * @deprecated Use setupAuthenticatedStateWithSupabase instead for proper Supabase mocking
- * This function has a known issue where auth endpoints return hardcoded 'test-user-id'
+ * @deprecated Use setupAuthenticatedStateWithMocks instead
  */
 export async function setupAuthenticatedState(
   page: import('@playwright/test').Page,
@@ -171,45 +131,20 @@ export async function setupAuthenticatedState(
   // test-specific route mocks.
   await page.setExtraHTTPHeaders(testHeaders);
 
-  // Also set up route handlers for any API calls that might be made
-  // Use the actual user ID from userData, not hardcoded
-  await page.route('**/auth/v1/session', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        session: {
-          access_token: 'fake-test-token',
-          user: { id: user.id, email: user.email, aud: 'authenticated' },
-        },
-      }),
-    });
-  });
-
-  await page.route('**/auth/v1/user**', async route => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        id: user.id,
-        email: user.email,
-        aud: 'authenticated',
-      }),
-    });
-  });
+  const { mockCurrentUser } = await import('./api-mocks');
+  await mockCurrentUser(page, user);
 }
 
 /**
- * Initialize authenticated state with proper Supabase mocking
+ * Initialize authenticated state with mocked account APIs
  * This is the recommended function for tests that need billing/subscription data
  *
  * Sets up:
  * - Auth session with correct user ID
- * - Supabase REST calls (profiles, subscriptions)
- * - Supabase RPC calls (get_user_data)
+ * - Current account API (profile, subscription and credits)
  * - Credit history API
  */
-export async function setupAuthenticatedStateWithSupabase(
+export async function setupAuthenticatedStateWithMocks(
   page: import('@playwright/test').Page,
   userData?: Partial<ITestUserData>
 ): Promise<void> {
@@ -223,19 +158,10 @@ export async function setupAuthenticatedStateWithSupabase(
   // test-specific route mocks.
   await page.setExtraHTTPHeaders(testHeaders);
 
-  // Import and use the Supabase mock helpers
-  const {
-    mockSupabaseAuth,
-    mockSupabaseBillingData,
-    mockSupabaseRpc,
-    mockCreditHistory,
-    mockCheckoutEndpoint,
-  } = await import('./supabase-mock');
+  // Import and use the API mock helpers
+  const { mockCurrentUser, mockCreditHistory, mockCheckoutEndpoint } = await import('./api-mocks');
 
-  // Mock all Supabase-related calls
-  await mockSupabaseAuth(page, user);
-  await mockSupabaseBillingData(page, user);
-  await mockSupabaseRpc(page, user);
+  await mockCurrentUser(page, user);
   await mockCreditHistory(page, []);
   await mockCheckoutEndpoint(page);
 }

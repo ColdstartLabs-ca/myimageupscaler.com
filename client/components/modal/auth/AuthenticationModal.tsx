@@ -2,19 +2,17 @@
 
 import { SocialLoginButton } from '@client/components/form/SocialLoginButton';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { createClient } from '@shared/utils/supabase/client';
 import { useUserStore } from '@client/store/userStore';
 import { useModalStore, AuthModalView } from '@client/store/modalStore';
 import { useToastStore } from '@client/store/toastStore';
 import { loginSchema, registerSchema } from '@shared/validation/authValidationSchema';
-import React, { useEffect } from 'react';
+import React from 'react';
 import { useForm } from 'react-hook-form';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { Modal } from '@client/components/modal/Modal';
 import { ChangePasswordForm } from '@client/components/modal/auth/ChangePasswordForm';
 import { ForgotPasswordForm } from '@client/components/modal/auth/ForgotPasswordForm';
-import { ForgotPasswordSetNewPasswordForm } from '@client/components/modal/auth/ForgotPasswordSetNewPasswordForm';
 import { ILoginForm, LoginForm } from '@client/components/modal/auth/LoginForm';
 import { IRegisterForm, RegisterForm } from '@client/components/modal/auth/RegisterForm';
 import { useRegionTier } from '@client/hooks/useRegionTier';
@@ -45,7 +43,7 @@ const handleAuthAction = async (
 };
 
 export const AuthenticationModal: React.FC = () => {
-  const { close, isModalOpen, authModalView, setAuthModalView, openAuthModal } = useModalStore();
+  const { close, isModalOpen, authModalView, setAuthModalView } = useModalStore();
   const { signInWithEmail, signUpWithEmail, changePassword, resetPassword } = useUserStore();
   const { showToast } = useToastStore();
   const t = useTranslations('auth');
@@ -69,22 +67,6 @@ export const AuthenticationModal: React.FC = () => {
   });
 
   const isOpen = isModalOpen(MODAL_ID);
-
-  // Listen for password recovery event to open the set new password form
-  useEffect(() => {
-    const supabase = createClient();
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(event => {
-      if (event === 'PASSWORD_RECOVERY') {
-        openAuthModal('setNewPassword');
-      }
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [openAuthModal]);
 
   const onLoginSubmit = async (data: ILoginForm) => {
     await handleAuthAction(
@@ -147,7 +129,6 @@ export const AuthenticationModal: React.FC = () => {
       register: t('modal.createAccount'),
       changePassword: t('modal.changePassword'),
       forgotPassword: t('modal.forgotPassword'),
-      setNewPassword: t('modal.setNewPassword'),
     };
     return titles[authModalView];
   };
@@ -156,9 +137,6 @@ export const AuthenticationModal: React.FC = () => {
     switch (authModalView) {
       case 'changePassword':
         return <ChangePasswordForm onSubmit={handleChangePassword} />;
-
-      case 'setNewPassword':
-        return <ForgotPasswordSetNewPasswordForm onClose={close} />;
 
       case 'forgotPassword':
         return (

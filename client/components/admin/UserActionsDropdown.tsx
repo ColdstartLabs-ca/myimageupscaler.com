@@ -160,6 +160,7 @@ function CreditAdjustmentModal({ user, onClose, onSuccess }: IModalProps) {
         body: JSON.stringify({
           userId: user.id,
           newBalance: parseInt(newBalance),
+          expectedBalance: totalBalance,
         }),
       });
       onSuccess();

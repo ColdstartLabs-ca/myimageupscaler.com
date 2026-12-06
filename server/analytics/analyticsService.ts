@@ -26,8 +26,8 @@
  * ```
  */
 
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
 import type { IAnalyticsEvent } from '@server/analytics/types';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { serverEnv } from '@shared/config/env';
 import { TIMEOUTS } from '@shared/config/timeouts.config';
 import { GA4_EVENT_MAP, GA4_CONVERSION_EVENTS, sanitizeGa4Params } from '@shared/analytics/types';
@@ -86,26 +86,24 @@ async function claimBillingAnalyticsEvent(
   }
 
   try {
-    const { error } = await supabaseAdmin.from('billing_analytics_events').insert({
-      event_key: insertId,
-      event_name: eventName,
-      source_object_id: options.sourceObjectId,
-      lifecycle_action: options.lifecycleAction,
-      user_id: options.userId ?? null,
-    });
-
-    if (error?.code === '23505') {
-      return { shouldSend: false, claimed: false };
-    }
-
-    if (!error) return { shouldSend: true, claimed: true };
-
-    console.error('[Analytics] Billing event deduplication claim failed', {
-      event: eventName,
-      sourceObjectId: options.sourceObjectId,
-      lifecycleAction: options.lifecycleAction,
-      error: error.message,
-    });
+    const db = configuredApplicationDatabase();
+    const [result] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO billing_analytics_events
+           (event_key,event_name,source_object_id,lifecycle_action,user_id)
+         VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING event_key`
+        )
+        .bind(
+          insertId,
+          eventName,
+          options.sourceObjectId,
+          options.lifecycleAction,
+          options.userId ?? null
+        ),
+    ]);
+    const claimed = result.results.length === 1;
+    return { shouldSend: claimed, claimed };
   } catch (error) {
     // A telemetry claim must never prevent a successful Stripe operation.
     const claimError = error as IBillingAnalyticsClaimError;
@@ -128,18 +126,10 @@ async function releaseBillingAnalyticsClaim(
   if (!insertId || !options.sourceObjectId || !options.lifecycleAction) return;
 
   try {
-    const { error } = await supabaseAdmin
-      .from('billing_analytics_events')
-      .delete()
-      .eq('event_key', insertId);
-    if (error) {
-      console.error('[Analytics] Billing event deduplication claim release failed', {
-        event: eventName,
-        sourceObjectId: options.sourceObjectId,
-        lifecycleAction: options.lifecycleAction,
-        error: error.message,
-      });
-    }
+    const db = configuredApplicationDatabase();
+    await db.batch([
+      db.prepare('DELETE FROM billing_analytics_events WHERE event_key = ?').bind(insertId),
+    ]);
   } catch (error) {
     const releaseError = error as IBillingAnalyticsClaimError;
     console.error('[Analytics] Billing event deduplication claim release unavailable', {

@@ -278,7 +278,7 @@ describe('Blog Image Upload Service Integration', () => {
     test('metadata is saved when all fields are provided', async () => {
       // Setup mock return values
       mockUploadBlogImage.mockResolvedValue({
-        url: 'https://example.supabase.co/storage/v1/object/public/blog-images/2026/02/test.webp',
+        url: 'https://assets.myimageupscaler.com/blog-images/2026/02/test.webp',
         id: '2026/02/1234567890-test.webp',
       });
 
@@ -289,7 +289,7 @@ describe('Blog Image Upload Service Integration', () => {
 
       mockSaveBlogImageMetadata.mockResolvedValue({
         id: '550e8400-e29b-41d4-a716-446655440000',
-        url: 'https://example.supabase.co/storage/v1/object/public/blog-images/2026/02/test.webp',
+        url: 'https://assets.myimageupscaler.com/blog-images/2026/02/test.webp',
         storage_path: '2026/02/1234567890-test.webp',
         alt_text: 'Test alt text',
         tags: ['upscaling', 'comparison'],
@@ -327,7 +327,7 @@ describe('Blog Image Upload Service Integration', () => {
 
     test('metadata is saved when only partial fields are provided', async () => {
       mockUploadBlogImage.mockResolvedValue({
-        url: 'https://example.supabase.co/storage/v1/object/public/blog-images/2026/02/test.webp',
+        url: 'https://assets.myimageupscaler.com/blog-images/2026/02/test.webp',
         id: '2026/02/1234567890-test.webp',
       });
 
@@ -338,7 +338,7 @@ describe('Blog Image Upload Service Integration', () => {
 
       mockSaveBlogImageMetadata.mockResolvedValue({
         id: '550e8400-e29b-41d4-a716-446655440001',
-        url: 'https://example.supabase.co/storage/v1/object/public/blog-images/2026/02/test.webp',
+        url: 'https://assets.myimageupscaler.com/blog-images/2026/02/test.webp',
         storage_path: '2026/02/1234567890-test.webp',
         alt_text: 'Only alt text',
         tags: [],
@@ -374,7 +374,7 @@ describe('Blog Image Upload Service Integration', () => {
   describe('should work without metadata (backwards compat)', () => {
     test('upload succeeds without calling saveBlogImageMetadata when no metadata', async () => {
       mockUploadBlogImage.mockResolvedValue({
-        url: 'https://example.supabase.co/storage/v1/object/public/blog-images/2026/02/test.webp',
+        url: 'https://assets.myimageupscaler.com/blog-images/2026/02/test.webp',
         id: '2026/02/1234567890-test.webp',
       });
 

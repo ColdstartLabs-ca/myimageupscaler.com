@@ -1,5 +1,5 @@
 import { expect, test } from '../test-fixtures';
-import { setupAuthenticatedStateWithSupabase } from '../helpers/auth-helpers';
+import { setupAuthenticatedStateWithMocks } from '../helpers/auth-helpers';
 
 const JOB_ID = '33333333-3333-4333-8333-333333333333';
 const USER_ID = 'async-recovery-user';
@@ -76,7 +76,7 @@ async function mockDurableJob(page: import('@playwright/test').Page): Promise<{
 }
 
 async function preparePage(page: import('@playwright/test').Page): Promise<void> {
-  await setupAuthenticatedStateWithSupabase(page, {
+  await setupAuthenticatedStateWithMocks(page, {
     id: USER_ID,
     email: 'async-recovery@example.test',
     profile: {

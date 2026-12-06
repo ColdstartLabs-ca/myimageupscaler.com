@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
+  env: { CRON_SECRET: 'cron-secret', PROVIDER_ALERT_EMAIL: 'alerts@example.com' },
   reconcileDue: vi.fn(),
   claimAlert: vi.fn(),
   releaseAlertClaim: vi.fn(),
@@ -38,10 +39,7 @@ vi.mock('@server/monitoring/logger', () => ({
   }),
 }));
 vi.mock('@shared/config/env', () => ({
-  serverEnv: {
-    CRON_SECRET: 'cron-secret',
-    PROVIDER_ALERT_EMAIL: 'alerts@example.com',
-  },
+  serverEnv: mocks.env,
 }));
 
 import { POST } from '@/app/api/cron/provider-health/route';
@@ -56,6 +54,7 @@ function request(secret = 'cron-secret'): NextRequest {
 describe('POST /api/cron/provider-health', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.env.CRON_SECRET = 'cron-secret';
     mocks.reconcileDue.mockResolvedValue({
       processedCount: 0,
       failedCount: 0,
@@ -65,6 +64,12 @@ describe('POST /api/cron/provider-health', () => {
     });
     mocks.send.mockResolvedValue({ success: true });
     mocks.reconcileStaleReservations.mockResolvedValue({ refundedCount: 0, quarantinedCount: 0 });
+  });
+
+  it('rejects an empty secret even when the Worker is missing its cron binding', async () => {
+    mocks.env.CRON_SECRET = '';
+    expect((await POST(request(''))).status).toBe(401);
+    expect(mocks.reconcileDue).not.toHaveBeenCalled();
   });
 
   it('should page the admin when the PRD threshold is claimed', async () => {

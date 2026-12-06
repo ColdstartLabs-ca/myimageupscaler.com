@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 const captureAnalyticsIntentMock = vi.hoisted(() => vi.fn());
 const trackServerEventMock = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
-const getUserMock = vi.hoisted(() => vi.fn());
+const configuredDatabaseMock = vi.hoisted(() => vi.fn());
+const verifyApiAuthMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: configuredDatabaseMock,
+}));
+vi.mock('@lib/middleware/auth', () => ({
+  verifyApiAuth: verifyApiAuthMock,
+}));
 
 const mockLogger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -20,14 +28,6 @@ vi.mock('@server/services/revenue-recovery.service', () => ({
 
 vi.mock('@server/analytics', () => ({
   trackServerEvent: trackServerEventMock,
-}));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    auth: {
-      getUser: getUserMock,
-    },
-  },
 }));
 
 vi.mock('@shared/config/env', () => ({
@@ -59,9 +59,9 @@ function createRequest(body: Record<string, unknown>, token?: string): NextReque
 describe('POST /api/analytics/event recovery intents', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    configuredDatabaseMock.mockReturnValue(undefined);
     captureAnalyticsIntentMock.mockResolvedValue(true);
     trackServerEventMock.mockResolvedValue(true);
-    getUserMock.mockResolvedValue({ data: { user: null }, error: null });
   });
 
   test('should capture checkout recovery intent for authenticated analytics events', async () => {
@@ -109,6 +109,38 @@ describe('POST /api/analytics/event recovery intents', () => {
       properties: expect.objectContaining({ selectedType: 'pack' }),
       sessionId: 'session_anonymous',
     });
+  });
+
+  test('binds D1 recovery intent to the verified native session owner', async () => {
+    configuredDatabaseMock.mockReturnValue({});
+    verifyApiAuthMock.mockResolvedValue({ user: { id: 'native-owner' } });
+    const response = await POST(
+      new NextRequest('https://trial.example/api/analytics/event', {
+        method: 'POST',
+        headers: { cookie: 'native=fixture', 'content-length': '100', 'x-user-id': 'forged' },
+        body: JSON.stringify({ eventName: 'checkout_opened', properties: { userId: 'forged' } }),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(captureAnalyticsIntentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'native-owner', properties: {} })
+    );
+  });
+
+  test('rejects a cross-origin native session before capturing shopping intent', async () => {
+    configuredDatabaseMock.mockReturnValue({});
+    verifyApiAuthMock.mockResolvedValue({ error: NextResponse.json({}, { status: 403 }) });
+    const response = await POST(
+      new NextRequest('https://trial.example/api/analytics/event', {
+        method: 'POST',
+        headers: { cookie: 'native=fixture', 'content-length': '100' },
+        body: JSON.stringify({ eventName: 'checkout_opened' }),
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(captureAnalyticsIntentMock).not.toHaveBeenCalled();
   });
 
   test('should reject invalid funnel schema version', async () => {

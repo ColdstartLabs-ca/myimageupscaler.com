@@ -1,5 +1,14 @@
 # Blog Changelog
 
+## 2026-11-30
+
+### Repair: format guide links directly to the canonical print workflow — live verified
+
+**Affected:** best-high-resolution-image-format → upscale-image-for-print-300-dpi-guide
+**Why:** The Nov 23 backlog explicitly left this consolidation hop unresolved. Normal public GET confirmed the old `best-file-type-for-printing-photos` body link now returns 308 to the existing 300-DPI guide; source/owner are indexed, self-canonical, indexable 200s. Fresh final GSC Oct 31–Nov 27: source 2 clicks / 1,955 impressions / position 8.18; owner 14 / 1,063 / 6.96. GA4 Nov 2–29 organic pagePath sessions: source 7→6, owner 37→27 (key events are not signups). Source last changed Sep 18, manifest KEEP, no active experiment; no title/meta or guarded-owner rewrite.
+**Changes:** Replaced one link-support sentence with `The [300 DPI print preparation guide](https://myimageupscaler.com/blog/upscale-image-for-print-300-dpi-guide) explains how to calculate required pixel dimensions before enlarging an image.` Anchor/context now match the surviving destination. Only content/updated_at changed. Fresh `backups/backup_2026-11-30_10-34-11.{schema,data}.sql.gz` passed export/test extraction, `yarn db:backups` and `gzip -t` before PATCH at `2026-11-30T17:37:01.552252+00:00`. Authenticated GET exactly matches SHA256 `51f89430a0fc96c983df0f67d8536ee97b82d3dd4c77edfd192531959dd6c25c`; inverse sentence replacement reproduces original `4dcf90024132723637e94769ec0335524bb939a6ff3389a048a07d9751f09be8`. Helper/test commit `b7f1a613`; rejects concurrent/unreviewed/partial edits, idempotent after repair.
+**Delivery/next:** The first ordinary public GET at `17:37:23.992933Z` exposes exactly one followed direct body link and zero retired hrefs, 200 / one self-canonical / index-follow. This removes one redirect hop, not proof of traffic lift or global cache propagation. No Worker deploy/push or additional purge. Added the previously absent source indexing row once; GSC browser has no signed-in session, no request claimed. Pre-write source crawl Nov 26 cannot close this write. Crawl follow-up **Dec 3**; measure Dec 1–14, earliest final-data review **Dec 18**. Respect freeze, Topaz Dec 7 and TikTok Dec 11; clear-photo Nov 28 accepted request remains closed. Canonical SEO backlog holds final test counts and queue state.
+
 ## 2026-11-23
 
 ### Repair: clear-photo body link points directly to the consolidated owner; public delivery HOLD
@@ -627,3 +636,24 @@ Intent mismatch fixes (seo_title only):
 **Changes:**
 
 - `fixing-pixelated-photos` — changed production `seo_title` to `How to Fix Pixelated Photos Online: 3 Fast AI Fixes` and `seo_description` to a 3-step online fix snippet; slug, H1/title, canonical, robots, and body content unchanged.
+
+## 2026-12-03
+
+### Marketing turnaround: Outrank revert, Wave 0/1 prune, Wave A revamps
+
+**Affected:** how-to-clear-up-a-photo, sample-article-title-for-testing, 49 Wave 0/1 slugs (see `shared/constants/blog-turnaround-waves.json`), topaz-denoise-ai, best-batch-photo-editing-software, how-to-enlarge-photo-without-losing-quality, jpg-vs-png-quality, image-size-for-web, how-to-digitize-photos, how-to-fix-blurry-photos-on-android, how-to-enlarge-photos-for-printing
+**Why:** `docs/PRDs/seo/marketing-turnaround-2026-12-outrank-and-growth.md` (Outrank shutdown, protect 41 winners, net-gain revamps).
+**Changes:**
+
+- `how-to-clear-up-a-photo` — Dec 3 Outrank injection reverted to the Nov 23 body/meta; "10 free credits" → "free starter credits".
+- `sample-article-title-for-testing` — draft deleted.
+- Wave 0/1 — 26 slugs 301 to owners, 23 slugs noindex (code config, not DB).
+- 8 Wave A posts — rewritten to 1,073–1,360 words with Muse Image heroes, real MIU before/after crops on public-domain inputs, categories Comparisons/Technical/Guides, competitor/spam links and all cdnimg/YouTube media removed. Pre-edit JSON: `backups/turnaround-2026-12-03/`.
+
+### Marketing turnaround: Wave B revamps (7 unlocked posts)
+
+**Affected:** 4-k-picture-resolution, image-out-of-focus, upscale-logo, pictures-with-300-dpi, lightroom-super-resolution, increase-dpi-in-photoshop, etsy-pictures-size
+**Why:** PRD Section 5.2 Wave B; `best-high-resolution-image-format` stays locked until Dec 18.
+**Changes:**
+
+- All 7 — rewritten to 1,119–1,388 words, answer-first tables + FAQ, sourced facts (CTA/ITU, Library of Congress, Adobe Help, Etsy Help), real bicubic-vs-MIU panels on PD/CC0 inputs, new heroes/alt, categories Technical/Comparisons/Guides; cdnimg/YouTube/competitor/spam links removed. Note: the blog API caps `seo_title` at 60 chars.

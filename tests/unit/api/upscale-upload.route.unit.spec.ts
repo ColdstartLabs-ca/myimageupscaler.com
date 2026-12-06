@@ -1,19 +1,15 @@
-import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  from: vi.fn(),
+  context: vi.fn(),
+  batch: vi.fn(),
   presignPut: vi.fn(),
   buildInputKey: vi.fn((storagePath: string) => `inputs/${storagePath}`),
   serverEnv: { ENV: 'test', NODE_ENV: 'test' },
 }));
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: mocks.context }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: mocks.from,
-  },
-}));
 vi.mock('@shared/config/env', () => ({ serverEnv: mocks.serverEnv }));
 vi.mock('@server/services/r2-storage.service', () => ({
   presignPut: mocks.presignPut,
@@ -54,23 +50,21 @@ function streamedRequest(chunks: Uint8Array[]): NextRequest {
   } as RequestInit & { duplex: 'half' });
 }
 
+function setProfile(row: Record<string, unknown> | null): void {
+  mocks.batch.mockResolvedValue([{ results: row ? [row] : [] }]);
+}
+
 describe('POST /api/upscale/upload', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.serverEnv.ENV = 'test';
-    mocks.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({
-            data: {
-              subscription_status: null,
-              subscription_tier: null,
-              purchased_credits_balance: 0,
-            },
-            error: null,
-          }),
-        }),
-      }),
+    mocks.context.mockReset();
+    mocks.context.mockReturnValue({
+      env: { APP_DB: { prepare: () => ({ bind: vi.fn() }), batch: mocks.batch } },
+    });
+    setProfile({
+      subscription_status: null,
+      subscription_tier: null,
+      purchased_credits_balance: 0,
     });
     mocks.presignPut.mockResolvedValue('https://r2.example/presigned-put');
   });
@@ -101,10 +95,34 @@ describe('POST /api/upscale/upload', () => {
     });
   });
 
-  it('does not call Supabase Storage to prepare the upload', () => {
-    const source = readFileSync('app/api/upscale/upload/route.ts', 'utf8');
-    expect(source).not.toMatch(/createSignedUploadUrl/);
-    expect(source).not.toMatch(/storage\s*\.\s*from\(/);
+  it('grants upload using D1 account entitlements when configured', async () => {
+    const bind = vi.fn();
+    const db = {
+      prepare: vi.fn(() => ({ bind })),
+      batch: vi.fn().mockResolvedValue([
+        {
+          results: [
+            {
+              subscription_status: null,
+              subscription_tier: null,
+              purchased_credits_balance: 3,
+            },
+          ],
+        },
+      ]),
+    };
+    mocks.context.mockReturnValue({ env: { APP_DB: db } });
+    const response = await POST(
+      request({
+        filename: 'paid.png',
+        mimeType: 'image/png',
+        sizeBytes: IMAGE_VALIDATION.MAX_SIZE_FREE + 1,
+        jobId: '11111111-1111-4111-8111-111111111111',
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(db.prepare).toHaveBeenCalledWith(expect.stringContaining('credit_balance_projection'));
+    expect(bind).toHaveBeenCalledWith('user-1');
   });
 
   it('rejects a declared file above the free-tier limit before granting upload', async () => {
@@ -122,19 +140,10 @@ describe('POST /api/upscale/upload', () => {
   });
 
   it('grants a paid upload for the reported 10.05 MiB JPEG regression', async () => {
-    mocks.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({
-            data: {
-              subscription_status: 'active',
-              subscription_tier: 'pro',
-              purchased_credits_balance: 0,
-            },
-            error: null,
-          }),
-        }),
-      }),
+    setProfile({
+      subscription_status: 'active',
+      subscription_tier: 'pro',
+      purchased_credits_balance: 0,
     });
 
     const response = await POST(
@@ -155,7 +164,7 @@ describe('POST /api/upscale/upload', () => {
     );
 
     expect(response.status).toBe(413);
-    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.batch).not.toHaveBeenCalled();
     expect(mocks.presignPut).not.toHaveBeenCalled();
   });
 
@@ -171,7 +180,7 @@ describe('POST /api/upscale/upload', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.batch).not.toHaveBeenCalled();
     expect(mocks.presignPut).not.toHaveBeenCalled();
   });
 
@@ -186,89 +195,12 @@ describe('POST /api/upscale/upload', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(mocks.from).not.toHaveBeenCalled();
-    expect(mocks.presignPut).not.toHaveBeenCalled();
-  });
-
-  it('serves test mock users without a database profile', async () => {
-    mocks.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: null, error: { code: 'PGRST116', message: 'not found' } }),
-        }),
-      }),
-    });
-
-    const response = await POST(
-      requestWithUser('mock_user_12345678-1234-4234-8234-123456789012', {
-        filename: 'photo.png',
-        mimeType: 'image/png',
-        sizeBytes: 1024,
-        jobId: '11111111-1111-4111-8111-111111111111',
-      })
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      storagePath:
-        'mock_user_12345678-1234-4234-8234-123456789012/11111111-1111-4111-8111-111111111111.png',
-      uploadUrl: 'https://r2.example/presigned-put',
-    });
-  });
-
-  it('derives a paid tier for subscribed test mock users', async () => {
-    mocks.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: null, error: { code: 'PGRST116', message: 'not found' } }),
-        }),
-      }),
-    });
-
-    const response = await POST(
-      requestWithUser('mock_user_12345678-1234-4234-8234-123456789012_sub_active_pro', {
-        filename: 'photo.jpg',
-        mimeType: 'image/jpeg',
-        sizeBytes: IMAGE_VALIDATION.MAX_SIZE_FREE + 1024,
-        jobId: '11111111-1111-4111-8111-111111111111',
-      })
-    );
-
-    expect(response.status).toBe(200);
-    expect(mocks.presignPut).toHaveBeenCalled();
-  });
-
-  it('refuses the mock-user fallback outside the test environment', async () => {
-    mocks.serverEnv.ENV = 'production';
-    mocks.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: null, error: { code: 'PGRST116', message: 'not found' } }),
-        }),
-      }),
-    });
-
-    const response = await POST(
-      requestWithUser('mock_user_12345678-1234-4234-8234-123456789012_sub_active_pro', {
-        filename: 'photo.jpg',
-        mimeType: 'image/jpeg',
-        sizeBytes: IMAGE_VALIDATION.MAX_SIZE_FREE + 1024,
-        jobId: '11111111-1111-4111-8111-111111111111',
-      })
-    );
-
-    expect(response.status).toBe(503);
+    expect(mocks.batch).not.toHaveBeenCalled();
     expect(mocks.presignPut).not.toHaveBeenCalled();
   });
 
   it('still requires a database profile for non-mock users when the lookup fails', async () => {
-    mocks.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: null, error: { code: 'PGRST116', message: 'not found' } }),
-        }),
-      }),
-    });
+    setProfile(null);
 
     const response = await POST(
       requestWithUser('real-user-id', {

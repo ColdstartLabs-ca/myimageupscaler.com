@@ -1,86 +1,14 @@
 /**
  * Tests for the FAQ schema extraction logic in the blog post page.
  *
- * The `extractFaqSchema` function parses H3 headings under any H2 section whose
- * title contains "faq", "fragen", "questions", or "häufig". It generates a
- * FAQPage JSON-LD schema for search engine rich results.
+ * The `extractFaqSchema` function parses H3/H4 headings and whole-line bold
+ * questions under any H2 section whose title contains "faq", "fragen",
+ * "questions", or "häufig". It generates a FAQPage JSON-LD schema for search
+ * engine rich results.
  */
 
 import { describe, it, expect } from 'vitest';
-
-// ---------------------------------------------------------------------------
-// Mirror of the extractFaqSchema function from the blog post page.
-// We duplicate it here to avoid importing a Next.js server component in Vitest.
-// If the implementation in page.tsx changes, this must be updated to match.
-// ---------------------------------------------------------------------------
-function extractFaqSchema(
-  content: string
-): { '@context': string; '@type': string; mainEntity: object[] } | null {
-  const lines = content.split('\n');
-  const faqs: { question: string; answer: string }[] = [];
-
-  let inFaqSection = false;
-  let currentQuestion: string | null = null;
-  let currentAnswerLines: string[] = [];
-
-  const FAQ_SECTION_RE = /^##\s+.*(faq|fragen|questions|häufig|frequently)/i;
-  const H2_RE = /^##\s+/;
-  const H3_RE = /^###\s+(.+)/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (H2_RE.test(line)) {
-      if (inFaqSection && currentQuestion && currentAnswerLines.length > 0) {
-        faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
-        currentQuestion = null;
-        currentAnswerLines = [];
-      }
-      inFaqSection = FAQ_SECTION_RE.test(line);
-      continue;
-    }
-
-    if (!inFaqSection) continue;
-
-    const h3Match = line.match(H3_RE);
-    if (h3Match) {
-      if (currentQuestion && currentAnswerLines.length > 0) {
-        faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
-      }
-      currentQuestion = h3Match[1].trim();
-      currentAnswerLines = [];
-      continue;
-    }
-
-    if (currentQuestion && line.trim()) {
-      const cleanLine = line
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/\*\*/g, '')
-        .replace(/\*/g, '')
-        .trim();
-      if (cleanLine) currentAnswerLines.push(cleanLine);
-    }
-  }
-
-  if (inFaqSection && currentQuestion && currentAnswerLines.length > 0) {
-    faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
-  }
-
-  if (faqs.length === 0) return null;
-
-  return {
-    '@context': 'https://schema.org',
-    '@type': 'FAQPage',
-    mainEntity: faqs.map(faq => ({
-      '@type': 'Question',
-      name: faq.question,
-      acceptedAnswer: {
-        '@type': 'Answer',
-        text: faq.answer,
-      },
-    })),
-  };
-}
+import { extractFaqSchema } from '@lib/blog/blog-faq';
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -150,6 +78,55 @@ const CONTENT_WITH_FAQ_EXACT_HEADER = `
 Upscaling increases image dimensions using AI.
 `;
 
+const CONTENT_WITH_H4_FAQ = `
+# Guide
+
+## Frequently Asked Questions
+
+#### Does upscaling work on old photos?
+
+Yes, it can reconstruct detail from faded scans.
+
+#### What file types can I upload?
+
+JPEG, PNG, and WebP.
+`;
+
+const CONTENT_WITH_BOLD_FAQ = `
+# Guide
+
+## FAQ
+
+**What is upscaling?**
+
+Upscaling increases image dimensions with AI.
+
+**Is it free?**
+
+Yes, the free tier includes credits.
+`;
+
+const CONTENT_WITH_BOLD_EMPHASIS_ANSWER = `
+# Guide
+
+## FAQ
+
+### Is there a free plan?
+
+Yes. **No signup required** for the first image.
+`;
+
+const CONTENT_WITH_INLINE_BOLD_FAQ = `
+# Guide
+
+## Frequently Asked Questions
+
+**Can AI really restore old damaged photos for free?** Yes, for most types of damage: fading, noise, and blur.
+
+**How many photos can I restore for free?** MyImageUpscaler gives you **5 free credits** on signup.
+Additional details follow on the next line.
+`;
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -217,6 +194,66 @@ describe('extractFaqSchema', () => {
       const schema = extractFaqSchema(CONTENT_WITH_FAQ_GERMAN_KEYWORD);
       expect(schema).not.toBeNull();
       expect(schema?.mainEntity).toHaveLength(2);
+    });
+  });
+
+  describe('when FAQ questions use H4 headings', () => {
+    it('extracts H4 questions under a FAQ section', () => {
+      const schema = extractFaqSchema(CONTENT_WITH_H4_FAQ);
+      const entities = schema?.mainEntity as Array<{
+        name: string;
+        acceptedAnswer: { text: string };
+      }>;
+
+      expect(entities).toHaveLength(2);
+      expect(entities[0].name).toBe('Does upscaling work on old photos?');
+      expect(entities[0].acceptedAnswer.text).toContain('reconstruct detail from faded scans');
+      expect(entities[1].name).toBe('What file types can I upload?');
+    });
+  });
+
+  describe('when FAQ questions use bold paragraphs', () => {
+    it('extracts bold questions under a FAQ section', () => {
+      const schema = extractFaqSchema(CONTENT_WITH_BOLD_FAQ);
+      const entities = schema?.mainEntity as Array<{
+        name: string;
+        acceptedAnswer: { text: string };
+      }>;
+
+      expect(entities).toHaveLength(2);
+      expect(entities[0].name).toBe('What is upscaling?');
+      expect(entities[0].acceptedAnswer.text).toBe('Upscaling increases image dimensions with AI.');
+      expect(entities[1].name).toBe('Is it free?');
+    });
+
+    it('does not turn inline bold emphasis in an answer into a question', () => {
+      const schema = extractFaqSchema(CONTENT_WITH_BOLD_EMPHASIS_ANSWER);
+      const entities = schema?.mainEntity as Array<{
+        name: string;
+        acceptedAnswer: { text: string };
+      }>;
+
+      expect(entities).toHaveLength(1);
+      expect(entities[0].name).toBe('Is there a free plan?');
+      expect(entities[0].acceptedAnswer.text).toContain('No signup required');
+    });
+
+    it('extracts same-line bold questions with inline answers and preserves continuation lines', () => {
+      const schema = extractFaqSchema(CONTENT_WITH_INLINE_BOLD_FAQ);
+      const entities = schema?.mainEntity as Array<{
+        name: string;
+        acceptedAnswer: { text: string };
+      }>;
+
+      expect(entities).toHaveLength(2);
+      expect(entities[0].name).toBe('Can AI really restore old damaged photos for free?');
+      expect(entities[0].acceptedAnswer.text).toBe(
+        'Yes, for most types of damage: fading, noise, and blur.'
+      );
+      expect(entities[1].name).toBe('How many photos can I restore for free?');
+      expect(entities[1].acceptedAnswer.text).toBe(
+        'MyImageUpscaler gives you 5 free credits on signup. Additional details follow on the next line.'
+      );
     });
   });
 

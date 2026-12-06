@@ -168,7 +168,7 @@ function statesOurCreditCount(text: string, competitors: string[]): boolean {
   return statesOurClaim(text, hardcodedWelcomeCreditClaim, competitors, 'clause');
 }
 
-/** Published blog bodies served by blog.service.ts when Supabase has no row. */
+/** Published blog bodies served by blog.service.ts when the D1 blog_posts table has no row. */
 function sweepPublishedBlogBodies(): IViolation[] {
   const competitors = derivedCompetitorNames();
   const { posts } = readJson('content/blog-data.json') as {

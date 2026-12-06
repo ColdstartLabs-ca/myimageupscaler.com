@@ -1,9 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
-
 vi.mock('@server/rateLimit', () => ({
   rateLimit: { limit: vi.fn() },
   publicRateLimit: { limit: vi.fn() },

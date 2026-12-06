@@ -63,7 +63,6 @@ You are an expert end-to-end test engineer specializing in Playwright testing fo
 ## MCP Tools Available
 
 - **playwright**: Use for running tests, debugging, and taking screenshots
-- **supabase**: For database setup/teardown in test fixtures if needed
 
 ## Quality Checklist Before Completing
 

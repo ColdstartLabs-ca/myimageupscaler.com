@@ -164,7 +164,7 @@ vi.mock('@/shared/config/subscription.config', () => ({
       },
       modelMultipliers: {
         'real-esrgan': 1.0,
-        'gfpgan': 1.5,
+        gfpgan: 1.5,
       },
       scaleMultipliers: {
         '2x': 1.0,
@@ -464,11 +464,7 @@ describe('Subscription Price Resolution - Fallback Strategy', () => {
     });
 
     test('credit pack prices return type=pack', () => {
-      const packPriceIds = [
-        'price_small_credits',
-        'price_medium_credits',
-        'price_large_credits',
-      ];
+      const packPriceIds = ['price_small_credits', 'price_medium_credits', 'price_large_credits'];
 
       packPriceIds.forEach(priceId => {
         const resolved = resolvePriceId(priceId);

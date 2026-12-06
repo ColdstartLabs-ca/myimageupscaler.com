@@ -12,7 +12,7 @@
 #   "description": "100-160 char description with CTA",
 #   "category": "Guides",
 #   "tags": ["upscale", "AI", "tutorial"],
-#   "featured_image_url": "https://supabase-url/uploaded-image.webp",
+#   "featured_image_url": "https://assets-url/uploaded-image.webp",
 #   "featured_image_alt": "Descriptive alt text",
 #   "content": "# H1\n\nContent...\n\n## H2\n\nMore...",
 #   "seo_title": "SEO Title (max 70 chars)",

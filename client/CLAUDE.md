@@ -16,7 +16,7 @@ Client-side React components, hooks, and utilities that run in the browser.
 ### Hooks (`client/hooks/`)
 
 - Custom React hooks for data fetching, state management, and utilities
-- Examples: `useAuth`, `useSupabase`, `useStripe`, `useLocalStorage`
+- Examples: `useAuth`, `useStripe`, `useLocalStorage`
 
 ### Store (`client/store/`)
 

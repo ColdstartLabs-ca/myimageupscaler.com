@@ -26,23 +26,30 @@ export interface IBlogFaqJsonLd {
 type BlogFaqIntent = 'how-to' | 'comparison' | 'requirements' | 'why' | 'general';
 
 function cleanTopicFromTitle(title: string): string {
-  return title
-    .replace(/\bcomplete guide\b/gi, '')
-    .replace(/\bguide\b/gi, '')
-    .replace(/\btested\s*&?\s*compared\b/gi, '')
-    .replace(/\btested\b/gi, '')
-    .replace(/\bcompared\b/gi, '')
-    .replace(/\bcomparison\b/gi, '')
-    .replace(/\bfor\s+perfect\b.*$/gi, '')
-    .replace(/\bfor\s+20\d{2}\b/gi, '')
-    .replace(/\b20\d{2}\b/g, '')
-    .replace(/^how to\s+/i, '')
-    .replace(/^best\s+/i, '')
-    .replace(/\bno watermark\b/gi, 'with no watermark')
-    .replace(/\s*[:|-]\s*/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[.!?]$/, '');
+  return (
+    title
+      .replace(/\bcomplete guide\b/gi, '')
+      .replace(/\bguide\b/gi, '')
+      .replace(/\btested\s*&?\s*compared\b/gi, '')
+      .replace(/\btested\b/gi, '')
+      .replace(/\bcompared\b/gi, '')
+      .replace(/\bcomparison\b/gi, '')
+      .replace(/\bfor\s+perfect\b.*$/gi, '')
+      .replace(/\bfor\s+20\d{2}\b/gi, '')
+      .replace(/\b20\d{2}\b/g, '')
+      .replace(/^how to\s+/i, '')
+      .replace(/^best\s+/i, '')
+      .replace(/\bno watermark\b/gi, 'with no watermark')
+      .replace(/\s*[:|-]\s*/g, ' ')
+      // Year asides survive the year removal as empty brackets: "[2026]" -> "[]".
+      .replace(/[[(]\s*\d{0,4}\s*[\])]/g, ' ')
+      // Em/en dashes are title separators, never part of the FAQ topic.
+      .replace(/[—–]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      // Dangling separators/punctuation left by the removals above.
+      .replace(/[\s\-,;:|.!?]+$/, '')
+  );
 }
 
 function getCategoryContext(category: string): string {
@@ -163,5 +170,140 @@ export function buildFaqJsonLd(items: IBlogFaqItem[]): IBlogFaqJsonLd {
         text: item.answer,
       },
     })),
+  };
+}
+
+// =============================================================================
+// BODY FAQ EXTRACTION (markdown that the post page visibly renders)
+// =============================================================================
+
+/** H2 that opens a FAQ section; also used to detect an existing body FAQ. */
+const FAQ_HEADING_RE = /^##\s+.*(faq|fragen|questions|häufig|frequently)/im;
+const H2_RE = /^##\s+/;
+const QUESTION_HEADING_RE = /^#{3,4}\s+(.+)/;
+const BOLD_QUESTION_RE = /^\*\*([^*]+\?)\*\*(?:\s+(.*))?$/;
+
+/** True when markdown already contains a FAQ section heading. */
+export function hasFaqSection(content: string): boolean {
+  return FAQ_HEADING_RE.test(content);
+}
+
+function cleanAnswerLine(line: string): string {
+  return line
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/\*/g, '')
+    .trim();
+}
+
+interface IParsedFaqQuestion {
+  question: string;
+  inlineAnswer?: string;
+}
+
+function parseQuestionLine(line: string): IParsedFaqQuestion | null {
+  const headingMatch = line.match(QUESTION_HEADING_RE);
+  if (headingMatch) return { question: headingMatch[1]!.trim() };
+
+  // Line-opening bold questions (with optional same-line answer): emphasis mid-line stays answer text.
+  const boldMatch = line.match(BOLD_QUESTION_RE);
+  if (boldMatch) {
+    const inlineAnswer = boldMatch[2]?.trim();
+    return {
+      question: boldMatch[1]!.trim(),
+      inlineAnswer: inlineAnswer || undefined,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Extract FAQ Q&A pairs from markdown content.
+ * Parses H3/H4 headings and line-opening bold questions under any H2 section whose
+ * title contains "faq", "fragen", "questions", or "häufig".
+ * Returns null if no FAQ section is found.
+ */
+export function extractFaqSchema(content: string): IBlogFaqJsonLd | null {
+  const faqs: IBlogFaqItem[] = [];
+  let inFaqSection = false;
+  let currentQuestion: string | null = null;
+  let currentAnswerLines: string[] = [];
+
+  const flush = () => {
+    if (currentQuestion && currentAnswerLines.length > 0) {
+      faqs.push({ question: currentQuestion, answer: currentAnswerLines.join(' ').trim() });
+    }
+    currentQuestion = null;
+    currentAnswerLines = [];
+  };
+
+  for (const line of content.split('\n')) {
+    if (H2_RE.test(line)) {
+      flush();
+      inFaqSection = FAQ_HEADING_RE.test(line);
+      continue;
+    }
+
+    if (!inFaqSection) continue;
+
+    const parsed = parseQuestionLine(line);
+    if (parsed) {
+      flush();
+      currentQuestion = parsed.question;
+      if (parsed.inlineAnswer) {
+        const cleanInline = cleanAnswerLine(parsed.inlineAnswer);
+        if (cleanInline) currentAnswerLines.push(cleanInline);
+      }
+      continue;
+    }
+
+    if (currentQuestion) {
+      const cleanLine = cleanAnswerLine(line);
+      if (cleanLine) currentAnswerLines.push(cleanLine);
+    }
+  }
+
+  flush();
+
+  if (faqs.length === 0) return null;
+
+  return buildFaqJsonLd(faqs);
+}
+
+export interface IBlogFaqTemplateInput extends IBlogFaqPostInput {
+  content: string;
+}
+
+export interface IBlogFaqTemplate {
+  /** FAQPage JSON-LD, or null when the page renders no Q&A pair. */
+  jsonLd: IBlogFaqJsonLd | null;
+  /** Generated Q&A used by the template's own FAQ section. */
+  fallbackItems: IBlogFaqItem[];
+  /** True only when the template renders the generated FAQ section. */
+  renderFallbackSection: boolean;
+}
+
+/**
+ * Decide what FAQ output a blog post renders.
+ *
+ * A FAQ heading in the markdown already renders its own section, so the template
+ * must not add a second one. Google also requires FAQPage JSON-LD to describe
+ * Q&As that are visibly rendered, so a body FAQ with no extractable Q&A emits no
+ * structured data at all instead of an empty FAQPage.
+ */
+export function buildBlogFaqTemplate(post: IBlogFaqTemplateInput): IBlogFaqTemplate {
+  const extractedJsonLd = extractFaqSchema(post.content);
+
+  if (hasFaqSection(post.content)) {
+    return { jsonLd: extractedJsonLd, fallbackItems: [], renderFallbackSection: false };
+  }
+
+  const fallbackItems = buildFallbackBlogFaq(post);
+
+  return {
+    jsonLd: buildFaqJsonLd(fallbackItems),
+    fallbackItems,
+    renderFallbackSection: true,
   };
 }

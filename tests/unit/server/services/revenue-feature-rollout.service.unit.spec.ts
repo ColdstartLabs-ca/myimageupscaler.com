@@ -1,67 +1,62 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-const { fromMock } = vi.hoisted(() => ({ fromMock: vi.fn() }));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: fromMock },
-}));
-
+import type { IAccountDatabase } from '@server/cloudflare/account-database';
 import {
   revenueRolloutBucket,
   isRevenueFeatureEligible,
 } from '@server/services/revenue-feature-rollout.service';
 
-function queryResult(data: unknown, error: unknown = null) {
-  const result = Promise.resolve({ data, error });
-  const query = {
-    select: () => query,
-    eq: () => query,
-    like: () => query,
-    limit: () => query,
-    maybeSingle: () => result,
+function databaseWith(row: Record<string, unknown> | undefined) {
+  const bind = vi.fn().mockReturnValue('statement');
+  const database = {
+    prepare: vi.fn().mockReturnValue({ bind }),
+    batch: vi.fn().mockResolvedValue([{ results: row ? [row] : [] }]),
   };
-  return query;
+  return { database: database as unknown as IAccountDatabase, bind };
 }
 
+const rollout = {
+  auto_top_up_enabled: 1,
+  auto_top_up_percent: 100,
+  repeat_purchase_enabled: 1,
+  repeat_purchase_percent: 0,
+  role: 'user',
+  purchased: 1,
+};
+
 describe('revenue feature rollout', () => {
-  beforeEach(() => fromMock.mockReset());
-
   it('fails closed when the kill switch is disabled', async () => {
-    fromMock.mockReturnValueOnce(
-      queryResult({ auto_top_up_enabled: false, auto_top_up_percent: 100 })
-    );
+    const { database, bind } = databaseWith({ ...rollout, auto_top_up_enabled: 0 });
 
-    await expect(isRevenueFeatureEligible('user-1', 'auto_top_up')).resolves.toBe(false);
-    expect(fromMock).toHaveBeenCalledTimes(1);
+    await expect(isRevenueFeatureEligible('user-1', 'auto_top_up', database)).resolves.toBe(false);
+    expect(bind).toHaveBeenCalledWith('user-1');
+  });
+
+  it('fails closed when the rollout row or the profile is missing', async () => {
+    const { database } = databaseWith(undefined);
+
+    await expect(isRevenueFeatureEligible('user-1', 'auto_top_up', database)).resolves.toBe(false);
   });
 
   it('always includes staff while enabled', async () => {
-    fromMock
-      .mockReturnValueOnce(
-        queryResult({ repeat_purchase_enabled: true, repeat_purchase_percent: 0 })
-      )
-      .mockReturnValueOnce(queryResult({ role: 'admin' }));
+    const { database } = databaseWith({ ...rollout, role: 'admin', purchased: 0 });
 
-    await expect(isRevenueFeatureEligible('staff-1', 'repeat_purchase')).resolves.toBe(true);
+    await expect(isRevenueFeatureEligible('staff-1', 'repeat_purchase', database)).resolves.toBe(
+      true
+    );
   });
 
   it('uses a stable percentage bucket only for prior pack buyers', async () => {
     const percent = revenueRolloutBucket('buyer-1') + 1;
-    fromMock
-      .mockReturnValueOnce(queryResult({ auto_top_up_enabled: true, auto_top_up_percent: percent }))
-      .mockReturnValueOnce(queryResult({ role: 'user' }))
-      .mockReturnValueOnce(queryResult({ id: 'purchase-1' }));
+    const { database } = databaseWith({ ...rollout, auto_top_up_percent: percent });
 
-    await expect(isRevenueFeatureEligible('buyer-1', 'auto_top_up')).resolves.toBe(true);
+    await expect(isRevenueFeatureEligible('buyer-1', 'auto_top_up', database)).resolves.toBe(true);
     expect(revenueRolloutBucket('buyer-1')).toBe(revenueRolloutBucket('buyer-1'));
   });
 
   it('excludes users without a genuine prior pack purchase', async () => {
-    fromMock
-      .mockReturnValueOnce(queryResult({ auto_top_up_enabled: true, auto_top_up_percent: 100 }))
-      .mockReturnValueOnce(queryResult({ role: 'user' }))
-      .mockReturnValueOnce(queryResult(null));
+    const { database } = databaseWith({ ...rollout, purchased: 0 });
 
-    await expect(isRevenueFeatureEligible('user-2', 'auto_top_up')).resolves.toBe(false);
+    await expect(isRevenueFeatureEligible('user-2', 'auto_top_up', database)).resolves.toBe(false);
   });
 });

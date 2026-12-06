@@ -173,6 +173,7 @@ export interface ISendEmailParams {
   data: Record<string, unknown>;
   type?: 'transactional' | 'marketing';
   userId?: string;
+  singleProviderAttempt?: boolean;
 }
 
 /**

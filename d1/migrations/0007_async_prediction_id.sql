@@ -1,0 +1,1 @@
+ALTER TABLE processing_credit_reservations ADD COLUMN provider_prediction_id TEXT;

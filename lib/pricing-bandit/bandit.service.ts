@@ -9,7 +9,11 @@
  * - DB query fails
  */
 
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
+import { configuredApplicationDatabase } from '@server/cloudflare/account-database';
+import {
+  recordD1PricingConversion,
+  recordD1PricingImpression,
+} from '@server/cloudflare/bandits.mjs';
 import type { PricingRegion } from '@shared/config/pricing-regions';
 
 export interface IBanditArm {
@@ -105,16 +109,17 @@ function expectedRevenuePerImpression(arm: IBanditArm): number {
 export async function selectBanditArm(region: PricingRegion): Promise<IBanditResult | null> {
   if (region === 'standard') return null;
 
+  let database;
   let arms: IBanditArm[];
   try {
-    const { data, error } = await supabaseAdmin
-      .from('pricing_bandit_arms')
-      .select('id, region, discount_percent, impressions, conversions, revenue_cents')
-      .eq('region', region)
-      .eq('is_active', true);
-
-    if (error || !data || data.length === 0) return null;
-    arms = data as IBanditArm[];
+    database = configuredApplicationDatabase();
+    const [rows] = await database.batch([
+      database
+        .prepare('SELECT * FROM pricing_bandit_arms WHERE region = ? AND is_active = 1')
+        .bind(region),
+    ]);
+    arms = rows.results as IBanditArm[];
+    if (!arms.length) return null;
   } catch {
     return null;
   }
@@ -132,19 +137,9 @@ export async function selectBanditArm(region: PricingRegion): Promise<IBanditRes
   }
 
   // Record impression without a read-modify-write race between concurrent geo requests.
-  void Promise.resolve(
-    supabaseAdmin.rpc('increment_pricing_bandit_arm', {
-      p_arm_id: bestArm.id,
-      p_impressions: 1,
-      p_conversions: 0,
-      p_revenue_cents: 0,
-    })
-  )
-    .then(({ error }) => {
-      if (error)
-        console.error('[BANDIT] Failed to increment impressions', { armId: bestArm.id, error });
-    })
-    .catch((error: unknown) => console.error('[BANDIT] Failed to increment impressions', error));
+  await recordD1PricingImpression(database, bestArm.id).catch(error =>
+    console.error('[BANDIT] Failed to increment impressions', { armId: bestArm.id, error })
+  );
 
   return {
     armId: bestArm.id,
@@ -157,21 +152,15 @@ export async function selectBanditArm(region: PricingRegion): Promise<IBanditRes
  * Record a conversion for an arm after a successful payment.
  * Called from the Stripe webhook handler.
  */
-export async function recordBanditConversion(armId: number, revenueCents: number): Promise<void> {
+export async function recordBanditConversion(
+  armId: number,
+  revenueCents: number,
+  purchaseId?: string
+): Promise<void> {
   try {
-    const { data, error } = await supabaseAdmin.rpc('increment_pricing_bandit_arm', {
-      p_arm_id: armId,
-      p_impressions: 0,
-      p_conversions: 1,
-      p_revenue_cents: revenueCents,
-    });
-    if (error || data !== true) {
-      console.error('[BANDIT] Failed to record conversion', {
-        armId,
-        revenueCents,
-        error,
-      });
-    }
+    const database = configuredApplicationDatabase();
+    if (!purchaseId) throw new Error('Pricing conversion requires a purchase identifier');
+    await recordD1PricingConversion(database, armId, revenueCents, purchaseId);
   } catch (err) {
     console.error('[BANDIT] Unexpected error recording conversion', { armId, revenueCents, err });
   }

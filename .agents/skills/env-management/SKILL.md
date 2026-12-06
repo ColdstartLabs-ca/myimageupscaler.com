@@ -43,8 +43,7 @@ This project uses split env files (see `docs/PRDs/env-system-refactor.md`):
 
 - Never put secrets in `.env.client`
 - Never prefix secrets with `NEXT_PUBLIC_`
-- Supabase anon key is public (safe for client)
-- Supabase service role key is secret (API only)
+- Worker secrets (for example `BETTER_AUTH_SECRET`, `STRIPE_SECRET_KEY`) live in Secret Manager and the Worker, never in `.env.client`
 
 ## Local Development
 

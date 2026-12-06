@@ -58,7 +58,7 @@ function createMockImageMetadata(
 ): IBlogImageMetadataWithDb {
   return {
     id: '123e4567-e89b-12d3-a456-426614174000',
-    url: 'https://example.supabase.co/storage/v1/object/public/blog-images/2026/02/test-image.webp',
+    url: 'https://assets.myimageupscaler.com/blog-images/2026/02/test-image.webp',
     storage_path: '2026/02/test-image.webp',
     alt_text: 'A test image showing before and after comparison',
     tags: ['before-after', 'comparison', 'upscaling'],

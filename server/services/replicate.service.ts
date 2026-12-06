@@ -30,7 +30,6 @@ import {
   recordProcessingCostTelemetry,
   type IProcessingAttemptAttribution,
 } from './cost-telemetry.service';
-import { bindReservationToWorkerRay } from './reservation-worker-binding';
 import {
   getScalePreservingFallbackCandidates,
   isScalePreservingRecoveryEligible,
@@ -173,7 +172,6 @@ export class ReplicateService implements IImageProcessor {
       this.providerName,
       options?.reservationJobId
     );
-    await bindReservationToWorkerRay(userId, deduction.jobId, options?.workerRayId);
     options?.onCreditsDeducted?.(deduction);
 
     try {
@@ -485,7 +483,7 @@ export class ReplicateService implements IImageProcessor {
     const replicateInput = this.buildModelInput(modelId, imageDataUrl, input);
     this.ensureImageInputPresent(replicateInput);
 
-    const throwIfProviderCallCannotStart = (): void => {
+    const assertWithinProviderDeadline = (): void => {
       if (signal?.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) {
         throw new ReplicateError(
           'Image processing timed out before the provider call could finish.',
@@ -497,7 +495,7 @@ export class ReplicateService implements IImageProcessor {
     try {
       return await withRetry(
         async () => {
-          throwIfProviderCallCannotStart();
+          assertWithinProviderDeadline();
 
           const attempt: IReplicateAttempt | undefined = attempts
             ? {
@@ -531,6 +529,7 @@ export class ReplicateService implements IImageProcessor {
                   runOptions
                 );
 
+            assertWithinProviderDeadline();
             const parsed = parseReplicateResponse(output);
             if (attempt) {
               attempt.status = 'succeeded';

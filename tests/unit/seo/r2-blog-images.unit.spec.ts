@@ -28,13 +28,13 @@ vi.mock('@server/services/r2-storage.service', () => ({
   R2_PUBLIC_BASE_URL: 'https://assets.myimageupscaler.com',
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { from: vi.fn() },
-}));
+const configuredApplicationDatabase = vi.hoisted(() => vi.fn());
+vi.mock('@server/cloudflare/account-database', () => ({ configuredApplicationDatabase }));
 
 import {
   deleteBlogImage,
   getImageDimensions,
+  searchBlogImages,
   uploadBlogImage,
 } from '@server/services/blogImageStorage.service';
 import { decodeImageDimensions } from '@shared/validation/upscale.schema';
@@ -594,7 +594,7 @@ describe('blog image storage no longer uses native Sharp or Supabase Storage', (
   });
 });
 
-describe('image loader keeps the R2 public blog domain and legacy Supabase URLs working', () => {
+describe('image loader keeps the R2 public blog domain working and legacy Supabase URLs unchanged', () => {
   it('routes the R2 public custom domain through edge image transforms', () => {
     const result = imageLoader({
       src: 'https://assets.myimageupscaler.com/2026/01/1769000000000-example-inline.webp',
@@ -607,17 +607,11 @@ describe('image loader keeps the R2 public blog domain and legacy Supabase URLs 
     );
   });
 
-  it('still rewrites legacy Supabase blog URLs through the Supabase render endpoint', () => {
-    const result = imageLoader({
-      src: 'https://xqysaylskffsfwunczbd.supabase.co/storage/v1/object/public/blog-images/2026/02/1770945723634-blog-inline-before-after.webp',
-      width: 390,
-    });
-    const url = new URL(result);
+  it('passes legacy Supabase blog URLs through untouched', () => {
+    const src =
+      'https://xqysaylskffsfwunczbd.supabase.co/storage/v1/object/public/blog-images/2026/02/1770945723634-blog-inline-before-after.webp';
 
-    expect(url.hostname).toBe('xqysaylskffsfwunczbd.supabase.co');
-    expect(url.pathname).toBe(
-      '/storage/v1/render/image/public/blog-images/2026/02/1770945723634-blog-inline-before-after.webp'
-    );
+    expect(imageLoader({ src, width: 390 })).toBe(src);
   });
 
   it('passes signed private R2 URLs through unchanged so the signature survives', () => {
@@ -645,14 +639,39 @@ describe('R2 blog domain is wired into next/image and the layout', () => {
   it('allows the R2 public custom domain in next.config.js remotePatterns', () => {
     const config = readFileSync(resolve(ROOT, 'next.config.js'), 'utf8');
     expect(config).toContain("hostname: 'assets.myimageupscaler.com'");
-    expect(config).toContain("hostname: '*.supabase.co'");
+    expect(config).not.toContain('supabase.co');
   });
 
-  it('preconnects to the R2 public domain while keeping the legacy Supabase preconnect', () => {
+  it('preconnects to the R2 public domain and no longer preconnects to Supabase', () => {
     const layout = readFileSync(resolve(ROOT, 'app/[locale]/layout.tsx'), 'utf8');
     expect(layout).toContain('<link rel="preconnect" href="https://assets.myimageupscaler.com"');
-    expect(layout).toContain(
-      '<link rel="preconnect" href="https://xqysaylskffsfwunczbd.supabase.co"'
-    );
+    expect(layout).not.toContain('supabase.co');
+  });
+});
+
+it('reads blog image metadata and its unpaginated count from D1', async () => {
+  const row = {
+    id: 'image-id',
+    url: 'https://assets.example.test/image.webp',
+    tags: '["cloudflare","r2"]',
+    used_in_posts: '["guide"]',
+  };
+  const bind = vi.fn((...values: unknown[]) => values);
+  const prepare = vi.fn(() => ({ bind }));
+  const batch = vi.fn().mockResolvedValue([{ results: [row] }, { results: [{ total: 4 }] }]);
+  configuredApplicationDatabase.mockReturnValueOnce({ prepare, batch });
+  const result = await searchBlogImages({
+    tags: ['cloudflare', 'r2'],
+    image_type: 'inline',
+    limit: 1,
+    offset: 2,
+  });
+  expect(configuredApplicationDatabase).toHaveBeenCalled();
+  expect(prepare.mock.calls).toHaveLength(2);
+  expect(bind).toHaveBeenCalledWith('inline', '["cloudflare","r2"]', 1, 2);
+  expect(bind).toHaveBeenCalledWith('inline', '["cloudflare","r2"]');
+  expect(result).toEqual({
+    data: [{ ...row, tags: ['cloudflare', 'r2'], used_in_posts: ['guide'] }],
+    total: 4,
   });
 });

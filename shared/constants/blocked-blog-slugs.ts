@@ -4,9 +4,13 @@
  * single source of truth.
  */
 import consolidation from './blog-consolidation.json';
+import turnaroundWaves from './blog-turnaround-waves.json';
 
-const CONSOLIDATED_REDIRECT_SLUGS = Object.keys(consolidation.redirects);
-const CONSOLIDATED_NOINDEX_SLUGS = consolidation.noindex;
+const CONSOLIDATED_REDIRECT_SLUGS = [
+  ...Object.keys(consolidation.redirects),
+  ...Object.keys(turnaroundWaves.redirects),
+];
+const CONSOLIDATED_NOINDEX_SLUGS = [...consolidation.noindex, ...turnaroundWaves.noindex];
 const NOINDEX_BLOG_SLUGS = new Set(CONSOLIDATED_NOINDEX_SLUGS);
 
 export const BLOCKED_BLOG_SLUGS = new Set([

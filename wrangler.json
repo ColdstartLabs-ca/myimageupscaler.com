@@ -5,8 +5,14 @@
   "compatibility_date": "2024-12-30",
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "routes": [
-    { "pattern": "myimageupscaler.com/*", "zone_name": "myimageupscaler.com" },
-    { "pattern": "www.myimageupscaler.com/*", "zone_name": "myimageupscaler.com" }
+    {
+      "pattern": "myimageupscaler.com/*",
+      "zone_name": "myimageupscaler.com"
+    },
+    {
+      "pattern": "www.myimageupscaler.com/*",
+      "zone_name": "myimageupscaler.com"
+    }
   ],
   "assets": {
     "binding": "ASSETS",
@@ -18,24 +24,79 @@
       "bucket_name": "myimageupscaler-inc-cache"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "APP_DB",
+      "database_name": "myimageupscaler-app",
+      "database_id": "92882d7b-8053-4054-9147-7ab7e2af09f7",
+      "migrations_dir": "d1/migrations"
+    },
+    {
+      "binding": "CUTOVER_INBOX",
+      "database_name": "myimageupscaler-cutover-inbox",
+      "database_id": "f9e618f9-5e9d-4b74-ad25-805bb9148d20",
+      "migrations_dir": "d1/inbox-migrations"
+    }
+  ],
   "durable_objects": {
     "bindings": [
-      { "name": "NEXT_CACHE_DO_QUEUE", "class_name": "DOQueueHandler" },
-      { "name": "NEXT_TAG_CACHE_DO_SHARDED", "class_name": "DOShardedTagCache" }
+      {
+        "name": "NEXT_CACHE_DO_QUEUE",
+        "class_name": "DOQueueHandler"
+      },
+      {
+        "name": "NEXT_TAG_CACHE_DO_SHARDED",
+        "class_name": "DOShardedTagCache"
+      },
+      {
+        "name": "CUTOVER_CONTROL",
+        "class_name": "CutoverControl"
+      },
+      {
+        "name": "CREDIT_AUTHORITY",
+        "class_name": "CreditAuthority"
+      }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["DOQueueHandler"] },
-    { "tag": "v2-tag-cache", "new_sqlite_classes": ["DOShardedTagCache"] }
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DOQueueHandler"]
+    },
+    {
+      "tag": "v2-tag-cache",
+      "new_sqlite_classes": ["DOShardedTagCache"]
+    },
+    {
+      "tag": "v3-cutover-control",
+      "new_sqlite_classes": ["CutoverControl"]
+    },
+    {
+      "tag": "v4-credit-authority",
+      "new_sqlite_classes": ["CreditAuthority"]
+    }
   ],
   "observability": {
     "enabled": true
   },
-  "tail_consumers": [{ "service": "myimageupscaler-refund-tail" }],
+  "vars": {
+    "WRITE_AUTHORITY": "cloudflare",
+    "CUTOVER_WRITE_LEASES": "1",
+    "CUTOVER_IMPORT_AUTHORITY_NAME": "production-billing",
+    "CREDIT_AUTHORITY_NAME": "production-billing"
+  },
+  "tail_consumers": [
+    {
+      "service": "myimageupscaler-refund-tail"
+    }
+  ],
   "services": [
     {
       "binding": "WORKER_SELF_REFERENCE",
       "service": "myimageupscaler"
     }
-  ]
+  ],
+  "env": {
+    "development": {}
+  }
 }

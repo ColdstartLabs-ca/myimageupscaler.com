@@ -182,7 +182,9 @@ export async function processStripeWebhookEvent(
     case 'invoice.payment_succeeded':
     case 'invoice.paid':
     case 'invoice_payment.paid':
-      await InvoiceHandler.handleInvoicePaymentSucceeded(event.data.object as Stripe.Invoice);
+      await InvoiceHandler.handleInvoicePaymentSucceeded(
+        event.data.object as Stripe.Invoice | Stripe.InvoicePayment
+      );
       return { handled: true };
 
     case 'invoice.payment_failed':

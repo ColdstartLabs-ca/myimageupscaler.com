@@ -1,0 +1,1 @@
+ALTER TABLE processing_credit_reservations ADD COLUMN observation_lease_expires_at TEXT;

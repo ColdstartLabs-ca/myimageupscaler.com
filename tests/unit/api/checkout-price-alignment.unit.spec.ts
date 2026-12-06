@@ -1,17 +1,16 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { NextRequest } from 'next/server';
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
+
+const { contextMock, verifyAuthMock } = vi.hoisted(() => ({
+  contextMock: vi.fn(),
+  verifyAuthMock: vi.fn(),
+}));
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: contextMock }));
+vi.mock('@/lib/middleware/auth', () => ({ verifyApiAuth: verifyAuthMock }));
 
 const persistCheckoutIntentContextMock = vi.hoisted(() => vi.fn());
 const validateExperimentCheckoutAttributionMock = vi.hoisted(() => vi.fn());
-const autoTopUpUpsertMock = vi.hoisted(() => vi.fn());
-const autoTopUpConsentUpsertMock = vi.hoisted(() => vi.fn());
-const autoTopUpConsentUpdateMock = vi.hoisted(() => vi.fn());
-const autoTopUpConsentDeleteMock = vi.hoisted(() => vi.fn());
-const autoTopUpUpdateMaybeSingleMock = vi.hoisted(() => vi.fn());
-const autoTopUpUpdateMock = vi.hoisted(() => vi.fn());
 const revenueFeatureEligibleMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@shared/config/env', async importOriginal => {
@@ -45,15 +44,6 @@ vi.mock('@server/stripe', () => ({
         expire: vi.fn(),
       },
     },
-  },
-}));
-
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    auth: {
-      getUser: vi.fn(),
-    },
-    from: vi.fn(),
   },
 }));
 
@@ -100,23 +90,73 @@ vi.mock('@shared/config/subscription.config', async importOriginal => {
 import { POST } from '@app/api/checkout/route';
 import { GET as GETAutoTopUp, PUT as PUTAutoTopUp } from '@app/api/auto-top-up/settings/route';
 import { stripe } from '@server/stripe';
-import { supabaseAdmin } from '@server/supabase/supabaseAdmin';
 import { trackServerEvent } from '@server/analytics';
 import { isDiscountValid } from '@server/services/engagement-discount.service';
 import { STRIPE_PRICES } from '@shared/config/stripe';
 
-type TCheckoutSessionParams = Parameters<typeof stripe.checkout.sessions.create>[0];
-const autoTopUpMigration = readFileSync(
-  join(process.cwd(), 'supabase/migrations/20260711093626_auto_top_up_settings.sql'),
-  'utf8'
-);
+interface ID1Statement {
+  sql: string;
+  values: unknown[];
+}
 
+const d1State = {
+  batches: [] as ID1Statement[][],
+  attachResults: [{ consent_version: 'attached' }] as unknown[],
+  ownerCustomer: 'cus_existing_123',
+};
+
+function d1Result(statement: ID1Statement): { results: unknown[] } {
+  const { sql, values } = statement;
+  if (sql.includes('EXISTS (') && sql.includes('FROM profiles p WHERE p.id = ?')) {
+    return {
+      results: [
+        {
+          stripe_customer_id: d1State.ownerCustomer,
+          signup_country: 'US',
+          has_active_subscription: 0,
+        },
+      ],
+    };
+  }
+  if (sql.startsWith('SELECT stripe_customer_id FROM profiles')) {
+    return { results: [{ stripe_customer_id: d1State.ownerCustomer }] };
+  }
+  if (sql.startsWith('UPDATE profiles SET stripe_customer_id')) {
+    d1State.ownerCustomer = values[0] as string;
+    return { results: [] };
+  }
+  if (sql.includes('INSERT INTO auto_top_up_checkout_consents')) {
+    return { results: [{ consent_version: values[0] }] };
+  }
+  if (sql.includes('UPDATE auto_top_up_checkout_consents SET checkout_session_id')) {
+    return { results: d1State.attachResults };
+  }
+  return { results: [] };
+}
+
+function fakeD1() {
+  return {
+    prepare: (sql: string) => ({ bind: (...values: unknown[]) => ({ sql, values }) }),
+    batch: vi.fn(async (statements: ID1Statement[]) => {
+      d1State.batches.push(statements);
+      return statements.map(d1Result);
+    }),
+  };
+}
+
+function d1Statements(): ID1Statement[] {
+  return d1State.batches.flat();
+}
+
+function d1Statement(fragment: string): ID1Statement | undefined {
+  return d1Statements().find(statement => statement.sql.includes(fragment));
+}
+
+type TCheckoutSessionParams = Parameters<typeof stripe.checkout.sessions.create>[0];
 describe('POST /api/checkout price alignment', () => {
   const sessionCreateMock = vi.mocked(stripe.checkout.sessions.create);
   const sessionExpireMock = vi.mocked(stripe.checkout.sessions.expire);
   const priceRetrieveMock = vi.mocked(stripe.prices.retrieve);
-  const getUserMock = vi.mocked(supabaseAdmin.auth.getUser);
-  const fromMock = vi.mocked(supabaseAdmin.from);
   const discountValidMock = vi.mocked(isDiscountValid);
   const trackServerEventMock = vi.mocked(trackServerEvent);
 
@@ -135,6 +175,26 @@ describe('POST /api/checkout price alignment', () => {
     });
   }
 
+  test('creates a checkout for the native D1 owner', async () => {
+    const db = fakeD1();
+    contextMock.mockReturnValue({ env: { APP_DB: db } });
+    verifyAuthMock.mockResolvedValue({
+      user: { id: 'native-owner', email: 'native@example.test' },
+    });
+    const priceId = STRIPE_PRICES.SMALL_CREDITS;
+    const response = await POST(
+      new NextRequest('http://localhost:3000/api/checkout', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
+        body: JSON.stringify({ priceId }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(getCreatedSessionParams().customer).toBe('cus_existing_123');
+    expect(getCreatedSessionParams().metadata?.user_id).toBe('native-owner');
+    expect(d1Statement('FROM profiles p WHERE p.id = ?')?.values).toEqual(['native-owner']);
+  });
+
   function getCreatedSessionParams(): TCheckoutSessionParams {
     expect(sessionCreateMock).toHaveBeenCalledTimes(1);
     return sessionCreateMock.mock.calls[0][0] as TCheckoutSessionParams;
@@ -142,6 +202,8 @@ describe('POST /api/checkout price alignment', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    contextMock.mockReset();
+    verifyAuthMock.mockReset();
     validateExperimentCheckoutAttributionMock.mockResolvedValue({
       valid: true,
       attribution: {
@@ -153,74 +215,12 @@ describe('POST /api/checkout price alignment', () => {
       },
     });
 
-    getUserMock.mockResolvedValue({
-      data: {
-        user: {
-          id: 'user_checkout_alignment',
-          email: 'pricing@example.com',
-        },
-      },
-      error: null,
-    });
-
-    fromMock.mockImplementation((table: string) => {
-      if (table === 'profiles') {
-        return {
-          update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
-          select: vi.fn(() => ({
-            eq: vi.fn(() => ({
-              single: vi.fn().mockResolvedValue({
-                data: { stripe_customer_id: 'cus_existing_123' },
-                error: null,
-              }),
-            })),
-          })),
-        } as never;
-      }
-      if (table === 'auto_top_up_settings') {
-        const updateQuery: Record<string, ReturnType<typeof vi.fn>> = {};
-        updateQuery.eq = vi.fn(() => updateQuery);
-        updateQuery.select = vi.fn(() => updateQuery);
-        updateQuery.maybeSingle = autoTopUpUpdateMaybeSingleMock;
-        return {
-          upsert: autoTopUpUpsertMock,
-          update: autoTopUpUpdateMock.mockImplementation(() => updateQuery),
-          select: vi.fn(() => ({
-            eq: vi.fn(() => ({ maybeSingle: autoTopUpUpdateMaybeSingleMock })),
-          })),
-        } as never;
-      }
-      if (table === 'auto_top_up_checkout_consents') {
-        const query: Record<string, ReturnType<typeof vi.fn>> = {};
-        query.eq = vi.fn(() => query);
-        query.select = vi.fn(() => query);
-        query.maybeSingle = autoTopUpUpdateMaybeSingleMock;
-        query.then = (resolve: (value: unknown) => unknown) =>
-          Promise.resolve({ error: null }).then(resolve);
-        return {
-          upsert: autoTopUpConsentUpsertMock,
-          update: autoTopUpConsentUpdateMock.mockImplementation(() => query),
-          delete: autoTopUpConsentDeleteMock.mockImplementation(() => query),
-        } as never;
-      }
-      if (table === 'auto_top_up_attempts') {
-        const query: Record<string, ReturnType<typeof vi.fn>> = {};
-        for (const method of ['eq', 'in', 'order', 'limit', 'select', 'update']) {
-          query[method] = vi.fn(() => query);
-        }
-        query.maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
-        return query as never;
-      }
-      if (table === 'credit_transactions') {
-        const query: Record<string, ReturnType<typeof vi.fn>> = {};
-        for (const method of ['select', 'eq', 'like', 'order', 'limit']) {
-          query[method] = vi.fn(() => query);
-        }
-        query.maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
-        return query as never;
-      }
-
-      throw new Error(`Unexpected supabase table in test: ${table}`);
+    d1State.batches = [];
+    d1State.attachResults = [{ consent_version: 'attached' }];
+    d1State.ownerCustomer = 'cus_existing_123';
+    contextMock.mockReturnValue({ env: { APP_DB: fakeD1() } });
+    verifyAuthMock.mockResolvedValue({
+      user: { id: 'user_checkout_alignment', email: 'pricing@example.com' },
     });
 
     priceRetrieveMock.mockResolvedValue({
@@ -242,26 +242,6 @@ describe('POST /api/checkout price alignment', () => {
       expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
     persistCheckoutIntentContextMock.mockResolvedValue(true);
-    autoTopUpUpsertMock.mockResolvedValue({ error: null });
-    autoTopUpConsentUpsertMock.mockResolvedValue({ error: null });
-    autoTopUpConsentUpdateMock.mockImplementation(() => {
-      const query: Record<string, ReturnType<typeof vi.fn>> = {};
-      query.eq = vi.fn(() => query);
-      query.select = vi.fn(() => query);
-      query.maybeSingle = autoTopUpUpdateMaybeSingleMock;
-      return query;
-    });
-    autoTopUpConsentDeleteMock.mockImplementation(() => {
-      const query: Record<string, ReturnType<typeof vi.fn>> = {};
-      query.eq = vi.fn(() => query);
-      query.then = (resolve: (value: unknown) => unknown) =>
-        Promise.resolve({ error: null }).then(resolve);
-      return query;
-    });
-    autoTopUpUpdateMaybeSingleMock.mockResolvedValue({
-      data: { enabled: false, pending_enabled: false },
-      error: null,
-    });
     revenueFeatureEligibleMock.mockResolvedValue(true);
   });
 
@@ -281,7 +261,7 @@ describe('POST /api/checkout price alignment', () => {
     expect(sessionParams.metadata?.engagement_discount_applied).toBeUndefined();
     expect(sessionParams.metadata?.engagement_discount_percent).toBeUndefined();
     expect(sessionParams.payment_intent_data?.setup_future_usage).toBeUndefined();
-    expect(autoTopUpUpsertMock).not.toHaveBeenCalled();
+    expect(d1Statement('INSERT INTO auto_top_up_checkout_consents')).toBeUndefined();
     expect(trackServerEventMock).not.toHaveBeenCalledWith(
       'engagement_discount_checkout_started',
       expect.anything(),
@@ -318,22 +298,20 @@ describe('POST /api/checkout price alignment', () => {
     );
     expect(response.status).toBe(200);
     expect(getCreatedSessionParams().payment_intent_data?.setup_future_usage).toBe('off_session');
-    expect(autoTopUpConsentUpsertMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        user_id: 'user_checkout_alignment',
-        threshold_credits: 25,
-        pack_key: 'medium',
-        consent_version: expect.any(String),
-        checkout_session_id: null,
-      }),
-      { onConflict: 'consent_version', ignoreDuplicates: true }
-    );
-    expect(autoTopUpConsentUpdateMock).toHaveBeenCalledWith({
-      checkout_session_id: 'cs_test_alignment',
-      stripe_customer_id: 'cus_existing_123',
-    });
-    expect(autoTopUpUpsertMock).not.toHaveBeenCalled();
-    expect(autoTopUpUpdateMock).not.toHaveBeenCalled();
+    const saved = d1Statement('INSERT INTO auto_top_up_checkout_consents');
+    expect(saved?.values).toEqual([
+      expect.any(String),
+      'user_checkout_alignment',
+      25,
+      'medium',
+      STRIPE_PRICES.MEDIUM_CREDITS,
+      'cus_existing_123',
+      expect.any(String),
+    ]);
+    expect(
+      d1Statement('UPDATE auto_top_up_checkout_consents SET checkout_session_id')?.values
+    ).toEqual(expect.arrayContaining(['cs_test_alignment', 'cus_existing_123', saved?.values[0]]));
+    expect(d1Statement('INSERT INTO auto_top_up_settings')).toBeUndefined();
     expect(getCreatedSessionParams().metadata).toMatchObject({
       auto_top_up_consent_version: expect.any(String),
       auto_top_up_threshold: '25',
@@ -342,7 +320,7 @@ describe('POST /api/checkout price alignment', () => {
   });
 
   test('expires checkout when the versioned consent cannot be attached', async () => {
-    autoTopUpUpdateMaybeSingleMock.mockResolvedValueOnce({ data: null, error: null });
+    d1State.attachResults = [];
     const response = await POST(
       createRequest({
         priceId: STRIPE_PRICES.MEDIUM_CREDITS,
@@ -376,9 +354,9 @@ describe('POST /api/checkout price alignment', () => {
       })
     );
     expect(response.status).toBe(200);
-    expect(autoTopUpConsentUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({ stripe_customer_id: 'cus_fresh_456' })
-    );
+    expect(
+      d1Statement('UPDATE auto_top_up_checkout_consents SET checkout_session_id')?.values
+    ).toEqual(expect.arrayContaining(['cs_test_alignment', 'cus_fresh_456']));
   });
 
   test('clears pending consent when stale-customer retry also fails', async () => {
@@ -400,16 +378,17 @@ describe('POST /api/checkout price alignment', () => {
       })
     );
     expect(response.status).toBe(500);
-    expect(autoTopUpUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        pending_enabled: false,
-        failure_reason: 'checkout_session_retry_failed',
-      })
-    );
+    expect(
+      d1Statements().find(
+        statement =>
+          statement.sql.includes('UPDATE auto_top_up_settings SET pending_enabled = 0') &&
+          statement.values[0] === 'checkout_session_retry_failed'
+      )
+    ).toBeDefined();
   });
 
   test('surfaces and records an orphan when checkout expiration fails', async () => {
-    autoTopUpUpdateMaybeSingleMock.mockResolvedValueOnce({ data: null, error: null });
+    d1State.attachResults = [];
     sessionExpireMock.mockRejectedValueOnce(new Error('Stripe unavailable'));
     const response = await POST(
       createRequest({
@@ -418,13 +397,14 @@ describe('POST /api/checkout price alignment', () => {
       })
     );
     expect(response.status).toBe(503);
-    expect(autoTopUpUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        pending_enabled: false,
-        failure_reason: 'orphaned_session_expiration_failed',
-        checkout_session_id: 'cs_test_alignment',
-      })
-    );
+    expect(
+      d1Statements().find(
+        statement =>
+          statement.sql.includes('UPDATE auto_top_up_settings SET pending_enabled = 0') &&
+          statement.values[0] === 'orphaned_session_expiration_failed' &&
+          statement.values[1] === 'cs_test_alignment'
+      )
+    ).toBeDefined();
   });
 
   test('rejects auto top-up for an unsupported pack', async () => {
@@ -456,10 +436,9 @@ describe('POST /api/checkout price alignment', () => {
   });
 
   test('does not honor test authentication headers outside the test environment', async () => {
-    getUserMock.mockResolvedValueOnce({
-      data: { user: null },
-      error: { message: 'invalid token' },
-    } as never);
+    verifyAuthMock.mockResolvedValueOnce({
+      error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+    });
     const response = await POST(
       new NextRequest('https://example.com/api/checkout', {
         method: 'POST',
@@ -476,6 +455,31 @@ describe('POST /api/checkout price alignment', () => {
     expect(sessionCreateMock).not.toHaveBeenCalled();
   });
 
+  test('reads the native D1 auto top-up settings and recent purchase for the verified owner', async () => {
+    const bind = vi.fn();
+    const db = {
+      prepare: vi.fn(() => ({ bind })),
+      batch: vi.fn().mockResolvedValueOnce([
+        {
+          results: [{ enabled: 1, pending_enabled: 0, threshold_credits: 3, pack_key: 'small' }],
+        },
+        { results: [{ description: 'Credit pack purchase - small - fixture' }] },
+      ]),
+    };
+    contextMock.mockReturnValue({ env: { APP_DB: db } });
+    verifyAuthMock.mockResolvedValue({ user: { id: 'native-owner' } });
+    revenueFeatureEligibleMock.mockResolvedValue(true);
+    const response = await GETAutoTopUp(
+      new NextRequest('https://example.com/api/auto-top-up/settings')
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      repeatPackKey: 'small',
+      data: { enabled: true, pending_enabled: false, threshold_credits: 3, pack_key: 'small' },
+    });
+    expect(bind.mock.calls).toEqual([['native-owner'], ['native-owner']]);
+  });
+
   test('disables active and pending auto top-up immediately for the authenticated user', async () => {
     const response = await PUTAutoTopUp(
       new NextRequest('https://example.com/api/auto-top-up/settings', {
@@ -485,7 +489,8 @@ describe('POST /api/checkout price alignment', () => {
       })
     );
     expect(response.status).toBe(200);
-    expect(autoTopUpUpdateMaybeSingleMock).toHaveBeenCalledOnce();
+    const disable = d1Statement('UPDATE auto_top_up_settings SET enabled = 0');
+    expect(disable?.values).toContain('user_checkout_alignment');
     expect(trackServerEventMock).toHaveBeenCalledWith(
       'auto_top_up_disabled',
       { cancelledAttempt: false },
@@ -494,6 +499,9 @@ describe('POST /api/checkout price alignment', () => {
   });
 
   test('settings reads are authenticated and user-scoped', async () => {
+    verifyAuthMock.mockResolvedValueOnce({
+      error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+    });
     const unauthorized = await GETAutoTopUp(
       new NextRequest('https://example.com/api/auto-top-up/settings')
     );
@@ -509,10 +517,9 @@ describe('POST /api/checkout price alignment', () => {
       autoTopUpEligible: true,
       repeatPurchaseEligible: true,
     });
-    expect(autoTopUpMigration).toContain('USING (auth.uid() = user_id)');
-    expect(autoTopUpMigration).not.toMatch(
-      /CREATE POLICY "Users[^\n]+"[\s\S]+FOR (INSERT|UPDATE|DELETE)/
-    );
+    expect(d1Statement('FROM auto_top_up_settings WHERE user_id = ?')?.values).toEqual([
+      'user_checkout_alignment',
+    ]);
   });
 
   test('applies engagement discount only when checkout was opened from the banner flow', async () => {

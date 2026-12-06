@@ -22,8 +22,6 @@ describe('blog post Core Web Vitals safeguards', () => {
     expect(layoutSource).toMatch(
       /<link\s+rel="preconnect"\s+href="https:\/\/images\.unsplash\.com"\s+crossOrigin=""\s*\/>/
     );
-    expect(layoutSource).toMatch(
-      /<link\s+rel="preconnect"\s+href="https:\/\/xqysaylskffsfwunczbd\.supabase\.co"\s+crossOrigin=""\s*\/>/
-    );
+    expect(layoutSource).not.toContain('supabase.co');
   });
 });

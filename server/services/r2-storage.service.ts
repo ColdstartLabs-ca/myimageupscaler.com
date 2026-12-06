@@ -254,7 +254,7 @@ function assertExactLength(headers: Headers, expected: number, label: string): v
 async function r2Fetch(url: string, init: RequestInit): Promise<Response> {
   return createClient().fetch(url, {
     ...init,
-    redirect: 'error',
+    redirect: 'manual',
     cache: 'no-store',
     signal: AbortSignal.timeout(COPY_FETCH_TIMEOUT_MS),
   });

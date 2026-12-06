@@ -1,12 +1,17 @@
 import type { ISubscription, IUserProfile } from '@/shared/types/stripe.types';
 import { TIMEOUTS } from '@shared/config/timeouts.config';
 import { clientEnv } from '@shared/config/env';
-import type { AuthChangeEvent, Session, SupabaseClient } from '@supabase/supabase-js';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { handlePostAuthRedirect } from './auth/postAuthRedirect';
 import { completeAccountSetup } from '@client/utils/account-setup';
+import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
+import {
+  hasNativeSessionHint,
+  revokeBrowserNativeSession,
+  setNativeSessionHint,
+} from '@client/utils/native-session-bridge';
 
 // Cache keys
 const USER_CACHE_KEY = `${clientEnv.CACHE_USER_KEY_PREFIX}_user_cache`;
@@ -24,6 +29,8 @@ interface IUserData {
   email: string;
   name?: string;
   provider: string;
+  native?: boolean;
+  canChangePassword?: boolean;
   role: 'user' | 'admin';
   profile: IUserProfile | null;
   subscription: ISubscription | null;
@@ -44,7 +51,7 @@ export interface IUserState {
   reset: () => void;
   updateCreditsFromProcessing: (creditsRemaining: number) => void;
 
-  // Auth operations (delegated to Supabase)
+  // Auth operations (native session)
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (
     email: string,
@@ -55,62 +62,77 @@ export interface IUserState {
   // Password operations
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
-  updatePassword: (newPassword: string) => Promise<void>;
 }
 
-// The Supabase client is ~178KB and anonymous visitors never need it. Callbacks
-// and signed-in sessions do, so we load it on demand and pre-load it only when
-// a cookie, cached profile or auth URL says the SDK is needed right now.
-let supabasePromise: Promise<SupabaseClient> | null = null;
-
-export function getSupabase(): Promise<SupabaseClient> {
-  if (!supabasePromise) {
-    supabasePromise = import('@shared/utils/supabase/client')
-      .then(({ createClient }) => {
-        const client = createClient();
-        registerAuthListener(client);
-        return client;
-      })
-      .catch(err => {
-        supabasePromise = null;
-        throw err;
-      });
-  }
-  return supabasePromise;
+interface IUserSession {
+  userId: string;
 }
 
-export function shouldInitSupabaseEagerly(): boolean {
-  if (typeof window === 'undefined') return false;
+let activeSession: IUserSession | null = null;
+let activeFetch: { session: IUserSession; promise: Promise<void> } | null = null;
+let authGeneration = 0;
+
+async function fetchWithTimeout() {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('User data request timed out after 5s'));
+    }, 5000);
+  });
   try {
-    if (/(?:^|;\s*)sb-[^=;]*-auth-token/.test(document.cookie)) return true;
-  } catch {
-    // Ignore cookie access failures.
+    return await Promise.race([fetchCurrentUser(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
-  try {
-    if (localStorage.getItem(USER_CACHE_KEY) !== null) return true;
-  } catch {
-    // Ignore storage access failures.
-  }
-  const params = new URLSearchParams(window.location.search);
-  for (const key of ['code', 'error', 'error_description', 'token_hash', 'type']) {
-    if (params.has(key)) return true;
-  }
-  const hash = window.location.hash;
-  if (hash.includes('access_token') || hash.includes('refresh_token') || hash.includes('error')) {
-    return true;
-  }
-  return window.location.pathname.includes('/auth/');
 }
 
-// In-flight request deduplication
-let fetchPromise: Promise<void> | null = null;
+async function restoreNativeSession(afterSignIn = false): Promise<void> {
+  if (
+    typeof window === 'undefined' ||
+    (!afterSignIn &&
+      !window.location.pathname.split('/').includes('dashboard') &&
+      !useUserStore.getState().user?.native &&
+      !hasNativeSessionHint())
+  )
+    return;
 
-// Set to true when user actively logs in/signs up (not on page refresh)
-let shouldRedirectToDashboard = false;
+  const generation = authGeneration;
+  useUserStore.setState({ isLoading: true });
+  try {
+    const data = await fetchWithTimeout();
+    if (authGeneration !== generation || (activeSession && !afterSignIn)) return;
+    if (!data.email) throw new Error('Verified session email is unavailable');
+    activeSession = { userId: data.userId };
+    const user: IUserData = {
+      id: data.userId,
+      email: data.email,
+      provider: 'email',
+      native: true,
+      canChangePassword: data.canChangePassword === true,
+      role: data.profile?.role ?? 'user',
+      profile: data.profile,
+      subscription: data.subscription,
+    };
+    useUserStore.setState({
+      user,
+      isAuthenticated: true,
+      isLoading: false,
+      lastFetched: Date.now(),
+    });
+    saveUserCache(user);
+    setNativeSessionHint(true);
+  } catch (error) {
+    if ((error as { status?: number }).status === 401) setNativeSessionHint(false);
+    if (afterSignIn) throw new Error('Could not verify the new session');
+    if (authGeneration === generation && !activeSession) useUserStore.getState().reset();
+  }
+}
 
-/** Mark that user should be redirected after auth completes */
-function enablePostAuthRedirect(): void {
-  shouldRedirectToDashboard = true;
+export async function completeNativeSignIn(): Promise<void> {
+  await completeAccountSetup();
+  await restoreNativeSession(true);
 }
 
 export const useUserStore = create<IUserState>((set, get) => ({
@@ -135,96 +157,64 @@ export const useUserStore = create<IUserState>((set, get) => ({
       set({ isLoading: false });
     }
 
-    // Auth state change handler does the real work
-    // (registered at module level below)
+    await restoreNativeSession();
   },
 
   fetchUserData: async (userId: string) => {
-    // Dedupe concurrent requests
-    if (fetchPromise) {
-      await fetchPromise;
-      return;
-    }
+    const session = activeSession;
+    if (!session || session.userId !== userId || get().user?.id !== userId) return;
+    if (activeFetch?.session === session) return activeFetch.promise;
 
-    fetchPromise = (async () => {
-      const MAX_RETRIES = 2;
-      let lastError: Error | null = null;
+    const isCurrent = () => activeSession === session && get().user?.id === userId;
+    const promise = (async () => {
+      const maxRetries = 2;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+        if (!isCurrent()) return;
 
-      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
-          // On retry, wait with exponential backoff for session to stabilize
-          if (attempt > 0) {
-            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-          }
-
-          // Add timeout to prevent hanging forever
-          const timeoutPromise = new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error('RPC timeout after 5s')), 5000);
-          });
-
-          const rpcPromise = (await getSupabase()).rpc('get_user_data', {
-            target_user_id: userId,
-          });
-
-          const { data, error } = await Promise.race([rpcPromise, timeoutPromise]);
-
-          if (error) {
-            // Retry on auth-related errors (session not ready yet)
-            // "Access denied" happens when auth.uid() is NULL during OAuth race condition
-            // "RPC timeout" can happen when session isn't propagated to DB yet
-            const isRetryableError =
-              error.message?.includes('JWT') ||
-              error.message?.includes('token') ||
-              error.message?.includes('auth') ||
-              error.message?.includes('Access denied') ||
-              error.message?.includes('RPC timeout') ||
-              error.code === 'PGRST301';
-            if (isRetryableError && attempt < MAX_RETRIES) {
-              lastError = error;
-              continue;
-            }
-            throw error;
-          }
-
+          const data = await fetchWithTimeout();
           const currentUser = get().user;
-          if (currentUser) {
-            const updatedUser: IUserData = {
-              ...currentUser,
-              profile: data?.profile ?? null,
-              subscription: data?.subscription ?? null,
-              role: data?.profile?.role ?? 'user',
-            };
-            set({
-              user: updatedUser,
-              lastFetched: Date.now(),
-              error: null,
-            });
-            saveUserCache(updatedUser);
+          if (!isCurrent() || !currentUser || data.userId !== userId) return;
 
-            // Identify user in analytics with latest profile data (non-blocking)
-            void loadAnalytics()
-              .then(analytics =>
-                analytics.identify({
-                  userId: updatedUser.id,
+          const updatedUser: IUserData = {
+            ...currentUser,
+            profile: data.profile,
+            subscription: data.subscription,
+            role: data.profile?.role ?? 'user',
+          };
+          set({ user: updatedUser, lastFetched: Date.now(), error: null });
+          saveUserCache(updatedUser);
+
+          void loadAnalytics()
+            .then(analytics => {
+              if (isCurrent()) {
+                return analytics.identify({
+                  userId,
                   email: updatedUser.email || undefined,
-                  subscriptionTier: data?.profile?.subscription_tier ?? undefined,
-                })
-              )
-              .catch(() => {});
-          }
-          return; // Success, exit retry loop
+                  subscriptionTier: data.profile?.subscription_tier ?? undefined,
+                });
+              }
+            })
+            .catch(() => {});
+          return;
         } catch (err) {
-          lastError = err instanceof Error ? err : new Error('Unknown error');
-          if (attempt === MAX_RETRIES) {
-            console.error('Failed to fetch user data after retries:', lastError);
-            set({ error: lastError.message });
+          if (!isCurrent()) return;
+          if (attempt === maxRetries) {
+            const error = err instanceof Error ? err : new Error('Unknown error');
+            console.error('Failed to fetch user data after retries:', error);
+            set({ error: error.message });
           }
         }
       }
     })();
 
-    await fetchPromise;
-    fetchPromise = null;
+    activeFetch = { session, promise };
+    try {
+      await promise;
+    } finally {
+      if (activeFetch?.promise === promise) activeFetch = null;
+    }
   },
 
   invalidate: () => {
@@ -236,6 +226,9 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   reset: () => {
+    authGeneration++;
+    activeSession = null;
+    activeFetch = null;
     set({
       user: null,
       isAuthenticated: false,
@@ -286,36 +279,36 @@ export const useUserStore = create<IUserState>((set, get) => ({
   },
 
   signInWithEmail: async (email, password) => {
-    enablePostAuthRedirect();
-    const supabase = await getSupabase();
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-    if (!data.session?.access_token) {
-      throw new Error('Sign in did not return an authenticated session');
+    const response = await fetch('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-miu-recovery-sign-in': '1' },
+      body: JSON.stringify({ email, password }),
+    });
+    if (response.ok) {
+      await completeNativeSignIn();
+      await handlePostAuthRedirect();
+      return;
     }
-    await completeAccountSetup(data.session.access_token);
+    if (response.status === 403) throw new Error('Check your email to confirm your account');
+    if (response.status === 401) throw new Error('Invalid email or password');
+    throw new Error('Sign in failed');
   },
 
   signUpWithEmail: async (email, password) => {
-    enablePostAuthRedirect();
-    const supabase = await getSupabase();
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { emailRedirectTo: `${window.location.origin}/auth/confirm` },
+    const response = await fetch('/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: email.split('@')[0], email, password }),
     });
-    if (error) throw error;
-    // Immediate-session signup is complete only after the server records a terminal setup decision.
-    if (data.session?.access_token) {
-      await completeAccountSetup(data.session.access_token);
-    }
-    return { emailConfirmationRequired: !!data.user && !data.session };
+    if (!response.ok) throw new Error('Account registration failed');
+    return { emailConfirmationRequired: true };
   },
 
   signOut: async () => {
-    const supabase = await getSupabase();
-    await supabase.auth.signOut();
-    // Auth state change listener will call reset()
+    const response = await revokeBrowserNativeSession();
+    if (!response.ok) throw new Error('Failed to sign out');
+    get().reset();
+    window.location.href = '/';
   },
 
   changePassword: async (currentPassword, newPassword) => {
@@ -324,32 +317,23 @@ export const useUserStore = create<IUserState>((set, get) => ({
       throw new Error('No authenticated user found');
     }
 
-    const supabase = await getSupabase();
-
-    // Verify current password
-    const { error: signInError } = await supabase.auth.signInWithPassword({
-      email: currentUser.email,
-      password: currentPassword,
+    const previous = activeSession;
+    const response = await fetch('/api/auth/password/change', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
     });
-    if (signInError) throw signInError;
-
-    // Update to new password
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) throw error;
+    if (!response.ok) throw new Error('Password change failed');
+    if (activeSession === previous) await restoreNativeSession(true);
   },
 
   resetPassword: async email => {
-    const supabase = await getSupabase();
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/auth/reset-password`,
+    const response = await fetch('/api/auth/request-password-reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
     });
-    if (error) throw error;
-  },
-
-  updatePassword: async newPassword => {
-    const supabase = await getSupabase();
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) throw error;
+    if (!response.ok) throw new Error('Password reset request failed');
   },
 }));
 
@@ -387,99 +371,8 @@ function clearUserCache(): void {
   }
 }
 
-function registerAuthListener(client: SupabaseClient): void {
-  // Auth state listener (single source of truth)
-  client.auth.onAuthStateChange(async (event: AuthChangeEvent, session: Session | null) => {
-    const store = useUserStore.getState();
-
-    if (event === 'SIGNED_OUT' || !session) {
-      // Clear user identity in analytics on sign out
-      void loadAnalytics()
-        .then(analytics => analytics.reset())
-        .catch(() => {});
-      store.reset();
-      // Redirect to home page after sign out (skip in test mode to avoid flaky tests)
-      if (typeof window !== 'undefined' && event === 'SIGNED_OUT' && clientEnv.ENV !== 'test') {
-        window.location.href = '/';
-      }
-      return;
-    }
-
-    if (session?.user) {
-      const currentUser = store.user;
-      const isSameUser = currentUser?.id === session.user.id;
-
-      // If same user, preserve existing profile/subscription data (avoids flicker on visibility change)
-      // Only reset to null for new users or fresh logins
-      const basicUser: IUserData = {
-        id: session.user.id,
-        email: session.user.email ?? '',
-        name: session.user.user_metadata?.name,
-        provider: session.user.app_metadata?.provider ?? 'email',
-        role: isSameUser ? (currentUser?.role ?? 'user') : 'user',
-        profile: isSameUser ? (currentUser?.profile ?? null) : null,
-        subscription: isSameUser ? (currentUser?.subscription ?? null) : null,
-      };
-
-      // NON-BLOCKING: Show UI immediately with user data
-      useUserStore.setState({
-        user: basicUser,
-        isAuthenticated: true,
-        isLoading: false,
-      });
-
-      // Identify user in analytics for all auth methods (email, OAuth, etc.)
-      // For new logins or when user data changes
-      if (!isSameUser || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
-        void loadAnalytics()
-          .then(analytics =>
-            analytics.identify({
-              userId: session.user.id,
-              email: session.user.email || undefined,
-              subscriptionTier: basicUser.profile?.subscription_tier || undefined,
-            })
-          )
-          .catch(() => {
-            // Silently fail - don't block UI for analytics errors
-          });
-      }
-
-      // Only fetch fresh data for new logins, not for visibility-triggered session recoveries
-      // Credits are refreshed explicitly: on dashboard visit and after processing
-      if (!isSameUser) {
-        // Use setTimeout with delay to allow OAuth PKCE code exchange to fully complete
-        // and for auth.uid() to be available in RPC calls
-        setTimeout(() => {
-          store.fetchUserData(session.user.id).catch(err => {
-            console.error('Background fetch failed:', err);
-          });
-        }, 1500);
-      }
-
-      // Redirect to dashboard for active login/signup (email/password only)
-      // OAuth redirects directly to /dashboard via redirectTo option
-      if (shouldRedirectToDashboard) {
-        shouldRedirectToDashboard = false;
-        try {
-          await completeAccountSetup(session.access_token);
-          await handlePostAuthRedirect();
-        } catch {
-          useUserStore.setState({
-            error: 'We could not finish setting up your account. Please try signing in again.',
-          });
-        }
-      }
-    }
-  });
-}
-
 // Only run client-side initialization
 if (typeof window !== 'undefined') {
-  if (shouldInitSupabaseEagerly()) {
-    // Fire and forget; a failed chunk load resets the promise so the next auth
-    // action retries instead of leaving an unhandled rejection behind.
-    void getSupabase().catch(() => {});
-  }
   useUserStore.getState().initialize();
 }
 

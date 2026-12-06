@@ -105,18 +105,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 - Validate all inputs with Zod schemas
 - Use rate limiting for resource-intensive operations
 - Never expose sensitive data in error responses
-- Apply principle of least privilege for Supabase queries
+- Apply principle of least privilege for D1 queries
 
 **Testing Requirements:**
 
 - Create unit tests for service layer logic
 - Test validation error scenarios
 - Include edge cases and error conditions
-- Mock external dependencies (Supabase, Stripe) appropriately
+- Mock external dependencies (D1, Stripe) appropriately
 
 **Database Integration:**
 
-- Use Supabase client from `@server/supabase/supabaseAdmin` for server-side queries
+- Use `configuredApplicationDatabase()` from `@server/cloudflare/account-database` for server-side D1 queries
 - Use Row Level Security (RLS) policies for data access control
 - Handle database errors gracefully with proper error messages
 

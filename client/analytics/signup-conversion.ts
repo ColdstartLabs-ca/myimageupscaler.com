@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { fetchCurrentUser } from '@client/utils/current-user';
 import { loadAnalytics } from '@client/utils/loadAnalytics';
 
 const PENDING_KEY = 'miu_pending_signup_conversion';
@@ -10,8 +10,6 @@ const SEND_DELAY_MS = 2000;
 const AUTH_PAGE_PATTERN = /\/auth\//;
 // The conversion belongs to the signup that set it, not to a later visit to this tab.
 const MAX_PENDING_AGE_MS = 10 * 60 * 1000;
-// getSession waits for the auth lock, and setup can run inside an auth callback that holds it.
-const SESSION_LOOKUP_TIMEOUT_MS = 150;
 
 interface ISignupConversionAnalytics {
   isEnabled(): boolean;
@@ -25,57 +23,12 @@ interface IPendingSignup {
 }
 
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
-let authClient: Promise<SupabaseClient> | null = null;
-let knownUserId: string | null | undefined;
-// Counts each time a known account leaves this page. A setup that started before cannot mark.
-let authEpoch = 0;
-
-function noteAuthIdentity(userId: string | null): void {
-  if (userId === knownUserId) return;
-  if (knownUserId) authEpoch += 1;
-  knownUserId = userId;
-
-  try {
-    const pending = readPending();
-    if (pending && pending.userId !== userId) window.sessionStorage.removeItem(PENDING_KEY);
-  } catch {
-    // No storage means nothing is pending.
-  }
-}
-
-/** Loaded only for a setup or a pending conversion, so anonymous visitors do not pay for it. */
-function watchAuth(): Promise<SupabaseClient> {
-  authClient ??= import('@shared/utils/supabase/client')
-    .then(({ createClient }) => {
-      const client = createClient();
-      client.auth.onAuthStateChange((_event, session) =>
-        noteAuthIdentity(session?.user.id ?? null)
-      );
-      return client;
-    })
-    .catch(error => {
-      authClient = null;
-      throw error;
-    });
-  return authClient;
-}
 
 /** Returns null when signed out, and undefined when auth gave no answer. */
 function resolveCurrentUserId(): Promise<string | null | undefined> {
-  const lookup = watchAuth()
-    .then(client => client.auth.getSession())
-    .then(({ data, error }) => (error ? undefined : (data.session?.user.id ?? null)))
-    .catch(() => undefined);
-  const timeout = new Promise<undefined>(resolve => {
-    setTimeout(() => resolve(undefined), SESSION_LOOKUP_TIMEOUT_MS);
-  });
-  return Promise.race([lookup, timeout]);
-}
-
-/** Taken before a setup request. A later auth change cancels that request's conversion. */
-export function openSignupFence(): number {
-  void watchAuth().catch(() => {});
-  return authEpoch;
+  return fetchCurrentUser(AbortSignal.timeout(1500))
+    .then(account => account.userId)
+    .catch(error => (error?.status === 401 ? null : undefined));
 }
 
 /**
@@ -83,20 +36,19 @@ export function openSignupFence(): number {
  * so the conversion waits here. The owner stays in this entry and never reaches
  * analytics. A reload or the next page delivers it, and each flush checks the owner.
  */
-export async function markSignupConversion(
-  method = 'unknown',
-  userId: string,
-  fence: number
-): Promise<void> {
+export async function markSignupConversion(method = 'unknown', userId: string): Promise<void> {
   const currentUserId = await resolveCurrentUserId();
-  if (fence !== authEpoch) return;
   // No answer is not a mismatch: the flush checks this owner again before any send.
   if (currentUserId !== undefined && currentUserId !== userId) return;
 
   try {
     window.sessionStorage.setItem(
       PENDING_KEY,
-      JSON.stringify({ method, userId, expiresAt: Date.now() + MAX_PENDING_AGE_MS })
+      JSON.stringify({
+        method,
+        userId,
+        expiresAt: Date.now() + MAX_PENDING_AGE_MS,
+      })
     );
   } catch {
     return; // No storage means no safe way to send only once.
@@ -156,7 +108,6 @@ export async function flushSignupConversion(
     const mustWait =
       !analytics.isEnabled() || !window.gtag || AUTH_PAGE_PATTERN.test(window.location.pathname);
     if (mustWait) {
-      void watchAuth().catch(() => {});
       retryLater(analytics, retriesLeft);
       return;
     }
@@ -167,7 +118,6 @@ export async function flushSignupConversion(
       return;
     }
 
-    // The auth watcher removes this entry if the account changed during the lookup.
     const latest = readPending();
     if (latest?.userId !== pending.userId) return;
 

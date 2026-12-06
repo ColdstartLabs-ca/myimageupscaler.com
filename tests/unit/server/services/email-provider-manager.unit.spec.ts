@@ -28,10 +28,7 @@ let mockServerEnv = {
 };
 
 vi.mock('@shared/config/env', () => ({
-  clientEnv: {
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
-  },
+  clientEnv: {},
   serverEnv: new Proxy({} as Record<string, string>, {
     get(_, prop) {
       return mockServerEnv[prop as keyof typeof mockServerEnv];
@@ -296,6 +293,14 @@ describe('EmailProviderManager', () => {
       expect(result.provider).toBe(EmailProvider.BREVO);
       expect(result.messageId).toBe('brevo-id');
       expect(brevo?.send).toHaveBeenCalledWith(mockEmailParams);
+
+      await expect(
+        manager.send({ ...mockEmailParams, singleProviderAttempt: true })
+      ).rejects.toMatchObject({
+        attemptedProviders: ['cloudflare'],
+        classification: 'provider_error',
+      });
+      expect(brevo?.send).toHaveBeenCalledTimes(1);
     });
 
     test('should throw error when all providers fail', async () => {

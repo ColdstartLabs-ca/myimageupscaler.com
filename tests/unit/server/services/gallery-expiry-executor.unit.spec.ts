@@ -2,20 +2,31 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * PRD-SQR-04 verified gallery-expiry executor unit tests.
- * Synthetic data only. Supabase and R2 are mocked; no network, DB or credentials.
+ * Synthetic data only. The D1 registry functions and R2 are mocked; no network, DB or credentials.
  */
 
 const mocks = vi.hoisted(() => ({
-  rpc: vi.fn(),
-  from: vi.fn(),
+  lease: vi.fn(),
+  finish: vi.fn(),
+  release: vi.fn(),
+  savedBatch: vi.fn(),
   head: vi.fn(),
   deleteObject: vi.fn(),
   restoreGalleryArchive: vi.fn(),
   buildSavedKey: vi.fn(),
 }));
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: { rpc: mocks.rpc, from: mocks.from },
+vi.mock('@server/cloudflare/account-database', () => ({
+  configuredApplicationDatabase: () => ({
+    prepare: (sql: string) => ({ bind: (...values: unknown[]) => ({ sql, values }) }),
+    batch: mocks.savedBatch,
+  }),
+}));
+
+vi.mock('@server/cloudflare/gallery-expiry-backups', () => ({
+  leaseD1GalleryExpiry: mocks.lease,
+  finishD1GalleryExpiry: mocks.finish,
+  releaseD1GalleryExpiry: mocks.release,
 }));
 
 vi.mock('@server/services/r2-storage.service', () => ({
@@ -128,50 +139,45 @@ beforeEach(() => {
   mocks.deleteObject.mockImplementation(() => state.deleteImpl());
   mocks.restoreGalleryArchive.mockImplementation(() => state.restoreImpl());
 
-  mocks.rpc.mockImplementation((name: string, args: Record<string, unknown> = {}) => {
-    state.rpcCalls.push({ name, args });
-    if (name === 'recover_gallery_expiry_images') {
-      return Promise.resolve({
-        data: state.recoverRows.splice(0, Number(args.p_limit ?? 1)),
-        error: null,
-      });
-    }
-    if (name === 'claim_gallery_expiry_images') {
-      return Promise.resolve({
-        data: state.claimRows.splice(0, Number(args.p_limit ?? 1)),
-        error: null,
-      });
-    }
-    if (name === 'finish_gallery_expiry_image') return state.finishImpl();
-    if (name === 'release_gallery_expiry_image') return state.releaseImpl();
-    return Promise.resolve({ data: null, error: null });
+  // The registry calls keep their historical operation names so assertions read the same.
+  mocks.lease.mockImplementation(async (_database: unknown, _now: Date, leaseState: string) => {
+    const name =
+      leaseState === 'deleting' ? 'recover_gallery_expiry_images' : 'claim_gallery_expiry_images';
+    state.rpcCalls.push({ name, args: { p_limit: 1 } });
+    return (leaseState === 'deleting' ? state.recoverRows : state.claimRows).splice(0, 1);
   });
+  mocks.finish.mockImplementation(async (_database: unknown, imageId: string) => {
+    state.rpcCalls.push({ name: 'finish_gallery_expiry_image', args: { p_image_id: imageId } });
+    const result = await state.finishImpl();
+    if (result.error) throw new Error('finish failed');
+    return result.data;
+  });
+  mocks.release.mockImplementation(
+    async (_database: unknown, imageId: string, attemptId: string, sourceEtag: string) => {
+      state.rpcCalls.push({
+        name: 'release_gallery_expiry_image',
+        args: { p_image_id: imageId, p_attempt_id: attemptId, p_source_etag: sourceEtag },
+      });
+      const result = await state.releaseImpl();
+      return !result.error && result.data === true;
+    }
+  );
 
-  mocks.from.mockImplementation(() => {
-    const filters: Record<string, unknown> = {};
-    const chain: Record<string, unknown> = {
-      select: () => chain,
-      eq: (column: string, value: unknown) => {
-        filters[column] = value;
-        return chain;
-      },
-      maybeSingle: () =>
-        Promise.resolve(
-          state.savedQueryError
-            ? { data: null, error: { message: 'query failed' } }
-            : {
-                data: state.savedImages.has(`${filters.id}:${filters.user_id}`)
-                  ? { id: filters.id }
-                  : null,
-                error: null,
-              }
-        ),
-    };
-    return chain;
+  mocks.savedBatch.mockImplementation(async (statements: Array<{ values: unknown[] }>) => {
+    if (state.savedQueryError) throw new Error('query failed');
+    const [imageId, userId] = statements[0].values;
+    return [{ results: state.savedImages.has(`${imageId}:${userId}`) ? [{ id: imageId }] : [] }];
   });
 });
 
 describe('runVerifiedGalleryExpiry', () => {
+  it('returns a failure and skips source and storage work when D1 recovery is unavailable', async () => {
+    mocks.lease.mockRejectedValue(new Error('D1 recovery unavailable'));
+    await expect(runVerifiedGalleryExpiry()).resolves.toMatchObject({ failed: 1, processed: 0 });
+    expect(mocks.finish).not.toHaveBeenCalled();
+    expect(mocks.head).not.toHaveBeenCalled();
+  });
+
   it('does nothing on an empty registry', async () => {
     const result = await runVerifiedGalleryExpiry();
 
@@ -368,14 +374,14 @@ describe('runVerifiedGalleryExpiry', () => {
           id: IMAGE_ID,
           user_id: USER_ID,
           storage_path: `user/${IMAGE_ID}.png`,
-          storage_backend: 'supabase',
+          storage_backend: 'legacy',
         },
       }),
     ];
 
     const result = await runVerifiedGalleryExpiry();
 
-    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.savedBatch).not.toHaveBeenCalled();
     expect(mocks.head).not.toHaveBeenCalled();
     expect(mocks.deleteObject).not.toHaveBeenCalled();
     expect(mocks.restoreGalleryArchive).not.toHaveBeenCalled();
@@ -388,11 +394,11 @@ describe('runVerifiedGalleryExpiry', () => {
 
     const result = await runVerifiedGalleryExpiry();
 
-    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.savedBatch).not.toHaveBeenCalled();
     expect(mocks.head).not.toHaveBeenCalled();
     expect(mocks.deleteObject).not.toHaveBeenCalled();
     expect(mocks.restoreGalleryArchive).not.toHaveBeenCalled();
-    expect(mocks.rpc).not.toHaveBeenCalledWith('claim_gallery_expiry_images', expect.anything());
+    expect(state.rpcCalls.some(c => c.name === 'claim_gallery_expiry_images')).toBe(false);
     expect(result).toMatchObject({ processed: 1, recovered: 0, failed: 1 });
   });
 

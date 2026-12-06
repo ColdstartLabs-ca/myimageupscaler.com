@@ -42,7 +42,24 @@ const WRANGLER_RETRY_WAIT_MS = 5 * 60_000;
 const WRANGLER_CHUNK_ATTEMPTS = 3;
 const WRANGLER_CONCURRENCY = 50;
 const MAX_ATTEMPTS = 4;
-class R2CacheAccessDeniedError extends Error {}
+export class R2CacheAccessDeniedError extends Error {}
+
+export interface IR2S3Credentials {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+}
+
+/** Resolves S3 credentials for the incremental cache bucket, preferring cache-scoped keys. */
+export function resolveR2S3Credentials(
+  env: Record<string, string | undefined> = process.env
+): IR2S3Credentials | null {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID;
+  const accessKeyId = env.R2_CACHE_ACCESS_KEY_ID || env.R2_ACCESS_KEY_ID;
+  const secretAccessKey = env.R2_CACHE_SECRET_ACCESS_KEY || env.R2_SECRET_ACCESS_KEY;
+  if (!accountId || !accessKeyId || !secretAccessKey) return null;
+  return { accountId, accessKeyId, secretAccessKey };
+}
 
 export interface ICacheAsset {
   fullPath: string;
@@ -303,18 +320,15 @@ export async function populateR2Cache(): Promise<void> {
   }
 
   const totalBytes = assets.reduce((sum, a) => sum + a.size, 0);
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   // A key scoped to the cache bucket (R2_CACHE_*) uses the S3 API, which has no REST rate limit.
   // The media key cannot write this bucket, so it only reaches the slow wrangler fallback below.
-  const accessKeyId = process.env.R2_CACHE_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey =
-    process.env.R2_CACHE_SECRET_ACCESS_KEY || process.env.R2_SECRET_ACCESS_KEY;
+  const credentials = resolveR2S3Credentials();
 
   console.log(
     `  → ${assets.length} cache objects (${formatBytes(totalBytes)}) → r2://${bucketConfig.bucket}/${prefix}`
   );
 
-  if (!accountId || !accessKeyId || !secretAccessKey) {
+  if (!credentials) {
     console.log(
       '  ⚠ R2 S3 credentials not set (CLOUDFLARE_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY).'
     );
@@ -326,8 +340,13 @@ export async function populateR2Cache(): Promise<void> {
   const concurrency = Math.max(1, Number(process.env.R2_UPLOAD_CONCURRENCY) || DEFAULT_CONCURRENCY);
   try {
     await uploadViaS3(assets, {
-      client: new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' }),
-      endpoint: buildEndpoint(accountId, bucketConfig.jurisdiction),
+      client: new AwsClient({
+        accessKeyId: credentials.accessKeyId,
+        secretAccessKey: credentials.secretAccessKey,
+        service: 's3',
+        region: 'auto',
+      }),
+      endpoint: buildEndpoint(credentials.accountId, bucketConfig.jurisdiction),
       bucket: bucketConfig.bucket,
       prefix,
       concurrency,

@@ -1,10 +1,9 @@
 /**
- * Gallery Storage Service Unit Tests (R2 contract)
+ * Gallery Storage Service Unit Tests (R2 object store, D1 rows)
  *
  * Contract under test (SQR02):
  * - saveImage writes prepared bytes to the private R2 bucket under the saved key
- *   (`put(R2_PRIVATE_BUCKET, buildSavedKey(relativePath), bytes, mime)`) and never
- *   touches Supabase Storage.
+ *   (`put(R2_PRIVATE_BUCKET, buildSavedKey(relativePath), bytes, mime)`).
  * - An uncertain DB insert retains the uploaded R2 object; a lost response may follow a commit.
  * - `signed_url` is a 1-hour presigned R2 GET; `thumbnail_signed_url` points at the
  *   DB-id thumb route (`/api/gallery/thumb/<id>`).
@@ -13,125 +12,36 @@
  *   and HEAD failures all keep the DB row.
  */
 
-import { readFileSync } from 'node:fs';
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 
 // =============================================================================
 // Mock setup - must be hoisted before imports
 // =============================================================================
 
+interface IStatement {
+  sql: string;
+  values: unknown[];
+}
+
 const h = vi.hoisted(() => {
-  const usage = vi.fn<() => { count: number; error: unknown }>(() => ({ count: 0, error: null }));
-  const ownership = vi.fn<() => { data: unknown; error: unknown }>(() => ({
-    data: null,
-    error: null,
-  }));
-  const insertResult = vi.fn<() => { data: unknown; error: unknown }>(() => ({
-    data: { id: 'db-img-1' },
-    error: null,
-  }));
-  const deleteResult = vi.fn<() => { data: unknown; error: unknown }>(() => ({
-    data: { id: 'img-1' },
-    error: null,
-  }));
-  const rpc = vi.fn(async (..._args: unknown[]) => ({
-    data: true as unknown,
-    error: null as unknown,
-  }));
-  const listResult = vi.fn<() => { data: unknown; error: unknown; count: number }>(() => ({
-    data: [],
-    error: null,
-    count: 0,
-  }));
-  const registryResult = vi.fn<() => { data: unknown; error: unknown }>(() => ({
-    data: [],
-    error: null,
-  }));
-  const profileResult = vi.fn(() => ({ data: null, error: null }));
-
-  const ops: { tag: string; col: string; val: unknown }[] = [];
-
-  function chain(tag: string, terminal: () => unknown) {
-    const c: Record<string, unknown> = {};
-    const pass = () => c;
-    c.eq = (col: string, val: unknown) => {
-      ops.push({ tag, col, val });
-      return c;
-    };
-    c.neq = pass;
-    c.or = pass;
-    c.in = pass;
-    c.lt = pass;
-    c.lte = pass;
-    c.gte = pass;
-    c.limit = pass;
-    c.order = pass;
-    c.range = pass;
-    c.select = pass;
-    c.maybeSingle = () => Promise.resolve(terminal());
-    c.single = () => Promise.resolve(terminal());
-    c.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-      Promise.resolve(terminal()).then(resolve, reject);
-    return c;
-  }
-
-  const insertArgs: unknown[] = [];
-  const deleteMock = vi.fn((..._args: unknown[]) => chain('delete', deleteResult));
-  const from = vi.fn((table: string) => ({
-    select: vi.fn((cols: string, opts?: { head?: boolean }) => {
-      if (table === 'profiles') return chain('profiles', profileResult);
-      if (table === 'gallery_expiry_backups') return chain('registry', registryResult);
-      if (opts?.head) return chain('usage', usage);
-      if (typeof cols === 'string' && cols.includes('storage_path'))
-        return chain('ownership', ownership);
-      return chain('list', listResult);
-    }),
-    insert: vi.fn((row: unknown) => {
-      insertArgs.push(row);
-      return chain('insert', insertResult);
-    }),
-    delete: deleteMock,
-  }));
-
-  const upload = vi.fn(async () => ({ data: { path: 'supabase-path' }, error: null }));
-  const remove = vi.fn(async () => ({ error: null }));
-  const createSignedUrl = vi.fn<() => Promise<{ data: unknown; error: unknown }>>(async () => ({
-    data: { signedUrl: 'https://supabase.example/signed' },
-    error: null,
-  }));
-
-  return {
-    usage,
-    ownership,
-    insertResult,
-    deleteResult,
-    rpc,
-    listResult,
-    registryResult,
-    profileResult,
-    ops,
-    from,
-    insertArgs,
-    deleteMock,
-    upload,
-    remove,
-    createSignedUrl,
+  const state = {
+    usageCount: 0 as number,
+    profile: null as unknown,
+    listRows: [] as unknown[],
+    listTotal: 0 as number,
+    registryRows: [] as unknown[],
+    registryError: null as unknown,
+    insertRows: [{ id: 'db-img-1' }] as unknown[],
+    ownership: null as unknown,
+    deleteRows: [{ id: 'img-1' }] as unknown[],
   };
+  const statements: { sql: string; values: unknown[] }[] = [];
+  return { state, statements };
 });
 
-vi.mock('@server/supabase/supabaseAdmin', () => ({
-  supabaseAdmin: {
-    from: h.from,
-    rpc: h.rpc,
-    storage: {
-      from: vi.fn(() => ({
-        upload: h.upload,
-        remove: h.remove,
-        createSignedUrl: h.createSignedUrl,
-      })),
-    },
-  },
-}));
+const cloudflareContext = vi.hoisted(() => vi.fn());
+
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext: cloudflareContext }));
 
 const r2 = vi.hoisted(() => ({
   put: vi.fn(async () => undefined),
@@ -152,11 +62,11 @@ vi.mock('@server/services/r2-storage.service', () => ({
 
 import {
   saveImage,
+  saveUploadedImage,
   listImages,
   deleteImage,
   getUsage,
   compressForGallery,
-  type ISaveImageMetadata,
 } from '@server/services/galleryStorage.service';
 import { GALLERY_LIMITS, type GalleryTier } from '@shared/config/gallery.config';
 
@@ -171,6 +81,36 @@ function imageResponse(bytes = [1, 2, 3]) {
   });
 }
 
+/** Fake D1 binding that answers each statement by its SQL text and records it. */
+const database = {
+  prepare: (sql: string) => ({ bind: (...values: unknown[]): IStatement => ({ sql, values }) }),
+  batch: vi.fn(async (statements: IStatement[]) => {
+    h.statements.push(...statements);
+    return statements.map(({ sql }) => {
+      if (sql.includes('INSERT INTO saved_images')) return { results: h.state.insertRows };
+      if (sql.includes('DELETE FROM saved_images')) return { results: h.state.deleteRows };
+      if (sql.includes('FROM gallery_expiry_backups')) {
+        if (h.state.registryError) throw new Error('registry down');
+        return { results: h.state.registryRows };
+      }
+      if (sql.includes('SELECT id, storage_path, storage_backend FROM saved_images'))
+        return { results: h.state.ownership ? [h.state.ownership] : [] };
+      if (sql.includes('SELECT * FROM saved_images')) return { results: h.state.listRows };
+      if (sql.includes('FROM profiles')) {
+        return { results: h.state.profile ? [h.state.profile] : [] };
+      }
+      if (sql.includes('count(*) AS total')) {
+        return { results: [{ total: h.state.listRows.length || h.state.usageCount }] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    });
+  }),
+};
+
+function sqlCalls(fragment: string): IStatement[] {
+  return h.statements.filter(({ sql }) => sql.includes(fragment));
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -178,18 +118,20 @@ function imageResponse(bytes = [1, 2, 3]) {
 describe('Gallery Storage Service (R2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    cloudflareContext.mockReturnValue({ env: { APP_DB: database } });
     r2.put.mockResolvedValue(undefined);
     r2.presignGet.mockResolvedValue('https://r2.example/signed');
     r2.deleteObject.mockResolvedValue(undefined);
     r2.head.mockResolvedValue(new Response(null, { status: 404 }));
-    h.usage.mockReturnValue({ count: 0, error: null });
-    h.ownership.mockReturnValue({ data: null, error: null });
-    h.insertResult.mockReturnValue({ data: { id: 'db-img-1' }, error: null });
-    h.deleteResult.mockReturnValue({ data: { id: 'img-1' }, error: null });
-    h.rpc.mockResolvedValue({ data: true, error: null });
-    h.listResult.mockReturnValue({ data: [], error: null, count: 0 });
-    h.registryResult.mockReturnValue({ data: [], error: null });
-    h.insertArgs.length = 0;
+    h.statements.length = 0;
+    h.state.usageCount = 0;
+    h.state.profile = null;
+    h.state.listRows = [];
+    h.state.registryRows = [];
+    h.state.registryError = null;
+    h.state.insertRows = [{ id: 'db-img-1' }];
+    h.state.ownership = null;
+    h.state.deleteRows = [{ id: 'img-1' }];
     fetchMock.mockResolvedValue(imageResponse());
   });
 
@@ -202,7 +144,7 @@ describe('Gallery Storage Service (R2)', () => {
 
   describe('saveImage', () => {
     test('should reject save when over tier limit', async () => {
-      h.usage.mockReturnValue({ count: GALLERY_LIMITS.free, error: null });
+      h.state.usageCount = GALLERY_LIMITS.free;
 
       await expect(
         saveImage('user-123', 'https://replicate.delivery/test.png', { filename: 'test.png' })
@@ -216,11 +158,15 @@ describe('Gallery Storage Service (R2)', () => {
       ).rejects.toThrow();
     });
 
-    test('should reject URLs from non-allowed domains', async () => {
-      await expect(
-        saveImage('user-123', 'https://evil.com/malicious.png', { filename: 'test.png' })
-      ).rejects.toThrow(/allowed domain/i);
-    });
+    test.each(['https://evil.com/malicious.png', 'https://example.com/storage/image.png'])(
+      'rejects unsupported image sources before fetching (%s)',
+      async url => {
+        await expect(saveImage('user-123', url, { filename: 'test.png' })).rejects.toThrow(
+          /allowed domain/i
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
 
     test('uploads the prepared bytes to the private R2 bucket under the saved key', async () => {
       await saveImage('user-123', 'https://replicate.delivery/result.png', {
@@ -236,8 +182,6 @@ describe('Gallery Storage Service (R2)', () => {
         expect.any(Buffer),
         'image/png'
       );
-      // Supabase Storage must not be used for writes any more.
-      expect(h.upload).not.toHaveBeenCalled();
     });
 
     test('returns a 1-hour presigned read URL and a DB-id thumbnail URL', async () => {
@@ -263,14 +207,24 @@ describe('Gallery Storage Service (R2)', () => {
         height: 10,
       });
 
-      expect(h.insertArgs[0]).toMatchObject({ storage_backend: 'r2' });
+      const [insert] = sqlCalls('INSERT INTO saved_images');
+      expect(insert.sql).toMatch(/'r2'/);
+      expect(insert.values).toEqual(expect.arrayContaining(['user-123', GALLERY_LIMITS.free]));
     });
 
-    test('retains the uploaded R2 object when a committed insert response is lost', async () => {
-      h.insertResult.mockReturnValue({
-        data: null,
-        error: { message: 'response lost after commit' },
+    test('guards the D1 image insert with the tier limit', async () => {
+      await saveUploadedImage('user-123', Buffer.from([1, 2, 3]), 'image/png', {
+        filename: 'uploaded.png',
+        width: 10,
+        height: 10,
       });
+
+      const [insert] = sqlCalls('INSERT INTO saved_images');
+      expect(insert.sql).toMatch(/INSERT INTO saved_images.*WHERE.*count\(\*\).*RETURNING/s);
+    });
+
+    test('removes the unreferenced upload when the guarded insert is refused', async () => {
+      h.state.insertRows = [];
 
       await expect(
         saveImage('user-123', 'https://replicate.delivery/result.png', {
@@ -278,7 +232,29 @@ describe('Gallery Storage Service (R2)', () => {
           width: 10,
           height: 10,
         })
-      ).rejects.toThrow(/save image record/i);
+      ).rejects.toThrow(/limit exceeded/i);
+
+      expect(r2.put).toHaveBeenCalled();
+      expect(r2.deleteObject).toHaveBeenCalledWith(
+        'miu-private',
+        expect.stringMatching(SAVED_KEY_PATTERN)
+      );
+    });
+
+    test('retains the uploaded R2 object when a committed insert response is lost', async () => {
+      database.batch.mockImplementationOnce(async statements => {
+        h.statements.push(...statements);
+        return statements.map(() => ({ results: [{ total: 0 }] }));
+      });
+      database.batch.mockRejectedValueOnce(new Error('response lost after commit'));
+
+      await expect(
+        saveImage('user-123', 'https://replicate.delivery/result.png', {
+          filename: 'result.png',
+          width: 10,
+          height: 10,
+        })
+      ).rejects.toThrow(/response lost/i);
 
       expect(r2.put).toHaveBeenCalled();
       expect(r2.deleteObject).not.toHaveBeenCalled();
@@ -297,40 +273,31 @@ describe('Gallery Storage Service (R2)', () => {
     });
 
     test('does no registry query when the page has no images', async () => {
-      h.listResult.mockReturnValue({ data: [], error: null, count: 0 });
-
       await listImages('user-123', 1, 20);
 
-      expect(h.from).not.toHaveBeenCalledWith('gallery_expiry_backups');
+      expect(sqlCalls('FROM gallery_expiry_backups')).toHaveLength(0);
     });
 
     test('serves a deleting image from its immutable archive key', async () => {
       const sha = 'a'.repeat(64);
-      h.listResult.mockReturnValue({
-        data: [
-          {
-            id: 'img-1',
-            user_id: 'user-123',
-            storage_path: 'user-123/abc.png',
-            storage_backend: 'r2',
-            created_at: 'x',
-          },
-        ],
-        error: null,
-        count: 1,
-      });
-      h.registryResult.mockReturnValue({
-        data: [
-          {
-            image_id: 'img-1',
-            user_id: 'user-123',
-            storage_path: 'user-123/abc.png',
-            sha256: sha,
-            archive_key: `archive/gallery/img-1/${sha}`,
-          },
-        ],
-        error: null,
-      });
+      h.state.listRows = [
+        {
+          id: 'img-1',
+          user_id: 'user-123',
+          storage_path: 'user-123/abc.png',
+          storage_backend: 'r2',
+          created_at: 'x',
+        },
+      ];
+      h.state.registryRows = [
+        {
+          image_id: 'img-1',
+          user_id: 'user-123',
+          storage_path: 'user-123/abc.png',
+          sha256: sha,
+          archive_key: `archive/gallery/img-1/${sha}`,
+        },
+      ];
 
       await listImages('user-123', 1, 20);
 
@@ -342,159 +309,147 @@ describe('Gallery Storage Service (R2)', () => {
     });
 
     test('fails closed when the registry lookup errors, never signing the original', async () => {
-      h.listResult.mockReturnValue({
-        data: [
-          {
-            id: 'img-1',
-            user_id: 'user-123',
-            storage_path: 'user-123/abc.png',
-            storage_backend: 'r2',
-          },
-        ],
-        error: null,
-        count: 1,
-      });
-      h.registryResult.mockReturnValue({ data: null, error: { message: 'registry down' } });
+      h.state.listRows = [
+        {
+          id: 'img-1',
+          user_id: 'user-123',
+          storage_path: 'user-123/abc.png',
+          storage_backend: 'r2',
+        },
+      ];
+      h.state.registryError = { message: 'registry down' };
 
-      await expect(listImages('user-123', 1, 20)).rejects.toThrow(/gallery expiry registry/i);
+      await expect(listImages('user-123', 1, 20)).rejects.toThrow(/registry down/i);
       expect(r2.presignGet).not.toHaveBeenCalled();
     });
 
-    test('signs a legacy Supabase row from Supabase Storage with no registry query', async () => {
-      h.listResult.mockReturnValue({
-        data: [
-          {
-            id: 'img-1',
-            user_id: 'user-123',
-            storage_path: 'user-123/legacy.png',
-            storage_backend: 'supabase',
-          },
-        ],
-        error: null,
-        count: 1,
-      });
+    test('drops a legacy row while signing supported rows from private R2', async () => {
+      h.state.listRows = [
+        {
+          id: 'img-1',
+          user_id: 'user-123',
+          storage_path: 'user-123/legacy.png',
+          storage_backend: 'legacy',
+        },
+        {
+          id: 'img-2',
+          user_id: 'user-123',
+          storage_path: 'user-123/saved.png',
+          storage_backend: 'r2',
+        },
+      ];
 
       const result = await listImages('user-123', 1, 20);
 
-      expect(h.createSignedUrl).toHaveBeenCalledWith('user-123/legacy.png', 3600);
-      expect(result.images[0].signed_url).toBe('https://supabase.example/signed');
-      expect(h.from).not.toHaveBeenCalledWith('gallery_expiry_backups');
-      expect(r2.presignGet).not.toHaveBeenCalled();
-    });
-
-    test('fails closed on a legacy signing error and drops only that row', async () => {
-      h.listResult.mockReturnValue({
-        data: [
-          {
-            id: 'img-1',
-            user_id: 'user-123',
-            storage_path: 'user-123/legacy.png',
-            storage_backend: 'supabase',
-          },
-        ],
-        error: null,
-        count: 1,
-      });
-      h.createSignedUrl.mockResolvedValue({ data: null, error: { message: 'signing down' } });
-
-      const result = await listImages('user-123', 1, 20);
-
-      expect(result.images).toHaveLength(0);
-      expect(r2.presignGet).not.toHaveBeenCalled();
+      expect(result.images.map(image => image.id)).toEqual(['img-2']);
+      expect(r2.presignGet).toHaveBeenCalledExactlyOnceWith(
+        'miu-private',
+        'saved/user-123/saved.png',
+        3600
+      );
     });
 
     test('fails closed on an unknown or absent backend without signing', async () => {
-      h.listResult.mockReturnValue({
-        data: [
-          { id: 'img-1', user_id: 'user-123', storage_path: 'user-123/a.png' },
-          {
-            id: 'img-2',
-            user_id: 'user-123',
-            storage_path: 'user-123/b.png',
-            storage_backend: 'gcs',
-          },
-        ],
-        error: null,
-        count: 2,
-      });
+      h.state.listRows = [
+        { id: 'img-1', user_id: 'user-123', storage_path: 'user-123/a.png' },
+        {
+          id: 'img-2',
+          user_id: 'user-123',
+          storage_path: 'user-123/b.png',
+          storage_backend: 'gcs',
+        },
+      ];
 
       const result = await listImages('user-123', 1, 20);
 
       expect(result.images).toHaveLength(0);
       expect(r2.presignGet).not.toHaveBeenCalled();
-      expect(h.createSignedUrl).not.toHaveBeenCalled();
-      expect(h.from).not.toHaveBeenCalledWith('gallery_expiry_backups');
+      expect(sqlCalls('FROM gallery_expiry_backups')).toHaveLength(0);
     });
   });
 
-  describe('deleteImage', () => {
-    test('journals a legacy deletion atomically without touching either object store', async () => {
-      h.ownership.mockReturnValue({
-        data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'supabase' },
-        error: null,
+  test.each([false, true])(
+    'guards the D1 image insert during cutover (fenced: %s)',
+    async fenced => {
+      const batch = vi
+        .fn()
+        .mockResolvedValueOnce([{ results: [{ total: 0 }] }, { results: [] }])
+        .mockResolvedValueOnce([{ results: [{ id: 'd1-image' }] }]);
+      const prepare = vi.fn((sql: string) => ({
+        bind: (...values: unknown[]) => ({ sql, values }),
+      }));
+      const acquireWrite = vi.fn();
+      const finishWrite = vi.fn();
+      cloudflareContext.mockReturnValue({
+        env: {
+          APP_DB: { batch, prepare },
+          CUTOVER_WRITE_LEASES: '1',
+          CUTOVER_CONTROL: {
+            getByName: () => ({
+              status: async () => ({ fenced, authority: 'cloudflare', epoch: 2 }),
+              acquireWrite,
+              finishWrite,
+            }),
+          },
+        },
       });
-      await expect(deleteImage('user-123', 'img-1')).resolves.toBe(true);
-      expect(h.rpc).toHaveBeenCalledWith('delete_legacy_gallery_image', {
-        p_user_id: 'user-123',
-        p_image_id: 'img-1',
-        p_storage_path: 'user-123/abc.png',
-      });
-      expect(r2.deleteObject).not.toHaveBeenCalled();
-      expect(h.remove).not.toHaveBeenCalled();
-      expect(h.deleteMock).not.toHaveBeenCalled();
-    });
 
-    test.each([false, null])(
-      'refuses a legacy deletion when the row changed (%s)',
-      async result => {
-        h.ownership.mockReturnValue({
-          data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'supabase' },
-          error: null,
-        });
-        h.rpc.mockResolvedValue({ data: result, error: null });
-        await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/changed/);
-        expect(r2.deleteObject).not.toHaveBeenCalled();
-        expect(h.deleteMock).not.toHaveBeenCalled();
+      const save = saveUploadedImage('user-123', Buffer.from([1, 2, 3]), 'image/png', {
+        filename: 'uploaded.png',
+        width: 10,
+        height: 10,
+      });
+
+      if (fenced) {
+        await expect(save).rejects.toThrow('Writes are temporarily paused');
+        expect(acquireWrite).not.toHaveBeenCalled();
+        expect(r2.put).not.toHaveBeenCalled();
+        expect(batch).toHaveBeenCalledTimes(1);
+        return;
       }
-    );
-
-    test('retains a legacy row when journaling fails', async () => {
-      h.ownership.mockReturnValue({
-        data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'supabase' },
-        error: null,
+      expect((await save).image.id).toBe('d1-image');
+      expect(acquireWrite).toHaveBeenCalledWith(
+        expect.stringMatching(/^gallery-save:user-123\//),
+        'cloudflare',
+        2
+      );
+      expect(acquireWrite.mock.invocationCallOrder[0]).toBeLessThan(
+        r2.put.mock.invocationCallOrder[0]
+      );
+      expect(finishWrite).toHaveBeenCalledWith(
+        acquireWrite.mock.calls[0][0],
+        'committed',
+        'Gallery image saved d1-image'
+      );
+      expect(batch.mock.calls[1]?.[0][0]).toEqual({
+        sql: expect.stringMatching(/INSERT INTO saved_images.*WHERE.*count\(\*\).*RETURNING/s),
+        values: expect.arrayContaining(['user-123', GALLERY_LIMITS.free]),
       });
-      h.rpc.mockResolvedValue({ data: null, error: { message: 'journal unavailable' } });
-      await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/journal unavailable/);
-      expect(r2.deleteObject).not.toHaveBeenCalled();
-      expect(h.deleteMock).not.toHaveBeenCalled();
-    });
+    }
+  );
 
-    test.each([undefined, 'gcs'])(
-      'refuses an unknown backend before storage mutation (%s)',
+  describe('deleteImage', () => {
+    test.each([undefined, 'gcs', 'legacy'])(
+      'refuses an unsupported backend before storage mutation (%s)',
       async backend => {
-        h.ownership.mockReturnValue({
-          data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: backend },
-          error: null,
-        });
+        h.state.ownership = {
+          id: 'img-1',
+          storage_path: 'user-123/abc.png',
+          storage_backend: backend,
+        };
         await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/backend/);
         expect(r2.deleteObject).not.toHaveBeenCalled();
-        expect(h.rpc).not.toHaveBeenCalled();
+        expect(sqlCalls('DELETE FROM saved_images')).toHaveLength(0);
       }
     );
 
     test('does not report success when an R2 backend/path change prevents the guarded row delete', async () => {
-      h.ownership.mockReturnValue({
-        data: { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'r2' },
-        error: null,
-      });
-      h.deleteResult.mockReturnValue({ data: null, error: null });
+      h.state.ownership = { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'r2' };
+      h.state.deleteRows = [];
       await expect(deleteImage('user-123', 'img-1')).rejects.toThrow(/changed/);
-      expect(h.ops).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ tag: 'delete', col: 'storage_path', val: 'user-123/abc.png' }),
-          expect.objectContaining({ tag: 'delete', col: 'storage_backend', val: 'r2' }),
-        ])
-      );
+      const [remove] = sqlCalls('DELETE FROM saved_images');
+      expect(remove.sql).toContain("storage_backend = 'r2'");
+      expect(remove.values).toEqual(['img-1', 'user-123', 'user-123/abc.png']);
     });
 
     test('should throw error if image not found or not owned by user', async () => {
@@ -502,88 +457,56 @@ describe('Gallery Storage Service (R2)', () => {
         /not found or you do not have permission/i
       );
       expect(r2.deleteObject).not.toHaveBeenCalled();
-      expect(h.deleteMock).not.toHaveBeenCalled();
+      expect(sqlCalls('DELETE FROM saved_images')).toHaveLength(0);
     });
 
     test('deletes the R2 object, confirms 404 with HEAD, then deletes the exact DB row', async () => {
-      h.ownership.mockReturnValue({
-        data: {
-          id: 'img-1',
-          user_id: 'user-123',
-          storage_path: 'user-123/abc.png',
-          storage_backend: 'r2',
-        },
-        error: null,
-      });
+      h.state.ownership = { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'r2' };
       r2.head.mockResolvedValue(new Response(null, { status: 404 }));
 
       await deleteImage('user-123', 'img-1');
 
       expect(r2.deleteObject).toHaveBeenCalledWith('miu-private', 'saved/user-123/abc.png');
       expect(r2.head).toHaveBeenCalledWith('miu-private', 'saved/user-123/abc.png');
-      expect(h.deleteMock).toHaveBeenCalled();
+      expect(sqlCalls('DELETE FROM saved_images')).toHaveLength(1);
 
       const deleteOrder = r2.deleteObject.mock.invocationCallOrder[0];
       const headOrder = r2.head.mock.invocationCallOrder[0];
-      const dbOrder = h.deleteMock.mock.invocationCallOrder[0];
+      const dbOrder = database.batch.mock.invocationCallOrder.at(-1) as number;
       expect(deleteOrder).toBeLessThan(headOrder);
       expect(headOrder).toBeLessThan(dbOrder);
     });
 
     test('scopes the DB delete to the exact id and user', async () => {
-      h.ownership.mockReturnValue({
-        data: {
-          id: 'img-1',
-          user_id: 'user-123',
-          storage_path: 'user-123/abc.png',
-          storage_backend: 'r2',
-        },
-        error: null,
-      });
+      h.state.ownership = { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'r2' };
 
       await deleteImage('user-123', 'img-1');
 
-      const deleteEqs = h.ops.filter(op => op.tag === 'delete');
-      expect(deleteEqs).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ col: 'id', val: 'img-1' }),
-          expect.objectContaining({ col: 'user_id', val: 'user-123' }),
-        ])
-      );
+      const [remove] = sqlCalls('DELETE FROM saved_images');
+      expect(remove.sql).toMatch(/WHERE id = \? AND user_id = \?/);
+      expect(remove.values.slice(0, 2)).toEqual(['img-1', 'user-123']);
     });
 
     test('keeps the DB row when the R2 delete fails', async () => {
-      h.ownership.mockReturnValue({
-        data: {
-          id: 'img-1',
-          user_id: 'user-123',
-          storage_path: 'user-123/abc.png',
-          storage_backend: 'r2',
-        },
-        error: null,
-      });
+      h.state.ownership = { id: 'img-1', storage_path: 'user-123/abc.png', storage_backend: 'r2' };
       r2.deleteObject.mockRejectedValue(new Error('r2 delete failed'));
 
       await expect(deleteImage('user-123', 'img-1')).rejects.toThrow();
-      expect(h.deleteMock).not.toHaveBeenCalled();
+      expect(sqlCalls('DELETE FROM saved_images')).toHaveLength(0);
     });
 
     test.each([200, 503])(
       'keeps the DB row when HEAD does not confirm deletion (%i)',
       async status => {
-        h.ownership.mockReturnValue({
-          data: {
-            id: 'img-1',
-            user_id: 'user-123',
-            storage_path: 'user-123/abc.png',
-            storage_backend: 'r2',
-          },
-          error: null,
-        });
+        h.state.ownership = {
+          id: 'img-1',
+          storage_path: 'user-123/abc.png',
+          storage_backend: 'r2',
+        };
         r2.head.mockResolvedValue(new Response(null, { status }));
 
         await expect(deleteImage('user-123', 'img-1')).rejects.toThrow();
-        expect(h.deleteMock).not.toHaveBeenCalled();
+        expect(sqlCalls('DELETE FROM saved_images')).toHaveLength(0);
       }
     );
   });
@@ -599,23 +522,22 @@ describe('Gallery Storage Service (R2)', () => {
     });
 
     test('should indicate cannot save more when at limit', async () => {
+      h.state.usageCount = GALLERY_LIMITS.free;
       const result = await getUsage('user-123', 'free');
       expect(result.max_allowed).toBe(GALLERY_LIMITS.free);
+      expect(result.can_save_more).toBe(false);
     });
 
     test('should return free tier for users without active subscription', async () => {
       const result = await getUsage('user-123');
-      expect(result.current_count).toBeDefined();
+      expect(result.max_allowed).toBe(GALLERY_LIMITS.free);
       expect(typeof result.can_save_more).toBe('boolean');
     });
-  });
 
-  describe('Supabase Storage is read-only', () => {
-    test('gallery storage service never writes to or deletes from Supabase Storage', () => {
-      const source = readFileSync('server/services/galleryStorage.service.ts', 'utf8');
-      expect(source).not.toMatch(/\.upload\(/);
-      expect(source).not.toMatch(/\.remove\(/);
-      expect(source).toMatch(/createSignedUrl\(/);
+    test('derives the paid tier from an active subscription profile', async () => {
+      h.state.profile = { subscription_status: 'active', subscription_tier: 'hobby' };
+      const result = await getUsage('user-123');
+      expect(result.max_allowed).toBe(GALLERY_LIMITS.hobby);
     });
   });
 });

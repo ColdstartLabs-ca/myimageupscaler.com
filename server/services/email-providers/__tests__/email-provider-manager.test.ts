@@ -21,8 +21,6 @@ import {
 
 vi.mock('@shared/config/env', () => ({
   clientEnv: {
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_ANON_KEY: 'test-anon-key',
     BASE_URL: 'https://example.com',
     APP_NAME: 'TestApp',
     ENV: 'test',
@@ -31,7 +29,6 @@ vi.mock('@shared/config/env', () => ({
     CLOUDFLARE_EMAIL_API_TOKEN: 'test-cloudflare-token',
     CLOUDFLARE_ACCOUNT_ID: 'test-account-id',
     BREVO_API_KEY: 'test-brevo-key',
-    SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
     EMAIL_FROM_ADDRESS: 'test@example.com',
     BASE_URL: 'https://example.com',
     SUPPORT_EMAIL: 'support@example.com',
