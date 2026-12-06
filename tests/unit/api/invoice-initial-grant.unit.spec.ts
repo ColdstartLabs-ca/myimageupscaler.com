@@ -115,4 +115,55 @@ describe('first invoice before checkout on Cloudflare', () => {
       'Starter'
     );
   });
+
+  // Stripe API 2025-03-31.basil and later (production webhooks use 2026-04-22.dahlia) drop
+  // Invoice.subscription and line.price. Reading only those fields returned early and silently
+  // skipped every renewal grant from April to December 2026.
+  test('a dahlia-shaped renewal (subscription only under parent) still grants', async () => {
+    vi.mocked(resolvePlanOrPack).mockReturnValue({ type: 'plan', ...plans[1] } as never);
+    vi.mocked(readD1InvoiceAccount).mockResolvedValue({
+      id: 'user_1',
+      subscription_tier: 'starter',
+      subscription_user_id: 'user_1',
+      existing_grant: 0,
+    } as never);
+
+    await InvoiceHandler.handleInvoicePaymentSucceeded({
+      object: 'invoice',
+      id: 'in_3',
+      customer: 'cus_1',
+      status: 'paid',
+      currency: 'usd',
+      amount_paid: 1000,
+      billing_reason: 'subscription_cycle',
+      subscription: null,
+      parent: {
+        type: 'subscription_details',
+        subscription_details: { subscription: 'sub_1', metadata: { plan_key: 'starter' } },
+      },
+      lines: {
+        data: [
+          {
+            amount: 1000,
+            price: null,
+            pricing: { type: 'price_details', price_details: { price: 'price_starter' } },
+            parent: {
+              type: 'subscription_item_details',
+              subscription_item_details: { proration: false, subscription: 'sub_1' },
+            },
+          },
+        ],
+      },
+    } as unknown as Stripe.Invoice);
+
+    expect(readD1InvoiceAccount).toHaveBeenCalledWith(expect.anything(), 'cus_1', 'sub_1', 'in_3');
+    expect(applyD1SubscriptionInvoice).toHaveBeenCalledWith(
+      'user_1',
+      'in_3',
+      100,
+      300,
+      'never',
+      'Starter'
+    );
+  });
 });
