@@ -106,9 +106,42 @@ async function start({ operatorToken = token, stripe = {} } = {}) {
       const { hostname, pathname } = new URL(request.url);
       assert.equal(hostname, 'api.stripe.com');
       assert.equal(request.headers.get('authorization'), 'Bearer sk_test_fixture');
+      assert.equal(request.headers.get('stripe-version'), '2026-04-22.dahlia');
       stripeCalls.push(pathname);
       if (pathname === '/v1/account')
         return Response.json({ id: stripe.account ?? repair.stripeAccount });
+      const { searchParams } = new URL(request.url);
+      if (pathname === '/v1/invoice_payments') {
+        const id = searchParams.get('invoice');
+        return Response.json({
+          object: 'list',
+          has_more: false,
+          data: [
+            {
+              status: 'paid',
+              payment: { type: 'payment_intent', payment_intent: 'pi_' + id.slice(3) },
+            },
+          ],
+        });
+      }
+      if (pathname.startsWith('/v1/payment_intents/')) {
+        assert.equal(searchParams.get('expand[]'), 'latest_charge');
+        const id = 'in_' + pathname.replace('/v1/payment_intents/pi_', '');
+        return Response.json({
+          id: pathname.split('/').at(-1),
+          latest_charge: {
+            object: 'charge',
+            status: 'succeeded',
+            customer: repair.customerId,
+            amount: 4900,
+            currency: 'usd',
+            refunded: false,
+            amount_refunded: 0,
+            disputed: false,
+            ...(stripe.charges?.[id] ?? {}),
+          },
+        });
+      }
       const id = pathname.replace('/v1/invoices/', '');
       return Response.json({ ...paidInvoice(id), ...(stripe.invoices?.[id] ?? {}) });
     },
@@ -178,6 +211,8 @@ test('only the operator can run a pinned case, and a refused request writes noth
     assert.equal((await send(null, { method: 'GET' })).status, 404);
     assert.equal((await send({ caseId: 'someone-else' })).status, 400);
     assert.equal((await send({ caseId: '__proto__' })).status, 400);
+    assert.equal((await send({ caseId, dryRun: 'true' })).status, 400);
+    assert.equal((await send({ caseId, dryRun: 1 })).status, 400);
     assert.deepEqual(stripeCalls, []);
     assert.deepEqual(await authority('readBalancePools', repair.userId), {
       subscription: 204,
@@ -222,6 +257,16 @@ test('a provider or ownership mismatch refuses the whole case before any grant',
       error: /unrefunded/,
     },
     { stripe: { invoices: { [repair.invoices[0]]: { livemode: false } } }, error: /livemode/ },
+    {
+      stripe: { charges: { [repair.invoices[1]]: { refunded: true, amount_refunded: 4900 } } },
+      error: /chargeUnrefunded/,
+    },
+    {
+      stripe: { charges: { [repair.invoices[1]]: { amount_refunded: 1000 } } },
+      error: /chargeUnrefunded/,
+    },
+    { stripe: { charges: { [repair.invoices[2]]: { disputed: true } } }, error: /undisputed/ },
+    { stripe: { charges: { [repair.invoices[0]]: { customer: 'cus_other' } } }, error: /charge/ },
   ];
   for (const { stripe, error } of mismatches) {
     const { mf, authority, db, send } = await start({ stripe });

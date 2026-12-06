@@ -51,9 +51,31 @@ export function assertRepairInvoice(invoice, repair, invoiceId) {
   if (failed.length) throw new Error(`Invoice ${invoiceId} failed checks: ${failed.join(', ')}`);
 }
 
+// Throws unless the invoice's only paid charge is settled, unrefunded and undisputed.
+export function assertRepairCharge(payments, charge, repair, invoiceId) {
+  const paid = (payments?.data ?? []).filter(payment => payment.status === 'paid');
+  const checks = {
+    onePayment: paid.length === 1 && payments?.has_more === false,
+    charge:
+      charge?.object === 'charge' &&
+      charge.status === 'succeeded' &&
+      charge.customer === repair.customerId &&
+      charge.amount === repair.amountPaid &&
+      charge.currency === repair.currency,
+    chargeUnrefunded: charge?.refunded === false && charge?.amount_refunded === 0,
+    undisputed: charge?.disputed === false,
+  };
+  const failed = Object.keys(checks).filter(key => !checks[key]);
+  if (failed.length) throw new Error(`Invoice ${invoiceId} failed checks: ${failed.join(', ')}`);
+}
+
 async function stripeGet(env, path) {
   const response = await fetch('https://api.stripe.com/v1/' + path, {
-    headers: { authorization: 'Bearer ' + env.STRIPE_SECRET_KEY },
+    // Pinned: the checks read basil+ fields (Invoice.parent, line pricing).
+    headers: {
+      authorization: 'Bearer ' + env.STRIPE_SECRET_KEY,
+      'stripe-version': '2026-04-22.dahlia',
+    },
   });
   if (!response.ok)
     throw new Error(`Stripe ${path.split('/')[0]} lookup failed (${response.status})`);
@@ -69,6 +91,14 @@ export async function runSupportRepair(env, caseId, { dryRun = false } = {}) {
   if (account.id !== repair.stripeAccount) throw new Error('Unexpected Stripe account');
   for (const invoiceId of repair.invoices) {
     assertRepairInvoice(await stripeGet(env, 'invoices/' + invoiceId), repair, invoiceId);
+    const payments = await stripeGet(env, 'invoice_payments?invoice=' + invoiceId);
+    const intent = payments?.data?.find(payment => payment.status === 'paid')?.payment
+      ?.payment_intent;
+    const intentId = typeof intent === 'string' ? intent : intent?.id;
+    const charge = /^pi_[A-Za-z0-9]+$/.test(intentId ?? '')
+      ? (await stripeGet(env, `payment_intents/${intentId}?expand[]=latest_charge`)).latest_charge
+      : null;
+    assertRepairCharge(payments, charge, repair, invoiceId);
   }
   const owner = await env.APP_DB.prepare(
     `SELECT p.id FROM profiles p JOIN subscriptions s ON s.user_id = p.id
@@ -118,7 +148,11 @@ export async function handleSupportRepair(request, env) {
   if (!(await isOperator(request, env.CUTOVER_OPERATOR_TOKEN)))
     return new Response(null, { status: 401 });
   const body = await request.json().catch(() => null);
-  if (typeof body?.caseId !== 'string' || !Object.hasOwn(supportRepairs, body.caseId))
+  if (
+    typeof body?.caseId !== 'string' ||
+    !Object.hasOwn(supportRepairs, body.caseId) ||
+    (body.dryRun !== undefined && typeof body.dryRun !== 'boolean')
+  )
     return new Response(null, { status: 400 });
   try {
     return Response.json(
