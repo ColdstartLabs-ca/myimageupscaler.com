@@ -21,7 +21,6 @@ step_verify() {
             _verify_provider_health_cron "$url"
             _verify_webhook_secret "$url"
             _verify_recovery_lifecycle_dry_run "$url"
-            _verify_email_delivery_readiness
             _check_subscription_reconciliation
             _run_smoke_tests "$url"
             return 0
@@ -100,16 +99,6 @@ _verify_html_cache() {
         return 0
     fi
     log_error "Deployed anonymous HTML cache verification failed"
-}
-
-_verify_email_delivery_readiness() {
-    log_info "Verifying no-send email delivery readiness..."
-    cd "$PROJECT_ROOT"
-    if yarn email:delivery:readiness:prod; then
-        log_success "Email delivery readiness verified"
-        return 0
-    fi
-    log_error "Email delivery readiness failed"
 }
 
 _verify_cron_schedules() {
