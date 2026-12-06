@@ -6,6 +6,7 @@ export { CutoverControl } from './server/cloudflare/cutover-control.mjs';
 import { handleCutoverOperator } from './server/cloudflare/cutover-operator.mjs';
 import { handleCutoverImport } from './server/cloudflare/cutover-import.mjs';
 import { gateApplicationWrite } from './server/cloudflare/cutover-request-gate.mjs';
+import { handleSupportRepair } from './server/cloudflare/support-repair.mjs';
 
 export default {
   async fetch(request, env, ctx) {
@@ -14,8 +15,11 @@ export default {
       return handleCutoverOperator(request, env);
     if (new URL(request.url).pathname === '/__operator/import')
       return handleCutoverImport(request, env);
+    // Inside the gate: a support repair is an application write and must respect the fence.
     const response = await gateApplicationWrite(request, env, ctx, (...args) =>
-      handler.fetch(...args)
+      new URL(request.url).pathname === '/api/operator/support-repair'
+        ? handleSupportRepair(request, env)
+        : handler.fetch(...args)
     );
     const length = response.headers.get('content-length');
     if (
