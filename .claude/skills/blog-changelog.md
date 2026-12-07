@@ -1,5 +1,14 @@
 # Blog Changelog
 
+## 2026-12-07
+
+### Internal link: resolution guide supports the existing 300-DPI print owner — live verified
+
+**Affected:** image-resolution-guide-everything-you-need-to-know → upscale-image-for-print-300-dpi-guide
+**Why:** Source is manual/manifest KEEP, outside the 41 protected winners and unchanged since Oct 12, with no existing contextual print-owner link. Fresh final GSC Nov 7–Dec 4: source 3 clicks/412 impressions, target 12/1,088 at position 9.88; GA4 Nov 9–Dec 6 organic pagePath sessions 13→25 / 32→28 (key events are not signups). Both indexed/allowed/successful/matching canonicals and public 200/self-canonical/index-follow. Dec 3 revamp lag, publishing freeze and existing experiment locks respected; no destination edit.
+**Changes/proof:** Added only one contextual sentence under the existing print-size table linking `300 DPI print preparation guide` directly to the owner. Fresh `backups/backup_2026-12-07_10-35-08.{schema,data}.sql.gz` passed export/extraction/list/gzip checks before PATCH/authenticated GET `2026-12-07T17:37:15.733Z`; content SHA256 `8bde34a196dd57008bf26cc4a190e154e5789b073213fb56185dcf4e64212182`. Removing the added sentence reproduces exact prior body `9d6cf8e62605ba5493dab549f5622a039ae158197c7b97879dd7aed95c096fe5`; only content/updated_at differ. Ordinary public GET `2026-12-07T17:37:35.300Z`: one followed link in rendered article/prose, 200/one self-canonical/index-follow. All metadata, existing prose/CTAs/media preserved. Guarded/idempotent helper plus tests commit `918e9d39`; canonical SEO backlog holds final test results. No traffic-lift/global-cache claim.
+**Indexing/next:** Reopened the existing source row in place, not a duplicate; its Nov 30 crawl predates this write. GSC browser redirects to unauthenticated about page, **not a manual request**. No extra destination request, push, deploy or purge. Crawl/UI follow-up **Dec 10**; observe **Dec 8–21**, earliest conservative final-data review **Dec 25**. Owner trends are observational alongside the Dec 3 turnaround, not isolated link causation; TikTok Dec 11 and format/turnaround Dec 18 gates unchanged.
+
 ## 2026-11-30
 
 ### Repair: format guide links directly to the canonical print workflow — live verified

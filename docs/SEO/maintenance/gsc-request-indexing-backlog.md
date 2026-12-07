@@ -12,6 +12,8 @@ Note: On 2026-06-12, `https://myimageupscaler.com/sitemap.xml` and `https://myim
 
 ## Pending
 
+**Blog-growth update 2026-12-07 17:37Z:** The resolution guide's existing completed row is reopened below after its new contextual print-owner link was verified in ordinary public HTML. The earlier queue summary immediately below predates this additional pending source; no destination request is duplicated. Crawl/UI follow-up **2026-12-10**. GSC browser is unauthenticated; no new manual Request indexing claimed.
+
 **Quota hit 2026-12-03:** GSC returned "Quota Exceeded" on the 12th request of the day. 10 requests accepted (rows below flipped to `[x]`). Still open, retry after the daily quota resets: `how-to-enlarge-photos-for-printing` (quota error), `best-batch-photo-editing-software` (request sent, confirmation dialog not seen: resubmit once to be sure), `jpg-vs-png-quality`, `image-out-of-focus`, `topaz-denoise-ai`. `best-high-resolution-image-format` stays with its own Three Kings lane.
 
 ### Marketing turnaround Wave B revamps — live verified 2026-12-03
@@ -199,7 +201,7 @@ Keep all 33 requests unchecked until URL Inspection confirms the post-change cra
 - [x] `https://myimageupscaler.com/blog/how-ai-image-upscaling-works-guide`
 - [x] `https://myimageupscaler.com/blog/how-to-upscale-anime-images-with-ai`
 - [x] `https://myimageupscaler.com/blog/how-to-upscale-images-for-instagram`
-- [x] `https://myimageupscaler.com/blog/image-resolution-guide-everything-you-need-to-know`
+- [ ] `https://myimageupscaler.com/blog/image-resolution-guide-everything-you-need-to-know` — **Reopened 2026-12-07; not a manual request.** One contextual body link under the existing print-size table now points directly to `/blog/upscale-image-for-print-300-dpi-guide`; title/meta/H1/CTAs/images and destination unchanged. PATCH/authenticated GET at `2026-12-07T17:37:15.733Z`, body SHA256 `8bde34a196dd57008bf26cc4a190e154e5789b073213fb56185dcf4e64212182`; first ordinary public GET `2026-12-07T17:37:35.300Z` exposes exactly one followed contextual link inside rendered article/prose, 200/one self-canonical/index-follow. Pre-write URL Inspection: Submitted and indexed, indexing allowed, successful crawl `2026-11-30T14:34:10Z`, matching Google/user canonicals; that crawl cannot resolve this write. GSC browser redirects to the unauthenticated about page; no Request indexing claimed. Existing completed row reopened in place, prior completion preserved in history; no duplicate destination request. Crawl/UI follow-up **2026-12-10**; observe Dec 8–21, earliest conservative final-data review **2026-12-25**. Treat target traffic observationally alongside the Dec 3 turnaround, not as isolated link causation.
 - [x] `https://myimageupscaler.com/blog/mejorar-calidad-imagen-ia-gratis`
 - [x] `https://myimageupscaler.com/blog/pixelcut-ai-photo-editor`
 - [ ] `https://myimageupscaler.com/blog/topaz-denoise-ai` — **Reopened 2026-12-03 (marketing turnaround Wave A revamp):** body rewritten (1.1–1.4k words, new title/meta/category/hero) via prod API; ordinary public GET verified 200/self-canonical/index-follow with the new H1. Request indexing once; not a manual request yet. Prior history: requested earlier.
