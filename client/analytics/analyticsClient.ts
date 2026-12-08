@@ -219,6 +219,20 @@ function storeFirstTouchUtm(value: IFirstTouchUtm): void {
   }
 }
 
+/** Resolve first-touch attribution from URL (preferred), then localStorage, then middleware cookie. */
+function captureFirstTouchUtm(): IFirstTouchUtm | null {
+  const stored = getStoredFirstTouchUtm();
+  if (stored) return stored;
+
+  const filteredUtm = getCurrentUtmProperties();
+  const firstTouchUtm: IFirstTouchUtm | null =
+    Object.keys(filteredUtm).length > 0
+      ? { ...filteredUtm, landingPage: window.location.pathname, timestamp: Date.now() }
+      : getFirstTouchUtmFromCookie();
+  if (firstTouchUtm) storeFirstTouchUtm(firstTouchUtm);
+  return firstTouchUtm;
+}
+
 function getReferralSource(): IReferralSource | null {
   return getBrowserReferralSource(getFirstTouchUtmFromCookie()?.utmSource);
 }
@@ -491,6 +505,11 @@ export const analytics = {
     }
 
     isInitialized = true;
+
+    // The landing trackPageView() usually runs before init finishes (child effect first),
+    // so capture first-touch here too: Stripe checkout metadata reads localStorage.
+    const firstTouchUtm = captureFirstTouchUtm();
+    if (firstTouchUtm) amplitudeProvider.setFirstTouchUtm(firstTouchUtm);
   },
 
   /**
@@ -629,28 +648,7 @@ export const analytics = {
     // Update last visit timestamp
     setLastVisit();
 
-    const filteredUtm = getCurrentUtmProperties();
-
-    // Resolve first-touch attribution from URL (preferred), then localStorage, then middleware cookie
-    const hasUtmInUrl = Object.keys(filteredUtm).length > 0;
-    let firstTouchUtm: IFirstTouchUtm | null = getStoredFirstTouchUtm();
-
-    if (hasUtmInUrl) {
-      if (!firstTouchUtm) {
-        firstTouchUtm = {
-          ...filteredUtm,
-          landingPage: window.location.pathname,
-          timestamp: Date.now(),
-        };
-        storeFirstTouchUtm(firstTouchUtm);
-      }
-    } else if (!firstTouchUtm) {
-      const cookieUtm = getFirstTouchUtmFromCookie();
-      if (cookieUtm) {
-        firstTouchUtm = cookieUtm;
-        storeFirstTouchUtm(cookieUtm);
-      }
-    }
+    const firstTouchUtm = captureFirstTouchUtm();
 
     // Track page view via multiplexer (handles both Amplitude and GA4)
     multiplexer.trackPageView(path, buildPageViewProperties(path, properties, referralSource));
