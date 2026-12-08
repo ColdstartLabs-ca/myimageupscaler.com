@@ -340,6 +340,7 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 ## Blocked on
 
 - **Budget beyond `$20`:** João deposited `$20` on 2026-12-08 (auto-recharge off, so `$20` is a hard stop, about 3 days at `$7/day`, ~65 clicks at `$0.30`). That reaches only the Day 3 search-terms check. The Day 7 gate needs `$100` spent — unblocked by João: more funds.
+- **User profile address:** filled 2026-12-08 (it was empty, country US/Alabama, which caused the "missing information" block). Delivery status refresh still pending.
 - **Billing entity:** the billing summary shows "Quem paga: Viva Melhor" (João's other manager account), not ColdstartLabs Inc. — João to decide if receipts must move.
 
 ### Launch state (2026-12-08, agent, verified in the UI)
