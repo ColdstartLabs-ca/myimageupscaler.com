@@ -259,15 +259,13 @@ function handleTrackingParams(req: NextRequest): NextResponse | null {
       !!firstTouchData.utmContent;
 
     if (hasAnyUtm) {
-      response.cookies.set(
-        FIRST_TOUCH_UTM_COOKIE,
-        encodeURIComponent(JSON.stringify(firstTouchData)),
-        {
-          path: '/',
-          sameSite: 'lax',
-          maxAge: 60 * 60 * 24 * 365, // 1 year
-        }
-      );
+      // cookies.set() URI-encodes the value itself; pre-encoding here double-encoded it and
+      // the client readers (one decodeURIComponent) silently dropped all UTM attribution.
+      response.cookies.set(FIRST_TOUCH_UTM_COOKIE, JSON.stringify(firstTouchData), {
+        path: '/',
+        sameSite: 'lax',
+        maxAge: 60 * 60 * 24 * 365, // 1 year
+      });
     }
   }
 
