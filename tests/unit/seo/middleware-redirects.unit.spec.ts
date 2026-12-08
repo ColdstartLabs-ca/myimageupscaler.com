@@ -66,6 +66,22 @@ describe('Middleware pattern redirects', () => {
     );
   });
 
+  test('writes the first-touch UTM cookie so one decodeURIComponent yields JSON (client readers)', async () => {
+    const response = await runMiddleware(
+      '/scale/upscale-to-8k?utm_source=bing&utm_medium=cpc&utm_term=upscale%20image%20to%208k'
+    );
+
+    expect(response.status).toBe(301);
+    const raw = /miu_first_touch_utm=([^;]+)/.exec(response.headers.get('set-cookie') ?? '')?.[1];
+    expect(raw).toBeDefined();
+    expect(JSON.parse(decodeURIComponent(raw!))).toMatchObject({
+      utmSource: 'bing',
+      utmMedium: 'cpc',
+      utmTerm: 'upscale image to 8k',
+      landingPage: '/scale/upscale-to-8k',
+    });
+  });
+
   test('redirects locale-prefixed blog URLs to the canonical unprefixed URL', async () => {
     const { middleware } = await import('../../../middleware');
     const response = await middleware(
