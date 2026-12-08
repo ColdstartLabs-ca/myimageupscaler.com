@@ -1,6 +1,6 @@
 # PRD-BING-2026-12 — Bing Ads Exact-Match Paid Acquisition Shot ($200 Controlled Test)
 
-**Status:** IN PROGRESS — campaign `663715049` built and ENABLED (Dec 8), delivery `Blocked`: prepay balance `$0`; waits on João's deposit  
+**Status:** IN PROGRESS — campaign `663715049` ENABLED and funded `$20` prepay (Dec 8, auto-recharge off); Day 3 readback next  
 **Priority:** P2 — Controlled `$200` Tier-1 desktop paid-search validation shot to prove or kill profitable acquisition (`CAC <= $15.80` net LTV) within 14 days without touching Google SEO.  
 **Complexity:** 2 (LOW) — `Complexity: 2 → LOW; risk override: none (1 read-only readback CLI + 1 unit test; zero production app/runtime edits).`  
 **Owner:** Agent (preflight & readback CLI + unit tests); João (Microsoft Advertising account/campaign setup, `$200` spend cap, Day 3/7/14 GO/KILL actions).  
@@ -339,7 +339,8 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 
 ## Blocked on
 
-- **Prepay deposit:** account `F116LZ87` (MyImageUpscaler, USD, prepay, card on file) has a `$0` balance, so the enabled campaign shows `Blocked`. The deposit amount is João's call (agent does not move money without a named figure) — unblocked by João: Cobrança → Adicionar fundos.
+- **Budget beyond `$20`:** João deposited `$20` on 2026-12-08 (auto-recharge off, so `$20` is a hard stop, about 3 days at `$7/day`, ~65 clicks at `$0.30`). That reaches only the Day 3 search-terms check. The Day 7 gate needs `$100` spent — unblocked by João: more funds.
+- **Billing entity:** the billing summary shows "Quem paga: Viva Melhor" (João's other manager account), not ColdstartLabs Inc. — João to decide if receipts must move.
 
 ### Launch state (2026-12-08, agent, verified in the UI)
 
@@ -349,6 +350,7 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 - 37 negatives added as **campaign** phrase negatives (not a shared list).
 - 4 sitelinks + 4 callouts (Step D campaign extensions) added at campaign level, all `Qualificado`.
 - `ag_alternatives_anime` RSA was disapproved ("Conteúdo confidencial") in at least one market. Reworded without "anime"/"manga" (H2 `Crisp Art & Photo Upscaling`; D1/D2 say "art"), now `Qualificado`. Keyword `upscale manga` is in editorial review; the other 34 are `Qualificado`.
+- Step F QA 2026-12-08: `--preflight` 12/12; fresh headless Chromium on the `vs-topaz` ad URL stored the full bing/cpc first-touch record in localStorage.
 - Not done: billing alerts (the prepay balance is itself the hard cap).
 - **Day 3 Search Terms audit (~`$45` spent):** Export Search Terms, add off-intent negatives, keep Max CPC `<= $0.45` — unblocked by João.
 - **Day 7 (`$100`) & Day 14 (`$200`) GO/KILL decision:** Supply Microsoft Ads spend/clicks to `bing-ads-readback.cjs`, execute PAUSE/KILL or approve a separate Phase 2 UET scaling PRD — unblocked by João.
