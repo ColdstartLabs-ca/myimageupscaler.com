@@ -352,7 +352,7 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 - 4 sitelinks + 4 callouts (Step D campaign extensions) added at campaign level, all `Qualificado`.
 - `ag_alternatives_anime` RSA was disapproved ("Conteúdo confidencial") in at least one market. Reworded without "anime"/"manga" (H2 `Crisp Art & Photo Upscaling`; D1/D2 say "art"), now `Qualificado`. Keyword `upscale manga` is in editorial review; the other 34 are `Qualificado`.
 - Step F QA 2026-12-08: `--preflight` 12/12; fresh headless Chromium on the `vs-topaz` ad URL stored the full bing/cpc first-touch record in localStorage.
-- Not done: billing alerts (the prepay balance is itself the hard cap).
+- Step A billing alerts at `$50/$100/$150/$200`: N/A at the current `$20` prepay, because no threshold can fire. The `$20` balance with auto-recharge off is the hard cap. Set the alerts if funds go above `$50`.
 - **Day 3 Search Terms audit (~`$45` spent):** Export Search Terms, add off-intent negatives, keep Max CPC `<= $0.45` — unblocked by João.
 - **Day 7 (`$100`) & Day 14 (`$200`) GO/KILL decision:** Supply Microsoft Ads spend/clicks to `bing-ads-readback.cjs`, execute PAUSE/KILL or approve a separate Phase 2 UET scaling PRD — unblocked by João.
 
