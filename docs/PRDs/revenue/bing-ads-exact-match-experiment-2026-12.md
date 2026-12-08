@@ -1,6 +1,6 @@
 # PRD-BING-2026-12 — Bing Ads Exact-Match Paid Acquisition Shot ($200 Controlled Test)
 
-**Status:** IN PROGRESS — agent phases done and attribution fixes LIVE (Dec 8); blocked on João finishing the Microsoft Ads account (address, GST/BN, card), then launch  
+**Status:** IN PROGRESS — campaign `663715049` built and ENABLED (Dec 8), delivery `Blocked`: prepay balance `$0`; waits on João's deposit  
 **Priority:** P2 — Controlled `$200` Tier-1 desktop paid-search validation shot to prove or kill profitable acquisition (`CAC <= $15.80` net LTV) within 14 days without touching Google SEO.  
 **Complexity:** 2 (LOW) — `Complexity: 2 → LOW; risk override: none (1 read-only readback CLI + 1 unit test; zero production app/runtime edits).`  
 **Owner:** Agent (preflight & readback CLI + unit tests); João (Microsoft Advertising account/campaign setup, `$200` spend cap, Day 3/7/14 GO/KILL actions).  
@@ -339,8 +339,15 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 
 ## Blocked on
 
-- **Microsoft Ads account `MyImageUpscaler` (half-created 2026-12-08 under login joaopaulofurtado@live.com):** settings and legal name `ColdstartLabs Inc.` / Canada are filled; the business address, GST/HST or Business Number and card are João's to enter — unblocked by João.
-- **Microsoft Advertising setup & `$200` campaign launch:** Configure `MIU_Search_Exact_Tier1_Desktop_202612` per `## Solution` Part B Steps A–F (`$200` billing cap, 4 exact-match ad groups, negatives, tracking template, Desktop-only, Partners/MSAN off, Incognito QA pass) — unblocked by João.
+- **Prepay deposit:** account `F116LZ87` (MyImageUpscaler, USD, prepay, card on file) has a `$0` balance, so the enabled campaign shows `Blocked`. The deposit amount is João's call (agent does not move money without a named figure) — unblocked by João: Cobrança → Adicionar fundos.
+
+### Launch state (2026-12-08, agent, verified in the UI)
+
+- Campaign `MIU_Search_Exact_Tier1_Desktop_202612` (ID `663715049`): **Enabled**, `$7.00/day`, US/CA/UK/AU people-in-location, English, AI Max off, all 5 auto-apply recommendations off.
+- Devices: Desktop `0%`, Tablet `-100%`, Mobile `-100%`. Tracking template = Step C.5 verbatim.
+- 4 ad groups at `$0.30`: `Ad Group 1` (= `ag_scale_8k_16x`, wizard name kept; tracking uses `{AdGroupId}`), `ag_head_4k_photo`, `ag_print_tiff_pro`, `ag_alternatives_anime`. 35 exact keywords; the 18 keyword-level final URLs from Step D verified in the grid. 4 RSAs with the Step D copy (AI-injected extra assets deleted).
+- 37 negatives added as **campaign** phrase negatives (not a shared list).
+- Not done: sitelinks/callouts, billing alerts.
 - **Day 3 Search Terms audit (~`$45` spent):** Export Search Terms, add off-intent negatives, keep Max CPC `<= $0.45` — unblocked by João.
 - **Day 7 (`$100`) & Day 14 (`$200`) GO/KILL decision:** Supply Microsoft Ads spend/clicks to `bing-ads-readback.cjs`, execute PAUSE/KILL or approve a separate Phase 2 UET scaling PRD — unblocked by João.
 
@@ -362,6 +369,9 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 - **2026-12-08 (João / Architecture):** Keep Phase 1 zero-deploy and judge performance via Amplitude (`first_touch_utm_source="bing"`, `first_touch_utm_medium="cpc"`) + Stripe (`metadata.first_touch_source="bing"`) instead of GA4 `sessionSourceMedium` or UET, because `middleware.ts:219-282` 301-strips `utm_*`/`msclkid` before `GoogleAnalytics.tsx` loads. Defer UET (`bat.bing.com`) and client-side UTM/`msclkid` preservation to a separate Phase 2 PRD only if Phase 1 hits `GO`.
 - **2026-12-08 (Data / Stripe + GA4):** Exclude Rest-of-World (`$8.04` 90d LTV) and Mobile/Tablet (`20.7%` of checkout revenue + `194/194` Mobile INP failures) so the `$200` cap tests only Tier-1 Desktop (`79.3%` of checkout revenue, `$16.70` gross / `$15.80` net 90d LTV).
 - **2026-12-08 (Data / GA4 + GSC):** Exclude Photo Restoration despite `82` Bing organic sessions on `/blog/best-free-photo-restoration-services-online` because `100%` of its GSC queries contain `"free"` (`free photo repair/restoration`) and it generated `0` checkouts and `0` purchases in Nov 22–Dec 7 GA4. Also replace `/use-cases/print-preparation` (`0` GSC clicks, `0` Bing sessions, `0` conversions) with `/blog/upscale-image-for-print-300-dpi-guide` (`2` purchases, `3` checkouts, `18` Bing sessions).
+
+- **2026-12-08 (João / budget):** Hard cap **10 CAD/day** → budget `$7.00/day` USD (≈ 9.6 CAD), not `$15`→`$20`. A 14-day run spends ≈ `$98`, so the Day 14 gate is judged at ≈ `$100`, not `$200`. Unverified: whether Microsoft can over-deliver a single day above the daily budget.
+- **2026-12-08 (Agent / setup deviations):** (1) The UI file import (Bulk-API CSV and Google-Editor CSV) logged "Nenhuma alteração" twice with 0 entities, so the campaign was built in the New Campaign wizard. (2) The wizard offers no Manual CPC; bidding = Enhanced CPC at `$0.30`. With no conversion goal (no UET, per Non-Goals), ECPC has no signal to adjust on. (3) Negatives live on the campaign, not in a shared list `MIU_Negatives_Global`; Day 3 additions go to the campaign's negative keywords tab.
 
 ---
 
