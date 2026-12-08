@@ -347,7 +347,9 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 - Devices: Desktop `0%`, Tablet `-100%`, Mobile `-100%`. Tracking template = Step C.5 verbatim.
 - 4 ad groups at `$0.30`: `Ad Group 1` (= `ag_scale_8k_16x`, wizard name kept; tracking uses `{AdGroupId}`), `ag_head_4k_photo`, `ag_print_tiff_pro`, `ag_alternatives_anime`. 35 exact keywords; the 18 keyword-level final URLs from Step D verified in the grid. 4 RSAs with the Step D copy (AI-injected extra assets deleted).
 - 37 negatives added as **campaign** phrase negatives (not a shared list).
-- Not done: sitelinks/callouts, billing alerts.
+- 4 sitelinks + 4 callouts (Step D campaign extensions) added at campaign level, all `Qualificado`.
+- `ag_alternatives_anime` RSA was disapproved ("Conteúdo confidencial") in at least one market. Reworded without "anime"/"manga" (H2 `Crisp Art & Photo Upscaling`; D1/D2 say "art"), now `Qualificado`. Keyword `upscale manga` is in editorial review; the other 34 are `Qualificado`.
+- Not done: billing alerts (the prepay balance is itself the hard cap).
 - **Day 3 Search Terms audit (~`$45` spent):** Export Search Terms, add off-intent negatives, keep Max CPC `<= $0.45` — unblocked by João.
 - **Day 7 (`$100`) & Day 14 (`$200`) GO/KILL decision:** Supply Microsoft Ads spend/clicks to `bing-ads-readback.cjs`, execute PAUSE/KILL or approve a separate Phase 2 UET scaling PRD — unblocked by João.
 
