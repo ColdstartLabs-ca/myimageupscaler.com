@@ -1,6 +1,6 @@
 # PRD-BING-2026-12 — Bing Ads Exact-Match Paid Acquisition Shot ($200 Controlled Test)
 
-**Status:** IN PROGRESS — agent phases done; blocked on deploying the attribution fix, then João's Microsoft Ads launch  
+**Status:** IN PROGRESS — agent phases done and attribution fixes LIVE (Dec 8); blocked on João finishing the Microsoft Ads account (address, GST/BN, card), then launch  
 **Priority:** P2 — Controlled `$200` Tier-1 desktop paid-search validation shot to prove or kill profitable acquisition (`CAC <= $15.80` net LTV) within 14 days without touching Google SEO.  
 **Complexity:** 2 (LOW) — `Complexity: 2 → LOW; risk override: none (1 read-only readback CLI + 1 unit test; zero production app/runtime edits).`  
 **Owner:** Agent (preflight & readback CLI + unit tests); João (Microsoft Advertising account/campaign setup, `$200` spend cap, Day 3/7/14 GO/KILL actions).  
@@ -331,15 +331,15 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 ## Acceptance Criteria
 
 - [x] AC-1 [local]: `evaluateBingAdsGate` computes CPC, CAC, and 14d ROAS, returning `HARD_KILL`, `CONTINUE`, `GO`, `CONDITIONAL`, or `KILL` across all Day 7/14 thresholds — proof: `npx vitest run tests/unit/analytics/bing-ads-readback.unit.spec.ts` — Evidence: 2026-12-08, 19/19 pass.
-- [ ] AC-2 [local]: Live `--preflight` confirms all `11` active ad-group landing URLs (+ `/pricing` sitelink = `12`) return HTTP 301 with a `miu_first_touch_utm` cookie that the client can parse (`bing`/`cpc`) followed by HTTP 200 on the clean canonical path — proof: `node scripts/analytics/bing-ads-readback.cjs --preflight` — Evidence: 2026-12-08 pre-fix live run = `0/12` (301 + 200 OK on all 12, cookie double-encoded on all 12). Re-run after the middleware fix deploys.
+- [x] AC-2 [local]: Live `--preflight` confirms all `11` active ad-group landing URLs (+ `/pricing` sitelink = `12`) return HTTP 301 with a `miu_first_touch_utm` cookie that the client can parse (`bing`/`cpc`) followed by HTTP 200 on the clean canonical path — proof: `node scripts/analytics/bing-ads-readback.cjs --preflight` — Evidence: 2026-12-08 pre-fix `0/12` (cookie double-encoded); post-deploy `12/12`.
 - [x] AC-3 [local]: Readback CLI queries live Amplitude with Stripe `metadata.first_touch_source` reconciliation without leaking secrets, printing the Bing Ads scorecard — proof: `node scripts/analytics/bing-ads-readback.cjs --start=2026-12-08 --spend=0 --clicks=0` — Evidence: 2026-12-08 exit 0, verdict `EARLY/CONTINUE`, 5 Stripe sessions scanned, no secret printed. 90d sanity run (`--source=reddit --medium=social`): `0/312` Stripe sessions carry `first_touch_source`; Amplitude reports `gp:first_touch_utm_source` as `user_property_not_found`.
-- [ ] AC-4 [prod]: First-touch cookie fix deployed — proof: `--preflight` = `12/12` and an Incognito visit fills `localStorage.miu_first_touch_utm` — Evidence: fix + red-green test committed locally 2026-12-08; deploy pending João's go.
+- [x] AC-4 [prod]: First-touch attribution fixed in prod — proof: `--preflight` = `12/12`; a fresh headless Chromium visit fills `localStorage.miu_first_touch_utm` (survives a hard nav to `/pricing`) and sends Amplitude `$identify $setOnce first_touch_utm_source` — Evidence: 2026-12-08, deployed from `fix/first-touch-cookie-on-live` (`b8250cc6` cookie, `6783f83e` init capture) on the live base `6b6d79e3`; same fixes on master (`1cc72025`, `db87d137`).
 
 ---
 
 ## Blocked on
 
-- **Deploy the first-touch cookie fix (`middleware.ts`) before any spend:** without it Microsoft Ads clicks land with no attribution, so Day 7/14 gates read `0` signups and force a false `HARD_KILL` — unblocked by João approving the deploy.
+- **Microsoft Ads account `MyImageUpscaler` (half-created 2026-12-08 under login joaopaulofurtado@live.com):** settings and legal name `ColdstartLabs Inc.` / Canada are filled; the business address, GST/HST or Business Number and card are João's to enter — unblocked by João.
 - **Microsoft Advertising setup & `$200` campaign launch:** Configure `MIU_Search_Exact_Tier1_Desktop_202612` per `## Solution` Part B Steps A–F (`$200` billing cap, 4 exact-match ad groups, negatives, tracking template, Desktop-only, Partners/MSAN off, Incognito QA pass) — unblocked by João.
 - **Day 3 Search Terms audit (~`$45` spent):** Export Search Terms, add off-intent negatives, keep Max CPC `<= $0.45` — unblocked by João.
 - **Day 7 (`$100`) & Day 14 (`$200`) GO/KILL decision:** Supply Microsoft Ads spend/clicks to `bing-ads-readback.cjs`, execute PAUSE/KILL or approve a separate Phase 2 UET scaling PRD — unblocked by João.
@@ -357,6 +357,7 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 ## Decisions
 
 - **2026-12-08 (Agent / measurement, overrides the zero-production-edit non-goal):** Live preflight and an isolated browser session showed `miu_first_touch_utm` is double-encoded (`middleware.ts` pre-encoded, then `cookies.set()` encoded again). Both client readers (`analyticsClient.ts`, `account-setup.ts`) decode once, so `JSON.parse` throws and every `utm_*` landing has lost attribution since `cc96975b`. The `$200` test cannot judge profit without it. Fix = drop the pre-encode at the single writer (no HTML/SEO surface touched). Locked by `tests/unit/seo/middleware-redirects.unit.spec.ts`.
+- **2026-12-08 (Agent / second attribution bug):** After the cookie fix, localStorage stayed empty. `PageViewTracker`'s effect runs before `AnalyticsProvider`'s init effect, so the landing `trackPageView()` of every full page load saw `isEnabled() === false`; first-touch reached neither localStorage (Stripe checkout metadata) nor Amplitude user props. Fix: `init()` runs the same capture. Page views are not replayed, because `GoogleAnalytics.tsx` already sends the GA4 landing page_view (no double count). Note: master is ~198 commits behind live since the Dec 4 Cloudflare cutover, so the fixes shipped from a worktree on `baseline/live-7c2ad7ad`.
 - **2026-12-08 (Agent / gate gaps):** "Checkout conversion" in `CONDITIONAL` = signup → paid (`purchases / signups`). Day 7 with no `CONTINUE` proof = `KILL`. Day 14 between the `KILL` and `GO` bars = `CONDITIONAL`. `CONDITIONAL` is checked before `KILL`, because the PRD's `CONDITIONAL` rule (`>= 1` purchase) would otherwise never fire under `KILL` (`< 2` purchases). Prod secrets stay in memory (never written to a temp file).
 - **2026-12-08 (João / Architecture):** Keep Phase 1 zero-deploy and judge performance via Amplitude (`first_touch_utm_source="bing"`, `first_touch_utm_medium="cpc"`) + Stripe (`metadata.first_touch_source="bing"`) instead of GA4 `sessionSourceMedium` or UET, because `middleware.ts:219-282` 301-strips `utm_*`/`msclkid` before `GoogleAnalytics.tsx` loads. Defer UET (`bat.bing.com`) and client-side UTM/`msclkid` preservation to a separate Phase 2 PRD only if Phase 1 hits `GO`.
 - **2026-12-08 (Data / Stripe + GA4):** Exclude Rest-of-World (`$8.04` 90d LTV) and Mobile/Tablet (`20.7%` of checkout revenue + `194/194` Mobile INP failures) so the `$200` cap tests only Tier-1 Desktop (`79.3%` of checkout revenue, `$16.70` gross / `$15.80` net 90d LTV).
@@ -381,11 +382,11 @@ node scripts/analytics/bing-ads-readback.cjs --start=<YYYY-MM-DD> --spend=<USD> 
 
 #### Phase 2: Execute Live Production Preflight & Baseline Readback
 
-**Status:** IN PROGRESS — readback OK; preflight `0/12` until the cookie fix deploys  
+**Status:** DONE — preflight `12/12`, readback OK  
 **Files:** None (live read-only verification against production HTTP, Amplitude, and Stripe)  
 **Implementation:**
 
 1. Run `--preflight` against all `11` active production landing URLs to verify live `301` + `miu_first_touch_utm` + `200` behavior before João launches Microsoft Ads.
 2. Run baseline readback (`--start=2026-12-08 --spend=0 --clicks=0`) to confirm read-only Amplitude + Stripe connectivity without printing credentials.
 
-- [ ] Live preflight confirms 301/cookie/200 across all `11` active landing URLs — proof: `node scripts/analytics/bing-ads-readback.cjs --preflight && node scripts/analytics/bing-ads-readback.cjs --start=2026-12-08 --spend=0 --clicks=0` — covers AC-2, AC-3.
+- [x] Live preflight confirms 301/cookie/200 across all `11` active landing URLs — proof: `node scripts/analytics/bing-ads-readback.cjs --preflight && node scripts/analytics/bing-ads-readback.cjs --start=2026-12-08 --spend=0 --clicks=0` — covers AC-2, AC-3.
