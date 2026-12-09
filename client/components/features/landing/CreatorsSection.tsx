@@ -1,11 +1,6 @@
-'use client';
-
 import { SectionSignupCTA } from '@client/components/landing/SectionSignupCTA';
-import { FadeIn, StaggerContainer, StaggerItem } from '@client/components/ui/MotionWrappers';
 import { CREATOR_CARDS, type ICreatorCard } from '@client/components/features/landing/creatorsData';
-import { motion } from 'framer-motion';
 import Image from 'next/image';
-import React from 'react';
 
 function CreatorCard({
   title,
@@ -16,7 +11,7 @@ function CreatorCard({
   iconClass,
 }: ICreatorCard): JSX.Element {
   return (
-    <motion.article className="group glass-card-2025 animated-border-violet h-full overflow-hidden !p-0 hover:border-accent/40">
+    <article className="group glass-card-2025 animated-border-violet h-full overflow-hidden !p-0 hover:border-accent/40">
       <div className="relative aspect-[21/9] overflow-hidden bg-main">
         <Image
           src={image}
@@ -42,7 +37,7 @@ function CreatorCard({
           </p>
         </div>
       </div>
-    </motion.article>
+    </article>
   );
 }
 
@@ -50,24 +45,19 @@ export function CreatorsSection(): JSX.Element {
   return (
     <section className="relative pb-16 pt-4 sm:pb-20 sm:pt-6">
       <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <FadeIn className="mb-10 text-center sm:mb-12">
+        <div className="mb-10 text-center sm:mb-12">
           <h2 className="text-3xl font-black tracking-tight text-white sm:text-4xl">
             Perfect for every <span className="gradient-text-primary">creator</span>
           </h2>
-        </FadeIn>
+        </div>
 
-        <StaggerContainer staggerDelay={0.1} className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {CREATOR_CARDS.map(card => (
-            <StaggerItem key={card.title}>
-              <CreatorCard {...card} />
-            </StaggerItem>
+            <CreatorCard key={card.title} {...card} />
           ))}
-        </StaggerContainer>
+        </div>
         <SectionSignupCTA location="homepage_creators" className="mt-12" />
       </div>
     </section>
   );
 }
-
-// eslint-disable-next-line import/no-default-export
-export default CreatorsSection;

@@ -9,6 +9,48 @@ const NAVBAR_FULL_LOGO_2X = getCdnImageUrl('/logo/horizontal-logo-full.png', 400
 const NAVBAR_COMPACT_LOGO_2X = getCdnImageUrl('/logo/horizontal-logo-compact.png', 200);
 
 test.describe('Homepage loading contracts', () => {
+  test('keeps the mobile language selector in place when signup appears', async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 823 });
+    let allowScripts = () => {};
+    const scriptsAllowed = new Promise<void>(resolve => {
+      allowScripts = resolve;
+    });
+    await page.route('**/_next/static/chunks/**', async route => {
+      await scriptsAllowed;
+      await route.continue();
+    });
+
+    try {
+      await page.goto('/', { waitUntil: 'commit' });
+      const locale = page.locator('header').getByRole('button', { name: 'Switch language' });
+      await expect(locale).toBeVisible();
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      const before = await locale.evaluate(button => button.getBoundingClientRect().x);
+
+      allowScripts();
+      await expect(page.getByRole('button', { name: 'Get Started', exact: true })).toBeVisible();
+      await expect
+        .poll(() => locale.evaluate(button => button.getBoundingClientRect().x))
+        .toBeCloseTo(before, 0);
+    } finally {
+      allowScripts();
+    }
+  });
+
+  test('keeps the hero glow static on phones and animated on desktop', async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 823 });
+    await page.goto('/');
+
+    const orb = page.locator('.landing-hero-shell .ambient-orb').first();
+    await expect(orb).toHaveCSS('animation-name', 'none');
+    await expect(orb).toHaveCSS('will-change', 'auto');
+
+    await page.setViewportSize({ width: 1280, height: 823 });
+    await expect(orb).toHaveCSS('animation-name', 'float-orb-1');
+  });
+
   test('loads both visible hero images eagerly without loading Stripe', async ({ page }) => {
     const htmlResponse = await page.request.get('/');
     expect(htmlResponse.ok()).toBe(true);

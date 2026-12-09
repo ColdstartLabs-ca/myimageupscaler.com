@@ -241,6 +241,14 @@
     contain: layout paint style;
   }
 
+  /* Keep the glow without compositing three animated blur layers on phones. */
+  @media (max-width: 767px) {
+    .landing-hero-shell .ambient-orb {
+      animation: none;
+      will-change: auto;
+    }
+  }
+
   .ambient-orb-violet {
     background: rgba(139, 92, 246, 0.25);
   }
