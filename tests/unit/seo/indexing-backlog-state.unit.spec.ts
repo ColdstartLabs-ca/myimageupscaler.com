@@ -29,6 +29,23 @@ describe('indexing backlog state', () => {
     expect(matches[0]).toContain('not a manual request');
     expect(matches[0]).toContain('2026-12-03');
     expect(matches[0]).toContain('2026-12-18');
+    expect(matches[0]).toContain('Inspection follow-up 2026-12-03');
+    expect(matches[0]).toContain('crawl still predates the Nov 30 write');
+    expect(matches[0]).toContain('no new manual request');
+  });
+
+  it('API-resolves the December 3 batch revamp only from a successful post-write crawl', () => {
+    const matches = rowFor('best-batch-photo-editing-software');
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatch(/^- \[x\]/);
+    expect(matches[0]).toContain('API-resolved 2026-12-07, not a manual request');
+    expect(matches[0]).toContain('2026-12-03T20:10:54.285732Z');
+    expect(matches[0]).toContain('2026-12-03T21:43:10Z');
+    expect(matches[0]).toContain('Submitted and indexed');
+    expect(matches[0]).toContain('indexing allowed');
+    expect(matches[0]).toContain('matching Google/user canonicals');
+    expect(matches[0]).toContain('page fetch successful');
+    expect(matches[0]).toContain('Measure from Dec 4');
   });
 
   it('records the accepted October 12 UI requests without duplicating earlier requests', () => {

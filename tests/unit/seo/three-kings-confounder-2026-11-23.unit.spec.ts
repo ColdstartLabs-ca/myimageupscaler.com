@@ -66,7 +66,18 @@ describe('2026-11-23 concurrent TikTok overwrite quarantine', () => {
       (e: { url: string }) => e.url === '/blog/topaz-labs-free-trial'
     );
     expect(topaz.lastEdit).toBe('2026-11-19');
-    expect(topaz.history.at(-1).outcome).toBeNull();
+    const experiment = topaz.history.find(
+      (h: { dbEditDate?: string }) => h.dbEditDate === '2026-11-16'
+    );
+    expect(experiment.date).toBe('2026-11-19');
+    expect(experiment.rung).toBe(3);
+    expect(experiment.backup.schema).toBe('backups/backup_2026-11-16_09-18-37.schema.sql.gz');
+    if (experiment.outcome) {
+      expect(experiment.outcome.measuredThrough >= '2026-12-03').toBe(true);
+      expect(['WIN', 'FLAT', 'LOSS']).toContain(experiment.outcome.verdict);
+    } else {
+      expect(experiment.outcome).toBeNull();
+    }
     const rows = backlog
       .split('\n')
       .filter(

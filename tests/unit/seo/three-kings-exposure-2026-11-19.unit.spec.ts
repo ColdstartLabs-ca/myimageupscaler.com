@@ -39,6 +39,30 @@ describe('2026-11-19 public-exposure reconciliation', () => {
     if (h.outcome) expect(h.outcome.measuredThrough >= '2026-12-03').toBe(true);
   });
 
+  it('records the first complete Topaz body window without restarting its completed ladder', () => {
+    const entry = ledger.entries.find(
+      (e: { url: string }) => e.url === '/blog/topaz-labs-free-trial'
+    );
+    const experiment = entry.history.find(
+      (h: { dbEditDate?: string }) => h.dbEditDate === '2026-11-16'
+    );
+    expect(experiment.outcome).toMatchObject({
+      verdict: 'FLAT',
+      preCpd: 2.86,
+      postCpd: 2.86,
+      marketRatio: 0.95,
+      adjRatio: 1.05,
+      posDelta: 1.4,
+      impDelta: 2,
+      measuredThrough: '2026-12-03',
+    });
+    expect(experiment.date).toBe('2026-11-19');
+    expect(entry.rung).toBe(3);
+    expect(
+      entry.history.filter((h: { dbEditDate?: string }) => h.dbEditDate === '2026-11-16')
+    ).toHaveLength(1);
+  });
+
   it('does not invent a new Topaz indexing request or resolve it from a pre-write crawl', () => {
     const row = rowFor('topaz-labs-free-trial');
     expect(row).toContain('Reopened 2026-11-16');
