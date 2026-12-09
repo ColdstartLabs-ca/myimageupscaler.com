@@ -523,3 +523,12 @@ available. Do not treat the pre-fix rates above as a post-deploy measurement.
 - **Assessment:** 24 exceededMemory failures occurred at a 0.86% rate, while endpoints are healthy and the last 15 minutes had none.
 - **Next action:** Investigate memory usage and failing workloads; monitor the error rate for escalation.
 - **Status:** Open
+
+### 2026-12-03T17:02:02+00:00 — `miu-228e9c035d1ccf8f` — relevant
+
+- **Signature:** `worker-myimageupscaler-status-exceededMemory`
+- **Count/window:** 10 in the sampled window
+- **Evidence:** `{"count_15m": 0, "count_3h": 10, "live_health": {"api_health": {"latency_ms": 1345, "status": 200}, "homepage": {"latency_ms": 105, "status": 200}}, "rate_15m": 0.0, "rate_3h": 0.00274, "requests_15m": 191, "requests_3h": 3647}`
+- **Assessment:** 10 memory errors in 3 hours across 3647 requests (0.274%), with zero in the last 15 minutes and healthy endpoints.
+- **Next action:** Review affected image sizes and worker memory usage, then tune limits or processing before recurrence.
+- **Status:** Open

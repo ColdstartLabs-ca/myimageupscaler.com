@@ -6,6 +6,8 @@ Check `.claude/skills/` for relevant patterns.
 
 For SEO-facing tasks, use `.claude/skills/seo-changes-backlog/` and skim `docs/SEO/maintenance/seo-changes-backlog.md` before making changes.
 
+For Bing / Microsoft Ads tasks, read `docs/marketing/bing-ads-backlog.md` first and append what changed when done.
+
 ## Critical Constraints
 
 - **Cloudflare Workers**: 10ms CPU limit. No heavy computation. Prefer streaming. Delegate to browser when safe.
