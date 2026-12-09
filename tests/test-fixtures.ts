@@ -15,6 +15,11 @@ export const test = base.extend({
     // Import auth helpers
     const { getTestHeaders } = await import('./helpers/auth-helpers');
 
+    // Mute dev HMR: when another worker opens a cold route, Next's rebuild message
+    // fully reloads every open page, restarting in-flight polls and assertions.
+    // A mocked (never-connected) socket stays open, so Next never reconnects or reloads.
+    await page.routeWebSocket(/\/_next\/webpack-hmr/, () => {});
+
     // Inject test environment markers ONLY (no authenticated user by default)
     await page.addInitScript(`
       // Inject test environment markers
