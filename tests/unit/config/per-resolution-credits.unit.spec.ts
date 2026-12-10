@@ -20,44 +20,49 @@ describe('per-resolution provider-aware credits', () => {
       effectiveResolution,
     });
 
-  it('should charge 13 credits when ultra runs at 2K', () => {
-    expect(calculate('nano-banana-pro', 'ultra', 2).finalCredits).toBe(13);
+  it('should charge 5 credits when ultra runs at 2K', () => {
+    expect(calculate('nano-banana-pro', 'ultra', 2).finalCredits).toBe(5);
   });
 
-  it('should charge 25 credits when ultra runs at 4K', () => {
-    expect(calculate('nano-banana-pro', 'ultra', 4).finalCredits).toBe(25);
+  it('should charge 10 credits when ultra runs at 4K', () => {
+    expect(calculate('nano-banana-pro', 'ultra', 4).finalCredits).toBe(10);
   });
 
-  it('should charge 25 credits when scale is 2 but resolution override is 4K', () => {
+  it('should charge 10 credits when scale is 2 but resolution override is 4K', () => {
     const effectiveResolution = resolveEffectiveResolution('nano-banana-pro', 2, '4K');
 
     expect(effectiveResolution).toBe('4K');
-    expect(calculate('nano-banana-pro', 'ultra', 2, effectiveResolution).finalCredits).toBe(25);
+    expect(calculate('nano-banana-pro', 'ultra', 2, effectiveResolution).finalCredits).toBe(10);
   });
 
-  it('should charge 25 credits when scale is 8', () => {
-    expect(resolveEffectiveResolution('nano-banana-pro', 8)).toBe('4K');
-    expect(calculate('nano-banana-pro', 'ultra', 8).finalCredits).toBe(25);
+  it('should charge 29 credits when ultra runs at 8x (Nano Banana 3 8K)', () => {
+    expect(resolveEffectiveResolution('nano-banana-pro', 8)).toBe('8K');
+    expect(calculate('nano-banana-pro', 'ultra', 8).finalCredits).toBe(29);
   });
 
-  it('should charge 9 credits when nano-banana-2 runs at 2K', () => {
-    expect(calculate('nano-banana-2', 'nano-banana-2', 2).finalCredits).toBe(9);
+  it('should charge 5 credits when nano-banana-2 runs at 2K', () => {
+    expect(calculate('nano-banana-2', 'nano-banana-2', 2).finalCredits).toBe(5);
   });
 
-  it('should charge 6 credits when nano-banana-2 runs at 1K', () => {
-    expect(calculate('nano-banana-2', 'nano-banana-2', 2, '1K').finalCredits).toBe(6);
+  it('should charge 3 credits when nano-banana-2 runs at 1K', () => {
+    expect(calculate('nano-banana-2', 'nano-banana-2', 2, '1K').finalCredits).toBe(3);
   });
 
-  it('should charge 13 credits when nano-banana-2 runs at 4K', () => {
-    expect(calculate('nano-banana-2', 'nano-banana-2', 4).finalCredits).toBe(13);
+  it('should charge 10 credits when nano-banana-2 runs at 4K', () => {
+    expect(calculate('nano-banana-2', 'nano-banana-2', 4).finalCredits).toBe(10);
   });
 
-  it('should charge 13 credits when nano-banana-2 scale is 2 but resolution override is 4K', () => {
+  it('should charge 10 credits when nano-banana-2 runs at 8x (no 8K, capped at 4K)', () => {
+    expect(resolveEffectiveResolution('nano-banana-2', 8)).toBe('4K');
+    expect(calculate('nano-banana-2', 'nano-banana-2', 8).finalCredits).toBe(10);
+  });
+
+  it('should charge 10 credits when nano-banana-2 scale is 2 but resolution override is 4K', () => {
     const effectiveResolution = resolveEffectiveResolution('nano-banana-2', 2, '4K');
 
     expect(effectiveResolution).toBe('4K');
     expect(calculate('nano-banana-2', 'nano-banana-2', 2, effectiveResolution).finalCredits).toBe(
-      13
+      10
     );
   });
 
@@ -83,7 +88,7 @@ describe('per-resolution provider-aware credits', () => {
   it('should use the configured provider cost in its pricing result', () => {
     const result = calculate('nano-banana-pro', 'ultra', 4);
 
-    expect(result.providerCostUsd).toBe(0.3);
+    expect(result.providerCostUsd).toBe(0.1134);
     expect(result.pricingModel).toBe('per-resolution');
     expect(result.finalCredits * PROVIDER_COST_CREDIT_VALUE_USD).toBeGreaterThan(
       result.providerCostUsd
@@ -91,7 +96,9 @@ describe('per-resolution provider-aware credits', () => {
   });
 
   it('should throw when resolution is absent from the provider cost table', () => {
-    expect(() => calculate('nano-banana-pro', 'ultra', 2, '8K')).toThrow(/Unsupported resolution/);
+    expect(() => calculate('nano-banana-2', 'nano-banana-2', 2, '8K')).toThrow(
+      /Unsupported resolution/
+    );
   });
 
   it('should return undefined for models without resolution pricing', () => {

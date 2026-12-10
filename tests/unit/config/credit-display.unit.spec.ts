@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { getCreditDisplayForTier, getCreditRangeForTier } from '@shared/config/subscription.utils';
 
 describe('credit display', () => {
-  it('should display ultra as a 13-25 range', () => {
-    expect(getCreditDisplayForTier('ultra', 'CR')).toBe('13-25 CR');
+  it('should display ultra as a 5-29 range', () => {
+    expect(getCreditDisplayForTier('ultra', 'CR')).toBe('5-29 CR');
   });
 
   it('should cap the auto-tier badge at the ultra ceiling', () => {

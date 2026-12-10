@@ -5,6 +5,7 @@
 
 import {
   QUALITY_TIER_CONFIG,
+  QUALITY_TIER_SCALES,
   type IBatchItem,
   type IUpscaleConfig,
   type QualityTier,
@@ -584,9 +585,8 @@ export function getCreditRangeForTier(tier: QualityTier): number | { min: number
 
   const resolutionCosts = MODEL_RESOLUTION_PROVIDER_COSTS[modelId];
   if (resolutionCosts) {
-    const credits = Object.values(resolutionCosts).map(providerCost =>
-      Math.ceil((providerCost * PROVIDER_COST_MARGIN_MULTIPLIER) / PROVIDER_COST_CREDIT_VALUE_USD)
-    );
+    // Only resolutions a scale pick can reach; 1K is API-only and would show an unreachable minimum.
+    const credits = QUALITY_TIER_SCALES[tier].map(scale => getCreditsForTierAtScale(tier, scale));
     const min = Math.min(...credits);
     const max = Math.max(...credits);
     return min === max ? min : { min, max };

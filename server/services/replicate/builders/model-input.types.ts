@@ -143,9 +143,8 @@ export interface INanoBananaProInput {
   prompt: string;
   image_input: string[];
   aspect_ratio: string;
-  resolution: '1K' | '2K' | '4K';
+  resolution: '1K' | '2K' | '4K' | '8K';
   output_format: string;
-  safety_filter_level: string;
 }
 
 /**

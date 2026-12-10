@@ -127,12 +127,12 @@ describe('getCreditsForTierAtScale — the main pricing function', () => {
   });
 
   describe('ultra tier (nano-banana-pro, per-resolution)', () => {
-    it('charges 13 credits at 2x / 2K', () => {
-      expect(getCreditsForTierAtScale('ultra', 2)).toBe(13);
+    it('charges 5 credits at 2x / 2K', () => {
+      expect(getCreditsForTierAtScale('ultra', 2)).toBe(5);
     });
 
-    it('charges 25 credits at 4x / 4K', () => {
-      expect(getCreditsForTierAtScale('ultra', 4)).toBe(25);
+    it('charges 10 credits at 4x / 4K', () => {
+      expect(getCreditsForTierAtScale('ultra', 4)).toBe(10);
     });
   });
 
@@ -186,8 +186,8 @@ describe('getCreditRangeForTier — drives ModelCard badge', () => {
     expect(getCreditRangeForTier('face-restore')).toBe(2);
   });
 
-  it('returns { min: 13, max: 25 } for ultra', () => {
-    expect(getCreditRangeForTier('ultra')).toEqual({ min: 13, max: 25 });
+  it('returns { min: 5, max: 29 } for ultra', () => {
+    expect(getCreditRangeForTier('ultra')).toEqual({ min: 5, max: 29 });
   });
 
   it('returns the dimension-priced range for face-pro', () => {
@@ -235,8 +235,8 @@ describe('Regression: no unintended credit cost changes', () => {
     { tier: 'budget-edit', scale: 2, expectedCredits: 3 },
     { tier: 'fast-edit', scale: 2, expectedCredits: 2 },
     { tier: 'face-pro', scale: 2, expectedCredits: 12 },
-    { tier: 'ultra', scale: 2, expectedCredits: 13 },
-    { tier: 'ultra', scale: 4, expectedCredits: 25 },
+    { tier: 'ultra', scale: 2, expectedCredits: 5 },
+    { tier: 'ultra', scale: 4, expectedCredits: 10 },
     { tier: 'anime-upscale', scale: 2, expectedCredits: 1 },
     { tier: 'anime-upscale', scale: 4, expectedCredits: 1 },
     { tier: 'hd-upscale', scale: 2, expectedCredits: 4 }, // unchanged at 2x

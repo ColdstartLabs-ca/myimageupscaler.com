@@ -324,7 +324,7 @@ export const QUALITY_TIER_CONFIG: Record<
     popularity: 70,
   },
   'nano-banana-2': {
-    label: 'Nano Banana 2',
+    label: 'Nano Banana 2.1',
     credits: 6,
     modelId: 'nano-banana-2',
     description: "Google's fast image generation model with conversational editing",
@@ -362,7 +362,7 @@ export const QUALITY_TIER_SCALES: Record<QualityTier, (2 | 4 | 8)[]> = {
   'anime-upscale': [2, 4], // realesrgan-anime supports 2x and 4x
   'hd-upscale': [2, 4], // clarity-upscaler capped at 4x (8x costs $0.23+ — 3 chained A100 passes)
   'face-pro': [], // flux-2-pro is enhancement-only (no upscale)
-  ultra: [2, 4], // nano-banana-pro is resolution-based (1K/2K/4K), not true 8x scale
+  ultra: [2, 4, 8], // nano-banana-pro (Nano Banana 3) is resolution-based: 2K/4K/8K
   'bg-removal': [], // bg-removal is not an upscale operation (no scale)
   'lighting-fix': [], // seedream is enhancement-only (no upscale)
   'resume-photo': [], // seedream is enhancement-only (no upscale)

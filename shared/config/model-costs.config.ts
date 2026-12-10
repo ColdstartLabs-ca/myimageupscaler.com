@@ -29,16 +29,17 @@ export const MODEL_MAX_INPUT_PIXELS: Record<string, number> = {
 export const SCALE_PRESERVING_FALLBACK_MAX_SIDE = 2048;
 
 /**
- * Replicate per-output-image pricing verified against June/July 2026 invoices.
+ * Replicate per-output-image pricing from the replicate.com model pages, 2026-12-09.
  * Resolution keys intentionally mirror the provider API values.
+ * 'nano-banana-pro' runs google/nano-banana-3; 'nano-banana-2' runs google/nano-banana-2.1.
  */
 export const MODEL_RESOLUTION_PROVIDER_COSTS: Record<string, Record<string, number>> = {
-  'nano-banana-pro': { '1K': 0.15, '2K': 0.15, '4K': 0.3 },
-  'nano-banana-2': { '1K': 0.067, '2K': 0.101, '4K': 0.151 },
+  'nano-banana-pro': { '1K': 0.0336, '2K': 0.0504, '4K': 0.1134, '8K': 0.3402 },
+  'nano-banana-2': { '1K': 0.0336, '2K': 0.0504, '4K': 0.1134 },
 };
 
 export const MODEL_SCALE_TO_RESOLUTION: Record<string, Record<number, string>> = {
-  'nano-banana-pro': { 2: '2K', 4: '4K', 8: '4K' },
+  'nano-banana-pro': { 2: '2K', 4: '4K', 8: '8K' },
   'nano-banana-2': { 2: '2K', 4: '4K', 8: '4K' },
 };
 

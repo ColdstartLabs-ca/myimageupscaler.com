@@ -42,7 +42,7 @@ const DEFAULT_MODEL_VERSIONS: Record<string, string> = {
   'clarity-upscaler':
     'philz1337x/clarity-upscaler:dfad41707589d68ecdccd1dfa600d55a208f9310748e44bfe35b4a6291453d5e',
   'flux-2-pro': 'black-forest-labs/flux-2-pro',
-  'nano-banana-pro': 'google/nano-banana-pro',
+  'nano-banana-pro': 'google/nano-banana-3', // internal ID kept; Nano Banana 3 since 2026-12
   'qwen-image-edit': 'qwen/qwen-image-edit-2511',
   seedream: 'bytedance/seedream-4.5',
   // xinntao/realesrgan processes the image and then fails every run with
@@ -56,7 +56,7 @@ const DEFAULT_MODEL_VERSIONS: Record<string, string> = {
     'philz1337x/clarity-pro-upscaler:8e33eb474936d75d3ceaa787f3e66f5ba16f35db0853a7697a4ca4e5fc14b6cd',
   'recraft-crisp-upscale':
     'recraft-ai/recraft-crisp-upscale:2177c1e3a177f5a76c632e467c32b413e424c23d84e43f7b036a965e305f6557',
-  'nano-banana-2': 'google/nano-banana-2',
+  'nano-banana-2': 'google/nano-banana-2.1', // internal ID kept; Nano Banana 2.1 since 2026-12
 };
 
 export function resolveRealEsrganModelVersion(
@@ -309,7 +309,7 @@ export class ModelRegistry {
         maxInputResolution: CONFIG_MODEL_COSTS.MAX_INPUT_RESOLUTION,
         maxInputPixels: MODEL_MAX_INPUT_PIXELS['nano-banana-pro'],
         maxOutputResolution: CONFIG_MODEL_COSTS.MAX_OUTPUT_RESOLUTION_ULTRA,
-        supportedScales: [2, 4], // Resolution-based, not true 8x scale
+        supportedScales: [2, 4, 8], // Resolution-based: 2K/4K/8K output
         isEnabled: serverEnv.ENABLE_PREMIUM_MODELS,
         tierRestriction: 'hobby',
       },
@@ -450,7 +450,7 @@ export class ModelRegistry {
       // Google's fast model with conversational editing and multi-image fusion
       {
         id: 'nano-banana-2',
-        displayName: 'Nano Banana 2',
+        displayName: 'Nano Banana 2.1',
         provider: 'replicate',
         modelVersion: this.getModelVersion('nano-banana-2'),
         capabilities: ['upscale', 'enhance', 'text-preservation', 'face-restoration', 'denoise'],

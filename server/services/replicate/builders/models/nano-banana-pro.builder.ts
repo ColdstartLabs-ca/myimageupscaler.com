@@ -5,10 +5,11 @@ import { BaseModelInputBuilder } from './base-model.builder';
 import { resolveEffectiveResolution } from '@shared/config/subscription.utils';
 
 /**
- * Nano Banana Pro Model Input Builder
+ * Ultra (internal ID nano-banana-pro) Model Input Builder - runs google/nano-banana-3
  *
- * Premium upscale model with resolution presets (1K/2K/4K)
- * Uses resolution-based output, not true pixel multiplication
+ * Premium upscale model with resolution presets (1K/2K/4K/8K)
+ * Uses resolution-based output, not true pixel multiplication.
+ * 8K is always jpg: an 8K PNG can pass 100 MB, too large for the Worker and downloads.
  */
 export class NanoBananaProBuilder extends BaseModelInputBuilder<INanoBananaProInput> {
   readonly modelId = 'nano-banana-pro';
@@ -35,8 +36,7 @@ export class NanoBananaProBuilder extends BaseModelInputBuilder<INanoBananaProIn
       image_input: [imageDataUrl],
       aspect_ratio: nanoBananaProConfig?.aspectRatio || 'match_input_image',
       resolution: resolution as INanoBananaProInput['resolution'],
-      output_format: nanoBananaProConfig?.outputFormat || 'png',
-      safety_filter_level: nanoBananaProConfig?.safetyFilterLevel || 'block_only_high',
+      output_format: resolution === '8K' ? 'jpg' : nanoBananaProConfig?.outputFormat || 'png',
     };
   }
 }

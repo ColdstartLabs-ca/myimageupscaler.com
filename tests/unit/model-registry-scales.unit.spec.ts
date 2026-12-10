@@ -142,9 +142,8 @@ describe('Model Registry: Accurate Scale Support (PRD: True Image Upscaling)', (
         model = registry.getModel('nano-banana-pro');
       });
 
-      it('should only support 2x and 4x scales (resolution-based, not true 8x)', () => {
-        expect(model?.supportedScales).toEqual([2, 4]);
-        expect(model?.supportedScales).not.toContain(8);
+      it('should support 2x/4x/8x as Nano Banana 3 2K/4K/8K output', () => {
+        expect(model?.supportedScales).toEqual([2, 4, 8]);
       });
 
       it('should have upscale capability', () => {

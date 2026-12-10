@@ -83,6 +83,34 @@ describe('Replicate Builders: New Upscalers', () => {
     });
   });
 
+  describe('Nano Banana 3 / 2.1 provider inputs', () => {
+    const at = (qualityTier: 'ultra' | 'nano-banana-2', scale: 2 | 4 | 8) => ({
+      ...baseInput,
+      config: { ...baseInput.config, qualityTier, scale },
+    });
+
+    it('sends ultra 2x/4x/8x as 2K/4K/8K, with 8K as jpg', () => {
+      expect(buildModelInput('nano-banana-pro', at('ultra', 2))).toMatchObject({
+        resolution: '2K',
+        output_format: 'png',
+      });
+      expect(buildModelInput('nano-banana-pro', at('ultra', 4))).toMatchObject({
+        resolution: '4K',
+        output_format: 'png',
+      });
+      expect(buildModelInput('nano-banana-pro', at('ultra', 8))).toMatchObject({
+        resolution: '8K',
+        output_format: 'jpg',
+      });
+    });
+
+    it('omits safety_filter_level, which Nano Banana 3 does not accept', () => {
+      expect(buildModelInput('nano-banana-pro', at('ultra', 2))).not.toHaveProperty(
+        'safety_filter_level'
+      );
+    });
+  });
+
   describe('NanoBananaBuilder', () => {
     const signedInputUrl = 'https://storage.example/signed-input?token=redacted';
 
@@ -116,10 +144,7 @@ describe('Replicate Builders: New Upscalers', () => {
         },
       });
 
-      expect(input).toHaveProperty(
-        'prompt',
-        'Preserve every character and logo exactly.'
-      );
+      expect(input).toHaveProperty('prompt', 'Preserve every character and logo exactly.');
     });
 
     it('registers Nano Banana in the live builder orchestrator', () => {
