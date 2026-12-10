@@ -83,6 +83,61 @@ describe('Replicate Builders: New Upscalers', () => {
     });
   });
 
+  describe('Nano Banana 3 / 2.1 provider inputs', () => {
+    const at = (qualityTier: 'ultra' | 'nano-banana-2', scale: 2 | 4 | 8) => ({
+      ...baseInput,
+      config: { ...baseInput.config, qualityTier, scale },
+    });
+
+    it('sends ultra 2x/4x/8x as 2K/4K/8K, with 8K as jpg', () => {
+      expect(buildModelInput('nano-banana-pro', at('ultra', 2))).toMatchObject({
+        resolution: '2K',
+        output_format: 'png',
+      });
+      expect(buildModelInput('nano-banana-pro', at('ultra', 4))).toMatchObject({
+        resolution: '4K',
+        output_format: 'png',
+      });
+      expect(buildModelInput('nano-banana-pro', at('ultra', 8))).toMatchObject({
+        resolution: '8K',
+        output_format: 'jpg',
+      });
+    });
+
+    it('omits safety_filter_level, which Nano Banana 3 does not accept', () => {
+      expect(buildModelInput('nano-banana-pro', at('ultra', 2))).not.toHaveProperty(
+        'safety_filter_level'
+      );
+    });
+  });
+
+  describe('SeedreamBuilder (bytedance/seedream-5-lite)', () => {
+    const sized = (originalWidth: number, originalHeight: number) => ({
+      ...baseInput,
+      originalWidth,
+      originalHeight,
+      config: { ...baseInput.config, qualityTier: 'seedream-edit' as const, scale: 2 as const },
+    });
+
+    it('asks for 2K when a 2x target fits in 2048px', () => {
+      const input = buildModelInput('seedream', sized(683, 1024));
+      expect(input).toMatchObject({
+        size: '2K',
+        aspect_ratio: 'match_input_image',
+        output_format: 'png',
+      });
+      expect(input).not.toHaveProperty('width');
+      expect(input).not.toHaveProperty('height');
+    });
+
+    it('asks for 3K (the 5-lite maximum) instead of 4K or custom sizes for large inputs', () => {
+      expect(buildModelInput('seedream', sized(1600, 1600))).toMatchObject({ size: '3K' });
+      const huge = buildModelInput('seedream', sized(2000, 1000));
+      expect(huge).toMatchObject({ size: '3K' });
+      expect(huge).not.toHaveProperty('width');
+    });
+  });
+
   describe('NanoBananaBuilder', () => {
     const signedInputUrl = 'https://storage.example/signed-input?token=redacted';
 
@@ -116,10 +171,7 @@ describe('Replicate Builders: New Upscalers', () => {
         },
       });
 
-      expect(input).toHaveProperty(
-        'prompt',
-        'Preserve every character and logo exactly.'
-      );
+      expect(input).toHaveProperty('prompt', 'Preserve every character and logo exactly.');
     });
 
     it('registers Nano Banana in the live builder orchestrator', () => {

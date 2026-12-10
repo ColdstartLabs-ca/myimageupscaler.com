@@ -65,6 +65,7 @@ export type IModelInput =
   | IFluxKontextFastInput
   | IClarityProUpscalerInput
   | IRecraftCrispUpscaleInput
+  | IRecraftVectorizeInput
   | INanoBanana2Input;
 
 /**
@@ -143,9 +144,8 @@ export interface INanoBananaProInput {
   prompt: string;
   image_input: string[];
   aspect_ratio: string;
-  resolution: '1K' | '2K' | '4K';
+  resolution: '1K' | '2K' | '4K' | '8K';
   output_format: string;
-  safety_filter_level: string;
 }
 
 /**
@@ -182,10 +182,9 @@ export interface IQwenImageEditInput {
 export interface ISeedreamInput {
   prompt: string;
   image_input: string[];
-  size: '2K' | '4K' | 'custom';
+  size: '2K' | '3K';
   aspect_ratio?: string;
-  width?: number;
-  height?: number;
+  output_format: 'png' | 'jpeg';
 }
 
 /**
@@ -241,6 +240,11 @@ export interface IClarityProUpscalerInput {
  * Based on Replicate API schema for recraft-ai/recraft-crisp-upscale
  */
 export interface IRecraftCrispUpscaleInput {
+  image: string;
+}
+
+/** Recraft Vectorize input (recraft-ai/recraft-vectorize) */
+export interface IRecraftVectorizeInput {
   image: string;
 }
 

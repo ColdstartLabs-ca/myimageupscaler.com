@@ -88,6 +88,8 @@ const creditEstimateSchema = z.object({
         'clarity-pro',
         'crisp-upscale',
         'nano-banana-2',
+        'colorize',
+        'vectorize',
       ])
       .optional(),
     additionalOptions: z.object({ smartAnalysis: z.boolean().optional() }).passthrough().optional(),
@@ -108,6 +110,7 @@ const creditEstimateSchema = z.object({
         'clarity-pro-upscaler',
         'recraft-crisp-upscale',
         'nano-banana-2',
+        'recraft-vectorize',
       ])
       .default('auto'),
     inputWidth: z.number().int().positive().optional(),

@@ -301,47 +301,30 @@ Add model config to loadModelsFromEnvironment():
 
 ---
 
-### 7. Replicate Service
+### 7. Replicate Input Builder
 
-**File**: `server/services/replicate.service.ts`
+Replicate inputs are built by one builder class per model (there is no switch in `replicate.service.ts` any more). Copy the newest same-provider example, e.g. `recraft-vectorize.builder.ts` or `recraft-crisp-upscale.builder.ts`.
 
-Add input interface (check Replicate docs for exact params):
-
-```typescript
-interface INewModelInput {
-  prompt: string;
-  image: string[];
-  // ... model-specific params
-}
-```
-
-Update buildModelInput return type:
+1. **Input type**: `server/services/replicate/builders/model-input.types.ts` - add `INewModelInput` (match the Replicate OpenAPI schema exactly; extra keys can be rejected) and add it to the `ModelInput` union.
+2. **Builder**: `server/services/replicate/builders/models/new-model.builder.ts`:
 
 ```typescript
-private buildModelInput(...):
-  | IFluxKontextInput
-  // ... existing types
-  | INewModelInput {
-```
+export class NewModelBuilder extends BaseModelInputBuilder<INewModelInput> {
+  readonly modelId = 'new-model-id';
 
-Add case in buildModelInput switch:
-
-```typescript
-case 'new-model-id': {
-  let effectivePrompt = customPrompt;
-  if (!effectivePrompt) {
-    effectivePrompt = enhance
-      ? `Upscale and enhance this image to ${scale}x resolution.`
-      : `Upscale this image to ${scale}x resolution.`;
-    // Add enhancement instructions...
+  build(context: IModelInputContext): INewModelInput {
+    return { image: context.imageDataUrl /* , prompt: buildPrompt(this.modelId, context) */ };
   }
-  return {
-    prompt: effectivePrompt,
-    image: [imageDataUrl],
-    // ... model-specific params
-  };
 }
 ```
+
+3. **Export**: `server/services/replicate/builders/models/index.ts`.
+4. **Register**: `this.register(new NewModelBuilder())` in `server/services/replicate/builders/model-input.builder.ts`.
+5. **Provider adapter**: add the ID to `supportedModels` in `server/services/providers/replicate.provider-adapter.ts`.
+6. **Credit estimate route**: add the model ID (and any new tier) to the Zod enums in `app/api/credit-estimate/route.ts`.
+7. **Tier reverse map**: add a `case` in `modelIdToTier` (`shared/config/subscription.utils.ts`) if the model has its own tier.
+
+Fetch the schema first: `curl -H "Authorization: Bearer $REPLICATE_API_TOKEN" https://api.replicate.com/v1/models/<owner>/<name>` → `latest_version.openapi_schema.components.schemas.Input`.
 
 ---
 

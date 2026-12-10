@@ -337,6 +337,7 @@ const serverEnvSchema = z.object({
   MODEL_VERSION_CLARITY_PRO_UPSCALER: z.string().optional(),
   MODEL_VERSION_RECRAFT_CRISP_UPSCALE: z.string().optional(),
   MODEL_VERSION_NANO_BANANA_2: z.string().optional(),
+  MODEL_VERSION_RECRAFT_VECTORIZE: z.string().optional(),
 
   // ==========================================
   // GOOGLE SEARCH CONSOLE
@@ -487,6 +488,7 @@ function loadServerEnv(): IServerEnv {
     MODEL_VERSION_CLARITY_PRO_UPSCALER: process.env.MODEL_VERSION_CLARITY_PRO_UPSCALER,
     MODEL_VERSION_RECRAFT_CRISP_UPSCALE: process.env.MODEL_VERSION_RECRAFT_CRISP_UPSCALE,
     MODEL_VERSION_NANO_BANANA_2: process.env.MODEL_VERSION_NANO_BANANA_2,
+    MODEL_VERSION_RECRAFT_VECTORIZE: process.env.MODEL_VERSION_RECRAFT_VECTORIZE,
 
     // Subscription Configuration Override
     SUBSCRIPTION_CONFIG_OVERRIDE: process.env.SUBSCRIPTION_CONFIG_OVERRIDE,

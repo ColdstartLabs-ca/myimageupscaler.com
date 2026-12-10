@@ -93,6 +93,10 @@ export function detectMimeTypeFromUrl(url: string): string {
     return 'image/webp';
   }
 
+  if (lowerUrl.includes('.svg')) {
+    return 'image/svg+xml';
+  }
+
   return 'image/jpeg';
 }
 

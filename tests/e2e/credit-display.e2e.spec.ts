@@ -43,21 +43,21 @@ async function selectUltra(page: Page, selector: string): Promise<void> {
 }
 
 test.describe('Credit display parity', () => {
-  test('shows the Ultra 13-25 CR range in the desktop quality selector', async ({ page }) => {
+  test('shows the Ultra 5-29 CR range in the desktop quality selector', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openActiveWorkspace(page);
 
     await selectUltra(page, '[data-driver="quality-selector"] button');
 
-    await expect(page.locator('[data-driver="quality-selector"]')).toContainText('13-25 CR');
+    await expect(page.locator('[data-driver="quality-selector"]')).toContainText('5-29 CR');
   });
 
-  test('shows the Ultra 13-25 CR range in the mobile quality selector', async ({ page }) => {
+  test('shows the Ultra 5-29 CR range in the mobile quality selector', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openActiveWorkspace(page);
 
     await selectUltra(page, '[data-driver="mobile-quality-selector"]');
 
-    await expect(page.locator('[data-driver="mobile-quality-selector"]')).toContainText('13-25 CR');
+    await expect(page.locator('[data-driver="mobile-quality-selector"]')).toContainText('5-29 CR');
   });
 });

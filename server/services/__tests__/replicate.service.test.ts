@@ -626,8 +626,8 @@ describe('ReplicateService', () => {
           aspect_ratio: 'match_input_image',
           resolution: '2K',
           output_format: 'png',
-          safety_filter_level: 'block_only_high',
         });
+        expect(result).not.toHaveProperty('safety_filter_level');
       });
 
       test('should map scale 2 to 2K resolution', () => {
@@ -643,7 +643,7 @@ describe('ReplicateService', () => {
         expect(result.resolution).toBe('2K');
       });
 
-      test('should map scale 4 and 8 to 4K resolution', () => {
+      test('should map scale 4 to 4K and scale 8 to 8K resolution', () => {
         const input4x = createUpscaleInput({
           config: { ...createUpscaleInput().config, scale: 4 },
         });
@@ -664,7 +664,8 @@ describe('ReplicateService', () => {
           input8x
         );
 
-        expect(result8x.resolution).toBe('4K');
+        expect(result8x.resolution).toBe('8K');
+        expect(result8x.output_format).toBe('jpg');
       });
 
       test('should use nanoBananaProConfig when provided', () => {
@@ -691,7 +692,6 @@ describe('ReplicateService', () => {
           aspect_ratio: '16:9',
           resolution: '4K',
           output_format: 'jpg',
-          safety_filter_level: 'block_medium_and_above',
         });
       });
     });

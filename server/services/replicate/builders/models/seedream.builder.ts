@@ -79,8 +79,7 @@ function calculateOutputSize(
  *
  * Key features:
  * - Uses 'match_input_image' aspect ratio to preserve original proportions
- * - Selects appropriate size preset (2K/4K) based on scale and original dimensions
- * - Falls back to custom dimensions for non-standard sizes
+ * - Runs bytedance/seedream-5-lite: 2K preset, or its 3K maximum for larger targets
  */
 export class SeedreamBuilder extends BaseModelInputBuilder<ISeedreamInput> {
   readonly modelId = 'seedream';
@@ -91,23 +90,16 @@ export class SeedreamBuilder extends BaseModelInputBuilder<ISeedreamInput> {
     // Build prompt using centralized prompt builder
     const prompt = buildPrompt(this.modelId, context);
 
-    // Calculate appropriate output size based on original dimensions and scale
-    const { size, width, height } = calculateOutputSize(originalWidth, originalHeight, scale);
+    // seedream-5-lite only offers 2K and 3K presets: anything above 2K gets its 3K maximum.
+    const { size } = calculateOutputSize(originalWidth, originalHeight, scale);
 
-    const input: ISeedreamInput = {
+    return {
       prompt,
       image_input: [imageDataUrl],
-      size,
+      size: size === '2K' ? '2K' : '3K',
       // Use match_input_image to preserve original aspect ratio
       aspect_ratio: 'match_input_image',
+      output_format: 'png',
     };
-
-    // Add custom dimensions if using custom size
-    if (size === 'custom' && width && height) {
-      input.width = width;
-      input.height = height;
-    }
-
-    return input;
   }
 }

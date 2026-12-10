@@ -5,6 +5,15 @@ import { createClient } from '@shared/utils/supabase/client';
 import { analytics } from '@client/analytics';
 import { normalizeCoreEventProperties } from '@server/analytics/core-event-contract';
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 /**
  * Error class for batch limit violations
  */
@@ -378,7 +387,10 @@ async function fetchRetryableOutputBlobUrl(
       }
 
       const blob = await response.blob();
-      const imageUrl = URL.createObjectURL(blob);
+      // A blob: URL is same-origin, so an SVG opened from it in a new tab could run script
+      // as our site. A data: URL gets an opaque origin; <img> renders both the same way.
+      const imageUrl =
+        blob.type === 'image/svg+xml' ? await blobToDataUrl(blob) : URL.createObjectURL(blob);
       try {
         await verifyDeliveredImageIsUsable(imageUrl);
       } catch (error) {

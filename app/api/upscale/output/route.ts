@@ -31,8 +31,14 @@ function isAllowedReplicateDeliveryUrl(rawUrl: string): boolean {
 }
 
 function isAllowedImageMimeType(mimeType: string | null | undefined): boolean {
-  return /^(image\/(png|jpeg|jpg|webp|gif|avif))$/i.test(mimeType ?? '');
+  return /^(image\/(png|jpeg|jpg|webp|gif|avif|svg\+xml))$/i.test(mimeType ?? '');
 }
+
+// SVG can carry script: never let our origin render it as a document.
+const SVG_SAFE_HEADERS: Record<string, string> = {
+  'Content-Disposition': 'attachment; filename="output.svg"',
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+};
 
 function jsonError(
   code: ErrorCode,
@@ -174,6 +180,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     deliverable.mimeType || providerResponse.headers.get('content-type') || 'image/png';
   const headers = safeHeaders({
     'Content-Type': contentType,
+    ...(/svg/i.test(contentType) ? SVG_SAFE_HEADERS : {}),
   });
   const contentLength = providerResponse.headers.get('content-length');
   const unencoded =

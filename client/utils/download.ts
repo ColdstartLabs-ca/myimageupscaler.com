@@ -10,6 +10,24 @@ const isExternalUrl = (url: string): boolean => {
   return url.startsWith('http://') || url.startsWith('https://');
 };
 
+/** Name the file by its real type (SVG and JPEG results exist); everything else stays .png. */
+const EXTENSIONS: Record<string, string> = {
+  'image/svg+xml': 'svg',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+};
+const extensionFor = async (blob: Blob): Promise<string> => {
+  // Replicate serves some Nano Banana 3 JPEG output as image/png: trust the JPEG magic bytes.
+  const head = await new Promise<Uint8Array>(resolve => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => resolve(new Uint8Array());
+    reader.readAsArrayBuffer(blob.slice(0, 3));
+  });
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'jpg';
+  return EXTENSIONS[blob.type] ?? 'png';
+};
+
 /**
  * Convert image URL to blob using canvas (works even with CORS-restricted URLs if already loaded)
  */
@@ -60,7 +78,14 @@ const urlToBlobViaCanvas = async (url: string): Promise<Blob> => {
  * Fetch image blob, trying multiple methods
  */
 const fetchImageBlob = async (url: string): Promise<Blob> => {
-  // For data URLs, fetch directly
+  // Decode data: URLs (SVG results) locally: the site CSP connect-src blocks fetch() of data:.
+  if (url.startsWith('data:')) {
+    const [header, base64] = url.split(',', 2);
+    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+    return new Blob([bytes], { type: header.slice(5).split(';')[0] });
+  }
+
+  // For blob: URLs, fetch directly
   if (!isExternalUrl(url)) {
     const response = await fetch(url);
     return response.blob();
@@ -113,10 +138,11 @@ export const downloadSingle = async (
     throw new Error('No URL provided for download');
   }
 
-  const downloadFilename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${filename.split('.')[0]}.png`;
+  const baseFilename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${filename.split('.')[0]}`;
 
   try {
     const blob = await fetchImageBlob(url);
+    const downloadFilename = `${baseFilename}.${await extensionFor(blob)}`;
     const blobUrl = URL.createObjectURL(blob);
 
     const link = document.createElement('a');
@@ -143,7 +169,7 @@ export const downloadSingle = async (
       errorType: 'download_failed',
       errorMessage: errorMessage.substring(0, 500),
       context: {
-        filename: downloadFilename,
+        filename: baseFilename,
         url: url?.substring(0, 200), // Truncate URL for privacy
       },
     });
@@ -177,7 +203,7 @@ export const downloadBatch = async (queue: IBatchItem[], mode: string): Promise<
       const sourceName = item.file?.name || item.fileName || 'recovered-image';
       try {
         const blob = await fetchImageBlob(item.processedUrl);
-        const filename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${sourceName.split('.')[0]}.png`;
+        const filename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${sourceName.split('.')[0]}.${await extensionFor(blob)}`;
         folder.file(filename, blob);
       } catch (error) {
         console.error(`Failed to add ${sourceName} to zip:`, error);

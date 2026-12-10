@@ -23,22 +23,24 @@ export const MODEL_MAX_INPUT_PIXELS: Record<string, number> = {
   'clarity-pro-upscaler': 4_000_000, // 4M pixels - capable model
   'recraft-crisp-upscale': 4_000_000, // 4M pixels - capable model
   'nano-banana-2': 4_000_000, // 4M pixels - capable model
+  'recraft-vectorize': 4_000_000, // provider limit is 16MP / 5MB; keep the shared 4MP cap
 } as const;
 
 /** Largest input side verified for the tiled Quick 2x fallback. */
 export const SCALE_PRESERVING_FALLBACK_MAX_SIDE = 2048;
 
 /**
- * Replicate per-output-image pricing verified against June/July 2026 invoices.
+ * Replicate per-output-image pricing from the replicate.com model pages, 2026-12-09.
  * Resolution keys intentionally mirror the provider API values.
+ * 'nano-banana-pro' runs google/nano-banana-3; 'nano-banana-2' runs google/nano-banana-2.1.
  */
 export const MODEL_RESOLUTION_PROVIDER_COSTS: Record<string, Record<string, number>> = {
-  'nano-banana-pro': { '1K': 0.15, '2K': 0.15, '4K': 0.3 },
-  'nano-banana-2': { '1K': 0.067, '2K': 0.101, '4K': 0.151 },
+  'nano-banana-pro': { '1K': 0.0336, '2K': 0.0504, '4K': 0.1134, '8K': 0.3402 },
+  'nano-banana-2': { '1K': 0.0336, '2K': 0.0504, '4K': 0.1134 },
 };
 
 export const MODEL_SCALE_TO_RESOLUTION: Record<string, Record<number, string>> = {
-  'nano-banana-pro': { 2: '2K', 4: '4K', 8: '4K' },
+  'nano-banana-pro': { 2: '2K', 4: '4K', 8: '8K' },
   'nano-banana-2': { 2: '2K', 4: '4K', 8: '4K' },
 };
 
@@ -51,11 +53,12 @@ export const MODEL_COSTS = {
   CLARITY_UPSCALER_COST: 0.017,
   CLARITY_PRO_UPSCALER_COST: 0.03, // philz1337x/clarity-pro-upscaler - per output megapixel, $0.03 minimum
   RECRAFT_CRISP_UPSCALE_COST: 0.006, // recraft-ai/recraft-crisp-upscale - fixed per image
+  RECRAFT_VECTORIZE_COST: 0.01, // recraft-ai/recraft-vectorize - fixed per image, SVG output
   FLUX_2_PRO_COST: 0.135, // Worst case at the configured 4MP input cap; billed dynamically per input/output MP
   NANO_BANANA_PRO_COST: MODEL_RESOLUTION_PROVIDER_COSTS['nano-banana-pro']['2K'],
   NANO_BANANA_2_COST: MODEL_RESOLUTION_PROVIDER_COSTS['nano-banana-2']['2K'],
   QWEN_IMAGE_EDIT_COST: 0.03, // qwen/qwen-image-edit-2511 - budget image editing
-  SEEDREAM_COST: 0.04, // bytedance/seedream-4.5 - image editing
+  SEEDREAM_COST: 0.035, // bytedance/seedream-5-lite - image editing
   REALESRGAN_ANIME_COST: 0.007, // lqhl/realesrgan on L40S - measured 7s at 2x (28s at 4x)
   P_IMAGE_EDIT_COST: 0.01, // prunaai/p-image-edit - fast budget image editing
   FLUX_KONTEXT_FAST_COST: 0.01, // prunaai/flux-kontext-fast - fast flux kontext image editing
@@ -98,6 +101,7 @@ export const MODEL_COSTS = {
     'clarity-pro-upscaler',
     'recraft-crisp-upscale',
     'nano-banana-2',
+    'recraft-vectorize',
   ], // All models accessible with hobby tier
   PRO_MODELS: [
     'real-esrgan',
@@ -114,6 +118,7 @@ export const MODEL_COSTS = {
     'clarity-pro-upscaler',
     'recraft-crisp-upscale',
     'nano-banana-2',
+    'recraft-vectorize',
   ], // All models accessible with pro tier
   BUSINESS_MODELS: [
     'real-esrgan',
@@ -130,6 +135,7 @@ export const MODEL_COSTS = {
     'clarity-pro-upscaler',
     'recraft-crisp-upscale',
     'nano-banana-2',
+    'recraft-vectorize',
   ], // All models accessible with business tier
 
   // Quality tiers requiring paid subscription (free users blocked)
@@ -150,6 +156,8 @@ export const MODEL_COSTS = {
     'crisp-upscale',
     'nano-banana-2',
     'face-restore',
+    'colorize',
+    'vectorize',
   ] as const,
   // Quality tiers available to free users
   FREE_QUALITY_TIERS: ['quick', 'bg-removal'] as const,
@@ -323,6 +331,16 @@ export const MODEL_CONFIG = {
       MODEL_COSTS.MAX_SCALE_STANDARD,
       MODEL_COSTS.MAX_SCALE_PREMIUM,
     ], // 2x, 4x, 8x
+    tierRestriction: 'hobby',
+  },
+  'recraft-vectorize': {
+    cost: MODEL_COSTS.RECRAFT_VECTORIZE_COST,
+    multiplier: 1, // 1 credit fixed (2.98x margin at $0.0298/credit)
+    qualityScore: 9.0,
+    processingTime: MODEL_COSTS.PROCESSING_TIME_FAST,
+    maxInputResolution: MODEL_COSTS.MAX_INPUT_RESOLUTION,
+    maxOutputResolution: MODEL_COSTS.MAX_OUTPUT_RESOLUTION,
+    supportedScales: [], // SVG output, no scale
     tierRestriction: 'hobby',
   },
   'recraft-crisp-upscale': {

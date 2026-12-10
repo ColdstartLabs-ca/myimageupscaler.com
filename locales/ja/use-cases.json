@@ -1342,8 +1342,8 @@
         },
         "ultra": {
           "name": "ウルトラ品質",
-          "credits": 13,
-          "model": "Nano Banana Pro",
+          "credits": 5,
+          "model": "Nano Banana 3",
           "description": "プロフェッショナルポートレートの最大4K/8K品質"
         }
       },

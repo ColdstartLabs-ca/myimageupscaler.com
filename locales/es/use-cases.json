@@ -1356,8 +1356,8 @@
         },
         "ultra": {
           "name": "Calidad Ultra",
-          "credits": 13,
-          "model": "Nano Banana Pro",
+          "credits": 5,
+          "model": "Nano Banana 3",
           "description": "Máxima calidad 4K/8K para retratos profesionales"
         }
       },

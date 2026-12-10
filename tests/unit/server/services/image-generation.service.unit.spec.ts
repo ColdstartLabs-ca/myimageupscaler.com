@@ -273,7 +273,7 @@ describe('ImageGenerationService', () => {
       const config = createMockInput().config;
       config.qualityTier = 'ultra';
       const cost = calculateCreditCost(config);
-      expect(cost).toBe(13);
+      expect(cost).toBe(5);
     });
 
     it('should return 1 for auto tier (variable defaults to minimum cost)', () => {

@@ -2001,7 +2001,7 @@ export class CreditAuthority extends DurableObject {
       typeof outputUrl !== 'string' ||
       outputUrl.length > 8192 ||
       !/^https:\/\/([a-zA-Z0-9-]+\.)*replicate\.delivery\//.test(outputUrl) ||
-      !['image/png', 'image/jpeg', 'image/webp'].includes(outputMimeType) ||
+      !['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(outputMimeType) ||
       !Number.isFinite(completed) ||
       completed > now + 60_000 ||
       !Number.isFinite(expires)

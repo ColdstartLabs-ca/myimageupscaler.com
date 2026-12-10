@@ -66,8 +66,9 @@ describe('getCreditsForTierAtScale', () => {
   });
 
   it('should return resolution-priced cost for ultra at each scale', () => {
-    expect(getCreditsForTierAtScale('ultra', 2)).toBe(13);
-    expect(getCreditsForTierAtScale('ultra', 4)).toBe(25);
+    expect(getCreditsForTierAtScale('ultra', 2)).toBe(5);
+    expect(getCreditsForTierAtScale('ultra', 4)).toBe(10);
+    expect(getCreditsForTierAtScale('ultra', 8)).toBe(29);
   });
 
   it('should return base cost for auto tier', () => {
@@ -101,7 +102,7 @@ describe('getCreditRangeForTier', () => {
   });
 
   it('should return the provider-aware range for ultra', () => {
-    expect(getCreditRangeForTier('ultra')).toEqual({ min: 13, max: 25 });
+    expect(getCreditRangeForTier('ultra')).toEqual({ min: 5, max: 29 });
   });
 
   it('should return flat number for enhancement-only tiers', () => {

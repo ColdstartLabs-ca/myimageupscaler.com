@@ -18,6 +18,7 @@ import {
   FluxKontextFastBuilder,
   ClarityProUpscalerBuilder,
   RecraftCrispUpscaleBuilder,
+  RecraftVectorizeBuilder,
   NanoBanana2Builder,
 } from './models';
 
@@ -54,6 +55,7 @@ export class ModelInputBuilderOrchestrator {
     this.register(new FluxKontextFastBuilder());
     this.register(new ClarityProUpscalerBuilder());
     this.register(new RecraftCrispUpscaleBuilder());
+    this.register(new RecraftVectorizeBuilder());
     this.register(new NanoBanana2Builder());
   }
 

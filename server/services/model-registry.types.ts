@@ -39,7 +39,8 @@ export type ModelId =
   | 'flux-kontext-fast'
   | 'clarity-pro-upscaler'
   | 'recraft-crisp-upscale'
-  | 'nano-banana-2';
+  | 'nano-banana-2'
+  | 'recraft-vectorize';
 
 /**
  * Model configuration interface as defined in the PRD

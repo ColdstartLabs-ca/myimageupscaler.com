@@ -60,7 +60,7 @@ describe('Model Registry: New Upscalers', () => {
       const model = registry.getModel('nano-banana-2');
       expect(model).not.toBeNull();
       expect(model!.id).toBe('nano-banana-2');
-      expect(model!.displayName).toBe('Nano Banana 2');
+      expect(model!.displayName).toBe('Nano Banana 2.1');
       expect(model!.provider).toBe('replicate');
       expect(model!.capabilities).toContain('upscale');
       expect(model!.capabilities).toContain('enhance');
@@ -69,9 +69,17 @@ describe('Model Registry: New Upscalers', () => {
       expect(model!.tierRestriction).toBe('hobby');
     });
 
-    it('maps to google/nano-banana-2 version', () => {
+    it('maps to google/nano-banana-2.1 version', () => {
       const model = registry.getModel('nano-banana-2');
-      expect(model!.modelVersion).toBe('google/nano-banana-2');
+      expect(model!.modelVersion).toBe('google/nano-banana-2.1');
+    });
+
+    it('runs the seedream tiers on bytedance/seedream-5-lite', () => {
+      expect(registry.getModel('seedream')!.modelVersion).toBe('bytedance/seedream-5-lite');
+    });
+
+    it('runs the ultra tier (nano-banana-pro) on google/nano-banana-3', () => {
+      expect(registry.getModel('nano-banana-pro')!.modelVersion).toBe('google/nano-banana-3');
     });
 
     it('is a different model from nano-banana-pro', () => {
