@@ -31,7 +31,9 @@ export type QualityTier =
   | 'photo-repair'
   | 'clarity-pro'
   | 'crisp-upscale'
-  | 'nano-banana-2';
+  | 'nano-banana-2'
+  | 'colorize'
+  | 'vectorize';
 
 // Preview images for model gallery (before/after comparison)
 export interface IPreviewImages {
@@ -339,6 +341,37 @@ export const QUALITY_TIER_CONFIG: Record<
     badge: 'recommended',
     popularity: 85,
   },
+  colorize: {
+    label: 'Colorize',
+    credits: 5,
+    modelId: 'nano-banana-pro',
+    description: 'Restore and colorize black-and-white photos',
+    bestFor: 'Old family photos, sepia prints, historical images',
+    smartAnalysisAlwaysOn: false,
+    useCases: ['colorize', 'black and white', 'old photo', 'sepia', 'vintage', 'historical'],
+    previewImages: {
+      before: '/before-after/colorize/before.webp',
+      after: '/before-after/colorize/after.webp',
+    },
+    popularity: 60,
+    customPrompt:
+      'Colorize this black-and-white, sepia, or faded photo with natural, realistic, period-appropriate colors. Keep every face, expression, pose, object, and the framing exactly as in the original. Do not add, remove, or reshape anything. Only add color and gently restore contrast.',
+    genericPromptOverride: true,
+  },
+  vectorize: {
+    label: 'Image to SVG',
+    credits: 1,
+    modelId: 'recraft-vectorize',
+    description: 'Convert logos and illustrations to scalable SVG vectors',
+    bestFor: 'Logos, icons, illustrations, flat graphics',
+    smartAnalysisAlwaysOn: false,
+    useCases: ['svg', 'vector', 'vectorize', 'logo', 'icon', 'illustration'],
+    previewImages: {
+      before: '/before-after/vectorize/before.webp',
+      after: '/before-after/vectorize/after.webp',
+    },
+    popularity: 55,
+  },
 };
 
 // Convenience accessors (backward compat)
@@ -370,6 +403,8 @@ export const QUALITY_TIER_SCALES: Record<QualityTier, (2 | 4 | 8)[]> = {
   'clarity-pro': [2, 4, 8], // clarity-pro-upscaler supports 2x, 4x, 8x for launch
   'crisp-upscale': [], // recraft-crisp-upscale is enhancement-only (no scale parameter)
   'nano-banana-2': [2, 4], // nano-banana-2 is resolution-based (1K/2K/4K)
+  colorize: [2, 4], // nano-banana-pro (Nano Banana 3) at 2K/4K
+  vectorize: [], // recraft-vectorize returns SVG (no scale)
 };
 
 // Additional options (replaces mode + toggles)
@@ -439,7 +474,8 @@ export type ModelId =
   | 'flux-kontext-fast'
   | 'clarity-pro-upscaler'
   | 'recraft-crisp-upscale'
-  | 'nano-banana-2';
+  | 'nano-banana-2'
+  | 'recraft-vectorize';
 
 export type ModelCapability =
   | 'upscale'

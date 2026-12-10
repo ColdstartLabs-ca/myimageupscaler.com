@@ -251,6 +251,58 @@ describe('POST /api/upscale/output', () => {
     });
   });
 
+  it('serves SVG output as a sandboxed attachment so our origin never runs its script', async () => {
+    mocks.retrieveDeliverableOutput.mockResolvedValue({
+      imageUrl: 'https://replicate.delivery/xezq/output.svg',
+      mimeType: 'image/svg+xml',
+      expiresAt: '2026-12-10T00:00:00.000Z',
+    });
+    mocks.acknowledgeReceipt.mockResolvedValue(true);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1v1z"/></svg>';
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(svg, { status: 200, headers: { 'content-type': 'image/svg+xml' } })
+        )
+    );
+
+    const response = await POST(outputRequest(capability));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/svg+xml');
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment;.*\.svg"/);
+    expect(response.headers.get('content-security-policy')).toContain('sandbox');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    await expect(response.text()).resolves.toBe(svg);
+  });
+
+  it('keeps raster output inline without the SVG sandbox headers', async () => {
+    mocks.retrieveDeliverableOutput.mockResolvedValue({
+      imageUrl: 'https://replicate.delivery/xezq/output.jpg',
+      mimeType: 'image/jpeg',
+      expiresAt: '2026-12-10T00:00:00.000Z',
+    });
+    mocks.acknowledgeReceipt.mockResolvedValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response('jpg', { status: 200, headers: { 'content-type': 'image/jpeg' } })
+        )
+    );
+
+    const response = await POST(outputRequest(capability));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toBeNull();
+    expect(response.headers.get('content-security-policy')).toBeNull();
+    await response.text();
+  });
+
   it('errors the stream before EOF when acknowledgement fails so blob creation is unusable', async () => {
     mocks.retrieveDeliverableOutput.mockResolvedValue({
       imageUrl: 'https://replicate.delivery/private-output.png',

@@ -38,11 +38,10 @@ describe('Replicate storage URL input', () => {
       },
     });
 
+    // The validated 3000x2000 dimensions push the 2x target past 2K, so seedream-5-lite gets 3K.
     expect(input).toMatchObject({
       image_input: [signedUrl],
-      size: 'custom',
-      width: 4096,
-      height: 2731,
+      size: '3K',
     });
   });
 });

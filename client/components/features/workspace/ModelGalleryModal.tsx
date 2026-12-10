@@ -111,9 +111,9 @@ const FILTER_TIER_MAP: Record<
   readonly QualityTier[]
 > = {
   upscale: ['quick', 'hd-upscale', 'ultra', 'clarity-pro', 'crisp-upscale', 'anime-upscale'],
-  restore: ['face-restore', 'budget-old-photo', 'photo-repair', 'lighting-fix'],
+  restore: ['face-restore', 'budget-old-photo', 'photo-repair', 'colorize', 'lighting-fix'],
   portrait: ['face-pro', 'face-restore', 'resume-photo', 'budget-edit'],
-  product: ['bg-removal', 'budget-edit', 'crisp-upscale', 'clarity-pro', 'hd-upscale'],
+  product: ['bg-removal', 'budget-edit', 'crisp-upscale', 'vectorize', 'clarity-pro', 'hd-upscale'],
   creative: ['fast-edit', 'budget-edit', 'seedream-edit', 'lighting-fix', 'nano-banana-2'],
 };
 

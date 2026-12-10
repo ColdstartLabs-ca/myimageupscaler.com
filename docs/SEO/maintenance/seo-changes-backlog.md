@@ -10,6 +10,10 @@ Maintenance rules:
 - Full pre-rollup detail for 2026-05 → 2026-10-19 stays in git: `git show 3bdb8f1e:docs/SEO/maintenance/seo-changes-backlog.md`.
 - Link related reports, PRDs, or follow-up backlog files instead of pasting long analysis.
 
+## 2026-12-09
+
+- Replicate model refresh (PRD `docs/PRDs/product/replicate-model-refresh-dec2026.md`): the `portrait-photo-upscaler` use-case tier table (`app/seo/data/use-cases.json` + 7 `locales/*/use-cases.json`) now quotes Ultra at 5 credits on "Nano Banana 3" (was 13 credits, "Nano Banana Pro"). Accuracy-only price fix, no title/H1/hero/FAQ change. Guard: `tests/unit/seo/use-cases-credits.unit.spec.ts`. Follow-up: none (no URL, metadata or sitemap change).
+
 ## 2026-12-04
 
 - Three Kings refreshes now publish a complete sitemap batch atomically on the Cloudflare migration preview. Four concurrent synthetic GSC refreshes left the latest two entries in score order with the existing XML cache headers. Workerd confirmed a failed write preserves the previous batch, and 44 related tests passed. The preview response has a noindex header. Verify the official sitemap after the authorized rollout. [Supabase exit PRD](../../PRDs/platform/cloudflare-supabase-exit/cloudflare-supabase-exit-prd.md)

@@ -252,6 +252,8 @@ export const upscaleSchema = z
           'clarity-pro',
           'crisp-upscale',
           'nano-banana-2',
+          'colorize',
+          'vectorize',
         ])
         .default('auto'),
       scale: z.union([z.literal(2), z.literal(4), z.literal(8)]).default(2),

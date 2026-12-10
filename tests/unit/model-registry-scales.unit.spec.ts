@@ -163,7 +163,10 @@ describe('Model Registry: Accurate Scale Support (PRD: True Image Upscaling)', (
         const tierScales = QUALITY_TIER_SCALES[tier];
 
         expect(model).not.toBeNull();
-        expect(model?.supportedScales).toEqual(tierScales);
+        // A tier may expose a subset of its model's scales (colorize: 2x/4x of NB3's 2x/4x/8x),
+        // but an enhancement-only model never gets a scaled tier, and vice versa.
+        expect(model?.supportedScales, tier).toEqual(expect.arrayContaining(tierScales));
+        expect(model?.supportedScales.length === 0, tier).toBe(tierScales.length === 0);
       });
     });
   });

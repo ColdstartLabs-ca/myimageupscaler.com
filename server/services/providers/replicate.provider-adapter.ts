@@ -31,6 +31,7 @@ export const REPLICATE_CONFIG: IProviderConfig = {
     'clarity-pro-upscaler',
     'recraft-crisp-upscale',
     'nano-banana-2',
+    'recraft-vectorize',
   ],
   // No fallback needed for paid provider
   freeTier: {

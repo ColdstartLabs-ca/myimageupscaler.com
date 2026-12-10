@@ -10,6 +10,9 @@ const isExternalUrl = (url: string): boolean => {
   return url.startsWith('http://') || url.startsWith('https://');
 };
 
+/** Keep vector output as .svg; everything else downloads as .png (unchanged behavior). */
+const extensionFor = (blob: Blob): string => (blob.type === 'image/svg+xml' ? 'svg' : 'png');
+
 /**
  * Convert image URL to blob using canvas (works even with CORS-restricted URLs if already loaded)
  */
@@ -113,10 +116,11 @@ export const downloadSingle = async (
     throw new Error('No URL provided for download');
   }
 
-  const downloadFilename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${filename.split('.')[0]}.png`;
+  const baseFilename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${filename.split('.')[0]}`;
 
   try {
     const blob = await fetchImageBlob(url);
+    const downloadFilename = `${baseFilename}.${extensionFor(blob)}`;
     const blobUrl = URL.createObjectURL(blob);
 
     const link = document.createElement('a');
@@ -143,7 +147,7 @@ export const downloadSingle = async (
       errorType: 'download_failed',
       errorMessage: errorMessage.substring(0, 500),
       context: {
-        filename: downloadFilename,
+        filename: baseFilename,
         url: url?.substring(0, 200), // Truncate URL for privacy
       },
     });
@@ -177,7 +181,7 @@ export const downloadBatch = async (queue: IBatchItem[], mode: string): Promise<
       const sourceName = item.file?.name || item.fileName || 'recovered-image';
       try {
         const blob = await fetchImageBlob(item.processedUrl);
-        const filename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${sourceName.split('.')[0]}.png`;
+        const filename = `${clientEnv.DOWNLOAD_PREFIX}_${mode}_${sourceName.split('.')[0]}.${extensionFor(blob)}`;
         folder.file(filename, blob);
       } catch (error) {
         console.error(`Failed to add ${sourceName} to zip:`, error);

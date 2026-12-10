@@ -79,6 +79,8 @@ describe('Quality Tier Configuration', () => {
         'lighting-fix',
         'resume-photo',
         'photo-repair',
+        'colorize',
+        'vectorize',
       ];
 
       for (const tier of expectedTiers) {
@@ -103,6 +105,8 @@ describe('Quality Tier Configuration', () => {
         'lighting-fix',
         'resume-photo',
         'photo-repair',
+        'colorize',
+        'vectorize',
       ];
 
       for (const tier of expectedTiers) {
@@ -125,6 +129,7 @@ describe('Quality Tier Configuration', () => {
         'lighting-fix',
         'resume-photo',
         'photo-repair',
+        'vectorize',
       ];
 
       for (const tier of enhancementOnlyTiers) {

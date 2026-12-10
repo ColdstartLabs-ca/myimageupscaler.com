@@ -74,6 +74,10 @@ describe('Model Registry: New Upscalers', () => {
       expect(model!.modelVersion).toBe('google/nano-banana-2.1');
     });
 
+    it('runs the seedream tiers on bytedance/seedream-5-lite', () => {
+      expect(registry.getModel('seedream')!.modelVersion).toBe('bytedance/seedream-5-lite');
+    });
+
     it('runs the ultra tier (nano-banana-pro) on google/nano-banana-3', () => {
       expect(registry.getModel('nano-banana-pro')!.modelVersion).toBe('google/nano-banana-3');
     });

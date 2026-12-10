@@ -44,7 +44,7 @@ const DEFAULT_MODEL_VERSIONS: Record<string, string> = {
   'flux-2-pro': 'black-forest-labs/flux-2-pro',
   'nano-banana-pro': 'google/nano-banana-3', // internal ID kept; Nano Banana 3 since 2026-12
   'qwen-image-edit': 'qwen/qwen-image-edit-2511',
-  seedream: 'bytedance/seedream-4.5',
+  seedream: 'bytedance/seedream-5-lite', // since 2026-12 (bake-off win over 4.5)
   // xinntao/realesrgan processes the image and then fails every run with
   // "Cog: Got error trying to upload output files". lqhl/realesrgan exposes the
   // same input schema and the same anime6B weights, and returns its output.
@@ -57,6 +57,8 @@ const DEFAULT_MODEL_VERSIONS: Record<string, string> = {
   'recraft-crisp-upscale':
     'recraft-ai/recraft-crisp-upscale:2177c1e3a177f5a76c632e467c32b413e424c23d84e43f7b036a965e305f6557',
   'nano-banana-2': 'google/nano-banana-2.1', // internal ID kept; Nano Banana 2.1 since 2026-12
+  'recraft-vectorize':
+    'recraft-ai/recraft-vectorize:f645dfff892c74531b9152705f1b1a1d351f55d170202abeb189953969c66eb1',
 };
 
 export function resolveRealEsrganModelVersion(
@@ -85,6 +87,7 @@ const MODEL_COSTS: Record<string, number> = {
   'clarity-pro-upscaler': CONFIG_MODEL_COSTS.CLARITY_PRO_UPSCALER_COST,
   'recraft-crisp-upscale': CONFIG_MODEL_COSTS.RECRAFT_CRISP_UPSCALE_COST,
   'nano-banana-2': CONFIG_MODEL_COSTS.NANO_BANANA_2_COST,
+  'recraft-vectorize': CONFIG_MODEL_COSTS.RECRAFT_VECTORIZE_COST,
 };
 
 /**
@@ -106,6 +109,7 @@ const MODEL_CREDIT_MULTIPLIERS: Record<string, number> = {
   'clarity-pro-upscaler': CREDIT_COSTS.CLARITY_PRO_UPSCALER_MULTIPLIER,
   'recraft-crisp-upscale': CREDIT_COSTS.RECRAFT_CRISP_UPSCALE_MULTIPLIER,
   'nano-banana-2': CREDIT_COSTS.NANO_BANANA_2_MULTIPLIER,
+  'recraft-vectorize': CREDIT_COSTS.RECRAFT_VECTORIZE_MULTIPLIER,
 };
 
 /**
@@ -162,6 +166,7 @@ export class ModelRegistry {
       'clarity-pro-upscaler': serverEnv.MODEL_VERSION_CLARITY_PRO_UPSCALER,
       'recraft-crisp-upscale': serverEnv.MODEL_VERSION_RECRAFT_CRISP_UPSCALE,
       'nano-banana-2': serverEnv.MODEL_VERSION_NANO_BANANA_2,
+      'recraft-vectorize': serverEnv.MODEL_VERSION_RECRAFT_VECTORIZE,
     };
     return overrides[modelId] || DEFAULT_MODEL_VERSIONS[modelId];
   }
@@ -462,6 +467,24 @@ export class ModelRegistry {
         maxInputPixels: MODEL_MAX_INPUT_PIXELS['nano-banana-2'],
         maxOutputResolution: CONFIG_MODEL_COSTS.MAX_OUTPUT_RESOLUTION,
         supportedScales: [2, 4], // Resolution-based (1K/2K/4K)
+        isEnabled: serverEnv.ENABLE_PREMIUM_MODELS,
+        tierRestriction: 'hobby',
+      },
+      // Recraft Vectorize (Image to SVG) - output is an SVG document, not a raster
+      {
+        id: 'recraft-vectorize',
+        displayName: 'Image to SVG',
+        provider: 'replicate',
+        modelVersion: this.getModelVersion('recraft-vectorize'),
+        capabilities: ['enhance'],
+        costPerRun: MODEL_COSTS['recraft-vectorize'],
+        creditMultiplier: MODEL_CREDIT_MULTIPLIERS['recraft-vectorize'],
+        qualityScore: 9.0,
+        processingTimeMs: TIMEOUTS.RECRAFT_VECTORIZE_PROCESSING_TIME,
+        maxInputResolution: CONFIG_MODEL_COSTS.MAX_INPUT_RESOLUTION,
+        maxInputPixels: MODEL_MAX_INPUT_PIXELS['recraft-vectorize'],
+        maxOutputResolution: CONFIG_MODEL_COSTS.MAX_OUTPUT_RESOLUTION,
+        supportedScales: [], // SVG output, no scale
         isEnabled: serverEnv.ENABLE_PREMIUM_MODELS,
         tierRestriction: 'hobby',
       },

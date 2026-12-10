@@ -111,6 +111,33 @@ describe('Replicate Builders: New Upscalers', () => {
     });
   });
 
+  describe('SeedreamBuilder (bytedance/seedream-5-lite)', () => {
+    const sized = (originalWidth: number, originalHeight: number) => ({
+      ...baseInput,
+      originalWidth,
+      originalHeight,
+      config: { ...baseInput.config, qualityTier: 'seedream-edit' as const, scale: 2 as const },
+    });
+
+    it('asks for 2K when a 2x target fits in 2048px', () => {
+      const input = buildModelInput('seedream', sized(683, 1024));
+      expect(input).toMatchObject({
+        size: '2K',
+        aspect_ratio: 'match_input_image',
+        output_format: 'png',
+      });
+      expect(input).not.toHaveProperty('width');
+      expect(input).not.toHaveProperty('height');
+    });
+
+    it('asks for 3K (the 5-lite maximum) instead of 4K or custom sizes for large inputs', () => {
+      expect(buildModelInput('seedream', sized(1600, 1600))).toMatchObject({ size: '3K' });
+      const huge = buildModelInput('seedream', sized(2000, 1000));
+      expect(huge).toMatchObject({ size: '3K' });
+      expect(huge).not.toHaveProperty('width');
+    });
+  });
+
   describe('NanoBananaBuilder', () => {
     const signedInputUrl = 'https://storage.example/signed-input?token=redacted';
 
