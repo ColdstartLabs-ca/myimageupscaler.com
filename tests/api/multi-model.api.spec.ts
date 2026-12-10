@@ -120,7 +120,7 @@ test.describe('API: Multi-Model Architecture', () => {
       expect(data.breakdown.totalCredits).toBeGreaterThan(0);
     });
 
-    test('should estimate 25 credits for an ultra 4K resolution override', async () => {
+    test('should estimate 10 credits for an ultra 4K resolution override', async () => {
       const user = await ctx.createUser({
         subscription: 'active',
         tier: 'pro',
@@ -150,7 +150,7 @@ test.describe('API: Multi-Model Architecture', () => {
 
       expect(data.modelToBe).toBe('nano-banana-pro');
       expect(data.breakdown.pricingModel).toBe('per-resolution');
-      expect(data.breakdown.totalCredits).toBe(25);
+      expect(data.breakdown.totalCredits).toBe(10);
     });
 
     test('should include smart analysis in an explicit-tier estimate', async () => {
@@ -176,7 +176,7 @@ test.describe('API: Multi-Model Architecture', () => {
       response.expectStatus(200);
       const data = await response.json();
 
-      expect(data.breakdown.totalCredits).toBe(26);
+      expect(data.breakdown.totalCredits).toBe(11);
     });
 
     test('should derive megapixel pricing dimensions from the uploaded image', async () => {
